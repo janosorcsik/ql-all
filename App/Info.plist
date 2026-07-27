@@ -1,0 +1,1314 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<!-- Asset-catalog icon (App/Assets.xcassets/AppIcon.appiconset, generated
+	     by `make icon` — see docs/08 §9.11). GENERATE_INFOPLIST_FILE is false
+	     for this target, so Xcode never auto-injects this key the way it
+	     would with a generated plist — it has to be spelled out by hand. -->
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>Local build. Not for distribution.</string>
+
+	<!--
+	  Type declarations live in the host app, not in the extensions: LaunchServices
+	  only reads UTI declarations from the top-level bundle.
+
+	  EXPORTED, not imported. `Imported` means "another app owns this type, I merely
+	  recognise it"; `Exported` means "I define this type". Since `dev.local.qlall.nfo`
+	  is our own identifier, Exported is the correct spelling — and empirically the
+	  thumbnail extension point only honours a QLSupportedContentTypes claim for a
+	  type the claiming app exports. With Imported, our preview extension was invoked
+	  but the thumbnail extension never launched.
+
+	  Deliberately absent: `.ans` (com.byteproject.ascension.ans). Those files carry
+	  ANSI escape sequences for colour and cursor movement, which we do not
+	  interpret — see docs/06-ARCHITECTURE-PLAN.md §5.4. They fall to the Code group.
+	-->
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.nfo</string>
+			<key>UTTypeDescription</key>
+			<string>NFO Scene Release Info</string>
+			<!--
+			  ⚠️ CRITICAL — do NOT add public.plain-text / public.text here.
+
+			  On macOS 26 the thumbnail extension point moved to ExtensionKit, and
+			  Apple ships TextThumbnailExtension on the PRIVATE `.secure` point
+			  (com.apple.quicklook.thumbnail.secure) claiming public.plain-text.
+			  The secure point is consulted BEFORE the public point, and it wins by
+			  point priority — NOT by UTI specificity. Empirically verified: with
+			  public.plain-text conformance, com.apple.quicklook.thumbnail.TextExtension
+			  was launched for our .nfo files and our extension was never queried.
+			  See docs/99-KNOWN-ISSUES.md ISSUE-1.
+
+			  public.data is claimed by no Apple secure thumbnail extension, so it
+			  leaves the type available to us. The cost: Finder no longer classifies
+			  .nfo as text, so double-click won't open it in TextEdit by default.
+			  Our own preview extension claims dev.local.qlall.nfo explicitly, so
+			  the space-bar preview is unaffected.
+			-->
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>nfo</string>
+					<string>diz</string>
+				</array>
+			</dict>
+		</dict>
+
+		<!--
+		  ===================================================================
+		  VIDEO — one type per container family, all conforming ONLY to
+		  public.data. Same reason as .nfo above, different Apple extension:
+		  AudiovisualThumbnailExtension sits on the private `.secure` point
+		  and claims public.audiovisual-content. Anything conforming to it
+		  loses the thumbnail by point priority.
+
+		  Measured (docs/99 ISSUE-3): claiming public.movie + org.matroska.mkv
+		  launched com.apple.quicklook.thumbnail.AudiovisualExtension 19 times
+		  and never queried us. A private public.data-only type for the same
+		  .mkv reached our extension on the first try. This is also why
+		  VidPreview's thumbnail extension never worked on macOS 26 — it
+		  declared uk.tarun.vidcore.mkv conforming to public.movie.
+
+		  ⚠️ MEASURED LIMIT (docs/99 ISSUE-4): a third-party exported type
+		  CANNOT take over an extension for which macOS already ships a
+		  built-in UTI. Only these actually resolve to us:
+		    mkv mk3d divx m1v vob mod m2t nsv nuv wtv y4m amv vro tod rec
+		  These stay on the system type no matter what we declare, so their
+		  thumbnail belongs to Apple's AudiovisualThumbnailExtension:
+		    webm avi mp4 m4v mov qt wmv asf flv f4v rm rmvb mpg mpeg mpe
+		    m2v m2ts mts ogv ogm mxf 3gp 3g2
+		  For mp4/mov/m4v/3gp that is fine — Apple renders them well. For
+		  avi/wmv/flv/rm/mpg/ogv/mxf Apple has no demuxer, so those keep a
+		  generic icon. The declarations below are kept anyway: they are
+		  harmless when the system wins, and they take effect on any machine
+		  or OS version where the built-in type is absent.
+		  The preview extension is unaffected — it claims public.movie too.
+
+		  ⚠️ THE PRICE, accepted deliberately (user's call: "minden videó
+		  formátum"). Because the extensions we DO win no longer resolve to
+		  public.movie:
+		    • Spotlight's kMDItemContentTypeTree loses public.movie, so
+		      "Movies" smart folders will not match them.
+		    • Finder's "Kind" column shows our UTTypeDescription.
+		    • The default-application binding may reset once; re-set it with
+		      Get Info › Open with › Change All.
+		  To revert: delete the block below and run
+		  `lsregister -f /Applications/QLAll.app`.
+
+		  ⚠️ `.ts` is deliberately NOT here. macOS maps it to
+		  public.mpeg-2-transport-stream, and it is far more often TypeScript
+		  than a recording. Claiming it would hand every source file in a
+		  project to the video group. The preview/thumbnail extensions still
+		  see genuine .ts via public.mpeg-2-transport-stream and sniff the
+		  188-byte sync pattern (TransportStreamGuard).
+		  ===================================================================
+		-->
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.video.matroska</string>
+			<key>UTTypeDescription</key>
+			<string>Matroska Video</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>mkv</string>
+					<string>mk3d</string>
+				</array>
+				<key>public.mime-type</key>
+				<array><string>video/x-matroska</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.video.webm</string>
+			<key>UTTypeDescription</key>
+			<string>WebM Video</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>webm</string></array>
+				<key>public.mime-type</key>
+				<array><string>video/webm</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.video.avi</string>
+			<key>UTTypeDescription</key>
+			<string>AVI Video</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>avi</string>
+					<string>divx</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.video.mpeg4</string>
+			<key>UTTypeDescription</key>
+			<string>MPEG-4 Video</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>mp4</string>
+					<string>m4v</string>
+				</array>
+				<key>public.mime-type</key>
+				<array><string>video/mp4</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.video.quicktime</string>
+			<key>UTTypeDescription</key>
+			<string>QuickTime Movie</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>mov</string>
+					<string>qt</string>
+				</array>
+				<key>public.mime-type</key>
+				<array><string>video/quicktime</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.video.windows-media</string>
+			<key>UTTypeDescription</key>
+			<string>Windows Media Video</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>wmv</string>
+					<string>asf</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.video.flash</string>
+			<key>UTTypeDescription</key>
+			<string>Flash Video</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>flv</string>
+					<string>f4v</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.video.realmedia</string>
+			<key>UTTypeDescription</key>
+			<string>RealMedia Video</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>rm</string>
+					<string>rmvb</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.video.mpeg</string>
+			<key>UTTypeDescription</key>
+			<string>MPEG Video</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>mpg</string>
+					<string>mpeg</string>
+					<string>mpe</string>
+					<string>m1v</string>
+					<string>m2v</string>
+					<string>vob</string>
+					<string>mod</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.video.mpeg-transport</string>
+			<key>UTTypeDescription</key>
+			<string>MPEG Transport Stream</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>m2ts</string>
+					<string>mts</string>
+					<string>m2t</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.video.ogg</string>
+			<key>UTTypeDescription</key>
+			<string>Ogg Video</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>ogv</string>
+					<string>ogm</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.video.mxf</string>
+			<key>UTTypeDescription</key>
+			<string>MXF Video</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>mxf</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.video.3gp</string>
+			<key>UTTypeDescription</key>
+			<string>3GP Video</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>3gp</string>
+					<string>3g2</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.video.other</string>
+			<key>UTTypeDescription</key>
+			<string>Video File</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>nsv</string>
+					<string>nuv</string>
+					<string>wtv</string>
+					<string>y4m</string>
+					<string>amv</string>
+					<string>vro</string>
+					<string>tod</string>
+					<string>rec</string>
+				</array>
+			</dict>
+		</dict>
+
+		<!--
+		  SUBTITLES (docs/06 §5.5)
+
+		  Same rule as everywhere else in this file: conform to public.data and
+		  nothing else. A subtitle file *is* plain text, and declaring that would
+		  be honest, but public.plain-text hands both the preview and the
+		  thumbnail to Apple - Text.qlgenerator on the preview side and
+		  TextThumbnailExtension on the private .secure thumbnail point, both of
+		  which outrank us by extension-point priority rather than by UTI
+		  specificity (docs/99 ISSUE-1, ISSUE-5).
+
+		  Not declared here:
+		    .vtt  - org.w3.webvtt is an Apple core type, so it cannot be taken
+		            over (ISSUE-4). Both subtitle extensions claim it directly
+		            instead; because it conforms only to public.text and not to
+		            the narrower public.plain-text, it may well be free. That is
+		            an experiment, not a certainty.
+		    .smi / .sami / .idx - SwiftSubtitles has no coder for them.
+		-->
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.subtitle.srt</string>
+			<key>UTTypeDescription</key>
+			<string>SubRip Subtitle</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>srt</string></array>
+				<key>public.mime-type</key>
+				<string>application/x-subrip</string>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.subtitle.ass</string>
+			<key>UTTypeDescription</key>
+			<string>Advanced SubStation Alpha Subtitle</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>ass</string>
+					<string>ssa</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.subtitle.sub</string>
+			<key>UTTypeDescription</key>
+			<string>MicroDVD Subtitle</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>sub</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.subtitle.sbv</string>
+			<key>UTTypeDescription</key>
+			<string>SubViewer Subtitle</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>sbv</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.subtitle.lrc</string>
+			<key>UTTypeDescription</key>
+			<string>LRC Lyrics</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>lrc</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.subtitle.ttml</string>
+			<key>UTTypeDescription</key>
+			<string>TTML Subtitle</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>ttml</string></array>
+				<key>public.mime-type</key>
+				<string>application/ttml+xml</string>
+			</dict>
+		</dict>
+
+		<!--
+		  MARKDOWN (docs/06 §5.2)
+
+		  Only the spellings macOS has no type for. `.md` and `.markdown`
+		  already resolve to net.daringfireball.markdown, which is Apple's own
+		  declaration and cannot be taken over (docs/99 ISSUE-4) - the preview
+		  extension claims that identifier directly instead.
+
+		  Same public.data-only rule as everywhere else: conforming to
+		  public.plain-text would hand the file to the legacy Text.qlgenerator,
+		  which wins on extension-point priority rather than on UTI specificity
+		  (docs/99 ISSUE-5).
+		-->
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.markdown.mdown</string>
+			<key>UTTypeDescription</key>
+			<string>Markdown Document</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>mdown</string>
+					<string>mdwn</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.markdown.mkd</string>
+			<key>UTTypeDescription</key>
+			<string>Markdown Document</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>mkd</string>
+					<string>mkdn</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.markdown.mdx</string>
+			<key>UTTypeDescription</key>
+			<string>MDX Document</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>mdx</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.markdown.rmd</string>
+			<key>UTTypeDescription</key>
+			<string>R Markdown Document</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>rmd</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.markdown.qmd</string>
+			<key>UTTypeDescription</key>
+			<string>Quarto Document</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>qmd</string></array>
+			</dict>
+		</dict>
+
+		<!-- ============================================================
+		     CODE (group 3, docs/06 §5.3)
+
+		     Same public.data-only rule as everywhere else. These are all
+		     extensions macOS resolves to a dyn.* pseudo-UTI, so there is
+		     no established type to displace and nothing to lose.
+
+		     Extensions macOS already types properly (.swift, .py, .js,
+		     .c, .json, .yaml, .sql, ...) are absent on purpose: those
+		     cannot be taken over (docs/99 ISSUE-4), and they do not need
+		     to be, because the preview extension claims their real UTIs
+		     directly and wins - measured with .md against the legacy
+		     Text.qlgenerator.
+
+		     Preview only. A page of code shrunk to a Finder icon is a
+		     grey smear, so there is no code thumbnail extension.
+		     ============================================================ -->
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.go</string>
+			<key>UTTypeDescription</key>
+			<string>Go Source</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>go</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.rust</string>
+			<key>UTTypeDescription</key>
+			<string>Rust Source</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>rs</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.csharp</string>
+			<key>UTTypeDescription</key>
+			<string>C# Source</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>cs</string><string>csx</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.kotlin</string>
+			<key>UTTypeDescription</key>
+			<string>Kotlin Source</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>kt</string><string>kts</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.scala</string>
+			<key>UTTypeDescription</key>
+			<string>Scala Source</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>scala</string><string>sc</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.lua</string>
+			<key>UTTypeDescription</key>
+			<string>Lua Source</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>lua</string><string>luau</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.elixir</string>
+			<key>UTTypeDescription</key>
+			<string>Elixir Source</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>ex</string><string>exs</string><string>heex</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.erlang</string>
+			<key>UTTypeDescription</key>
+			<string>Erlang Source</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>erl</string><string>hrl</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.haskell</string>
+			<key>UTTypeDescription</key>
+			<string>Haskell Source</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>hs</string><string>lhs</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.ocaml</string>
+			<key>UTTypeDescription</key>
+			<string>OCaml Source</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>ml</string><string>mli</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.clojure</string>
+			<key>UTTypeDescription</key>
+			<string>Clojure Source</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>clj</string><string>cljs</string><string>cljc</string><string>edn</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.vim</string>
+			<key>UTTypeDescription</key>
+			<string>Vim Script</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>vim</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.fish</string>
+			<key>UTTypeDescription</key>
+			<string>Fish Shell Script</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>fish</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.powershell</string>
+			<key>UTTypeDescription</key>
+			<string>PowerShell Script</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>ps1</string><string>psm1</string><string>psd1</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.zig</string>
+			<key>UTTypeDescription</key>
+			<string>Zig Source</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>zig</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.solidity</string>
+			<key>UTTypeDescription</key>
+			<string>Solidity Source</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>sol</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.svelte</string>
+			<key>UTTypeDescription</key>
+			<string>Svelte Component</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>svelte</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.vue</string>
+			<key>UTTypeDescription</key>
+			<string>Vue Component</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>vue</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.astro</string>
+			<key>UTTypeDescription</key>
+			<string>Astro Component</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>astro</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.scss</string>
+			<key>UTTypeDescription</key>
+			<string>Sass Stylesheet</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>scss</string><string>sass</string><string>less</string><string>styl</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.conf</string>
+			<key>UTTypeDescription</key>
+			<string>Configuration File</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>conf</string><string>cnf</string><string>cfg</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.dotenv</string>
+			<key>UTTypeDescription</key>
+			<string>Environment File</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>env</string><string>envrc</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.terraform</string>
+			<key>UTTypeDescription</key>
+			<string>Terraform Configuration</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>tf</string><string>tfvars</string><string>hcl</string><string>tfstate</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.nix</string>
+			<key>UTTypeDescription</key>
+			<string>Nix Expression</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>nix</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.graphql</string>
+			<key>UTTypeDescription</key>
+			<string>GraphQL Document</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>graphql</string><string>gql</string><string>graphqls</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.wasm</string>
+			<key>UTTypeDescription</key>
+			<string>WebAssembly Text</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>wat</string><string>wast</string><string>wgsl</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.gradle</string>
+			<key>UTTypeDescription</key>
+			<string>Gradle Build Script</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>gradle</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.csproj</string>
+			<key>UTTypeDescription</key>
+			<string>MSBuild Project</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>csproj</string><string>vbproj</string><string>fsproj</string><string>props</string><string>targets</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.podspec</string>
+			<key>UTTypeDescription</key>
+			<string>CocoaPods Specification</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>podspec</string><string>rockspec</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.jsonnet</string>
+			<key>UTTypeDescription</key>
+			<string>Jsonnet Document</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>jsonnet</string><string>libsonnet</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.prisma</string>
+			<key>UTTypeDescription</key>
+			<string>Prisma Schema</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>prisma</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.proto</string>
+			<key>UTTypeDescription</key>
+			<string>Protocol Buffer Source</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>proto</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.sqlscript</string>
+			<key>UTTypeDescription</key>
+			<string>SQL Script</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>ddl</string><string>dml</string><string>psql</string><string>pgsql</string><string>mysql</string><string>plsql</string><string>tsql</string></array>
+			</dict>
+		</dict>
+
+		<!-- UTI reclamation (docs/08 §4, §9.5, §9.6): xaml/cshtml/razor/bicep/tex
+		     are currently intercepted by the (now deleted) Unfold extension's
+		     gg.flew.unfold.* imported types, so plain files of these extensions
+		     fall to dyn.* instead of our public.data catch-all. Declaring our
+		     own exported type wins the extension back. Each one lists BOTH
+		     public.data AND the measured dyn.* identifier in UTTypeConformsTo -
+		     without the dyn.* the file keeps resolving to the old dynamic type
+		     and our declaration is ignored (see docs/08 §4 step 1). -->
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.xaml</string>
+			<key>UTTypeDescription</key>
+			<string>XAML Markup</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string><string>dyn.ah62d4rv4ge81u2prru</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>xaml</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.cshtml</string>
+			<key>UTTypeDescription</key>
+			<string>Razor CSHTML View</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string><string>dyn.ah62d4rv4ge80g65ksv002</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>cshtml</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.razor</string>
+			<key>UTTypeDescription</key>
+			<string>Razor Component</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string><string>dyn.ah62d4rv4ge81e2p4r73a</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>razor</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.bicep</string>
+			<key>UTTypeDescription</key>
+			<string>Bicep Template</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string><string>dyn.ah62d4rv4ge80e4pdqz2a</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>bicep</string></array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.tex</string>
+			<key>UTTypeDescription</key>
+			<string>LaTeX Source</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>dyn.ah62d4rv4ge81k3p2</string>
+				<string>dyn.ah62d4rv4ge8022pyqz6a</string>
+				<string>dyn.ah62d4rv4ge8027d2</string>
+				<string>dyn.ah62d4rv4ge80e4pc</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>tex</string><string>latex</string><string>ltx</string><string>bib</string></array>
+			</dict>
+		</dict>
+
+	<!-- ARCHIVE (docs/06 5.6)
+	     Only the extensions macOS resolves to a bare dyn.* identifier. Every
+	     other container we handle already has a real system UTI (zip, 7z, tar,
+	     gz, bz2, xz, iso, pkg, jar, xar, xip...) and those cannot be taken over
+	     (ISSUE-4) - nor do they need to be, since no legacy .qlgenerator claims
+	     archive types, so the extension's direct claim wins.
+
+	     public.data only, as everywhere else in this file: conforming to
+	     public.archive would read better but hands the type to whatever claims
+	     that umbrella. -->
+	<dict>
+		<key>UTTypeIdentifier</key>
+		<string>dev.local.qlall.archive.rar</string>
+		<key>UTTypeDescription</key>
+		<string>RAR Archive</string>
+		<key>UTTypeConformsTo</key>
+		<array>
+			<string>public.data</string>
+		</array>
+		<key>UTTypeTagSpecification</key>
+		<dict>
+			<key>public.filename-extension</key>
+			<array>
+					<string>rar</string>
+			</array>
+				<key>public.mime-type</key>
+				<string>application/vnd.rar</string>
+		</dict>
+	</dict>
+	<dict>
+		<key>UTTypeIdentifier</key>
+		<string>dev.local.qlall.archive.whl</string>
+		<key>UTTypeDescription</key>
+		<string>Python Wheel</string>
+		<key>UTTypeConformsTo</key>
+		<array>
+			<string>public.data</string>
+		</array>
+		<key>UTTypeTagSpecification</key>
+		<dict>
+			<key>public.filename-extension</key>
+			<array>
+					<string>whl</string>
+			</array>
+		</dict>
+	</dict>
+	<dict>
+		<key>UTTypeIdentifier</key>
+		<string>dev.local.qlall.archive.apk</string>
+		<key>UTTypeDescription</key>
+		<string>Android Package</string>
+		<key>UTTypeConformsTo</key>
+		<array>
+			<string>public.data</string>
+		</array>
+		<key>UTTypeTagSpecification</key>
+		<dict>
+			<key>public.filename-extension</key>
+			<array>
+					<string>apk</string>
+			</array>
+		</dict>
+	</dict>
+	<dict>
+		<key>UTTypeIdentifier</key>
+		<string>dev.local.qlall.archive.deb</string>
+		<key>UTTypeDescription</key>
+		<string>Debian Package</string>
+		<key>UTTypeConformsTo</key>
+		<array>
+			<string>public.data</string>
+		</array>
+		<key>UTTypeTagSpecification</key>
+		<dict>
+			<key>public.filename-extension</key>
+			<array>
+					<string>deb</string>
+			</array>
+		</dict>
+	</dict>
+	<dict>
+		<key>UTTypeIdentifier</key>
+		<string>dev.local.qlall.archive.rpm</string>
+		<key>UTTypeDescription</key>
+		<string>RPM Package</string>
+		<key>UTTypeConformsTo</key>
+		<array>
+			<string>public.data</string>
+		</array>
+		<key>UTTypeTagSpecification</key>
+		<dict>
+			<key>public.filename-extension</key>
+			<array>
+					<string>rpm</string>
+			</array>
+		</dict>
+	</dict>
+	<dict>
+		<key>UTTypeIdentifier</key>
+		<string>dev.local.qlall.archive.cab</string>
+		<key>UTTypeDescription</key>
+		<string>Cabinet Archive</string>
+		<key>UTTypeConformsTo</key>
+		<array>
+			<string>public.data</string>
+		</array>
+		<key>UTTypeTagSpecification</key>
+		<dict>
+			<key>public.filename-extension</key>
+			<array>
+					<string>cab</string>
+			</array>
+		</dict>
+	</dict>
+	<dict>
+		<key>UTTypeIdentifier</key>
+		<string>dev.local.qlall.archive.lha</string>
+		<key>UTTypeDescription</key>
+		<string>LHA Archive</string>
+		<key>UTTypeConformsTo</key>
+		<array>
+			<string>public.data</string>
+		</array>
+		<key>UTTypeTagSpecification</key>
+		<dict>
+			<key>public.filename-extension</key>
+			<array>
+					<string>lha</string>
+					<string>lzh</string>
+			</array>
+		</dict>
+	</dict>
+	<dict>
+		<key>UTTypeIdentifier</key>
+		<string>dev.local.qlall.archive.cbz</string>
+		<key>UTTypeDescription</key>
+		<string>Comic Book Archive (ZIP)</string>
+		<key>UTTypeConformsTo</key>
+		<array>
+			<string>public.data</string>
+		</array>
+		<key>UTTypeTagSpecification</key>
+		<dict>
+			<key>public.filename-extension</key>
+			<array>
+					<string>cbz</string>
+			</array>
+		</dict>
+	</dict>
+	<dict>
+		<key>UTTypeIdentifier</key>
+		<string>dev.local.qlall.archive.cbr</string>
+		<key>UTTypeDescription</key>
+		<string>Comic Book Archive (RAR)</string>
+		<key>UTTypeConformsTo</key>
+		<array>
+			<string>public.data</string>
+		</array>
+		<key>UTTypeTagSpecification</key>
+		<dict>
+			<key>public.filename-extension</key>
+			<array>
+					<string>cbr</string>
+			</array>
+		</dict>
+	</dict>
+	<!-- BOOKS (docs/08 §9.9): mobipocket-family e-book formats. Book Preview
+	     (se.parotid.bookpreview.mobipocket, deleted) used to own these; each
+	     extension currently resolves to its OWN distinct dyn.* identifier, so
+	     all four must be listed in UTTypeConformsTo to absorb every one of
+	     them (mobi/azw/azw3/prc each measured separately, see docs/08 §1).
+	     .pdb is deliberately excluded - too generic a Palm container. Preview
+	     is routed into the EPUB appex; a dedicated thumbnail appex extracts
+	     the cover image (no competing claimant once Book Preview is gone). -->
+	<dict>
+		<key>UTTypeIdentifier</key>
+		<string>dev.local.qlall.book.mobipocket</string>
+		<key>UTTypeDescription</key>
+		<string>Mobipocket eBook</string>
+		<key>UTTypeConformsTo</key>
+		<array>
+			<string>public.data</string>
+			<string>dyn.ah62d4rv4ge80455cre</string>
+			<string>dyn.ah62d4rv4ge80c8x1</string>
+			<string>dyn.ah62d4rv4ge80c8x1gq</string>
+			<string>dyn.ah62d4rv4ge81a6xd</string>
+		</array>
+		<key>UTTypeTagSpecification</key>
+		<dict>
+			<key>public.filename-extension</key>
+			<array>
+				<string>mobi</string>
+				<string>azw</string>
+				<string>azw3</string>
+				<string>prc</string>
+			</array>
+		</dict>
+	</dict>
+	<dict>
+		<key>UTTypeIdentifier</key>
+		<string>dev.local.qlall.archive.tarcompound</string>
+		<key>UTTypeDescription</key>
+		<string>Compressed TAR Archive</string>
+		<key>UTTypeConformsTo</key>
+		<array>
+			<string>public.data</string>
+		</array>
+		<key>UTTypeTagSpecification</key>
+		<dict>
+			<key>public.filename-extension</key>
+			<array>
+					<string>tbz</string>
+					<string>tbz2</string>
+					<string>txz</string>
+					<string>tlz</string>
+					<string>tzst</string>
+			</array>
+		</dict>
+	</dict>
+</array>
+</dict>
+</plist>

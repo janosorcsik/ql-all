@@ -1,0 +1,51 @@
+// ql-all — shared build settings
+// Single source of truth for every target. See docs/06-ARCHITECTURE-PLAN.md §0.1
+//
+// Distribution model: ad-hoc signed, local install only, NO notarization,
+// NO App Store. See docs/00-OVERVIEW.md.
+
+// --- Platform -------------------------------------------------------------
+MACOSX_DEPLOYMENT_TARGET = 26.0
+SDKROOT = macosx
+ARCHS = $(ARCHS_STANDARD)
+ONLY_ACTIVE_ARCH = NO
+
+// --- Swift ----------------------------------------------------------------
+SWIFT_VERSION = 6.0
+SWIFT_STRICT_CONCURRENCY = complete
+SWIFT_EMIT_LOC_STRINGS = NO
+
+// QLAllKit imports the system libarchive through a hand-written clang module
+// (QLAllKit/Vendor/libarchive/module.modulemap). That dependency is recorded in
+// QLAllKit.swiftmodule, so *every* target that links QLAllKit has to be able to
+// resolve CLibArchive too - hence project-wide rather than on QLAllKit alone.
+SWIFT_INCLUDE_PATHS = $(SRCROOT)/QLAllKit/Vendor/libarchive
+
+// --- Signing --------------------------------------------------------------
+// "-" == ad-hoc. Deliberately no DEVELOPMENT_TEAM: this never leaves the machine.
+CODE_SIGN_IDENTITY = -
+CODE_SIGN_STYLE = Manual
+DEVELOPMENT_TEAM =
+CODE_SIGNING_REQUIRED = YES
+CODE_SIGNING_ALLOWED = YES
+// Hardened runtime stays OFF in v1: it buys nothing without notarization and
+// only adds ways for an ad-hoc signed framework load to fail.
+ENABLE_HARDENED_RUNTIME = NO
+
+// --- Sandbox --------------------------------------------------------------
+// MANDATORY for Quick Look extensions. Disabling it makes previews silently
+// die. See docs/01-PLATFORM-CONSTRAINTS.md.
+ENABLE_APP_SANDBOX = YES
+
+// --- Versioning -----------------------------------------------------------
+MARKETING_VERSION = 0.1.0
+CURRENT_PROJECT_VERSION = 1
+
+// --- Hygiene --------------------------------------------------------------
+CLANG_ENABLE_MODULES = YES
+CLANG_ENABLE_OBJC_ARC = YES
+GCC_NO_COMMON_BLOCKS = YES
+ENABLE_STRICT_OBJC_MSGSEND = YES
+ALWAYS_SEARCH_USER_PATHS = NO
+COMBINE_HIDPI_IMAGES = YES
+DEAD_CODE_STRIPPING = YES

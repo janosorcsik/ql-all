@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>EPUB Quick Look Preview</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>XPC!</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionAttributes</key>
+		<dict>
+			<!-- View-controller flavour: we hand back a real split view with an
+			     outline-view table of contents and a scrollable text view. The
+			     data-based flavour can only return html/pdf/image/rtf. -->
+			<key>QLIsDataBasedPreview</key>
+			<false/>
+			<!--
+			  org.idpf.epub-container is claimed directly, with no exported type
+			  of our own. Measured: it conforms only to public.data,
+			  public.content, public.composite-content and public.item - none of
+			  which any legacy .qlgenerator or Apple .secure thumbnail extension
+			  claims. So unlike the text-ish groups, EPUB needs no public.data
+			  re-declaration trick (docs/05 §0, docs/99 ISSUE-5).
+			-->
+			<key>QLSupportedContentTypes</key>
+			<array>
+				<string>org.idpf.epub-container</string>
+				<string>com.apple.ibooks.epub</string>
+				<!--
+				  Mobipocket/AZW/AZW3/PRC (§9.9): this appex is conceptually
+				  "Books", not just "EPUB". Own public.data-only UTI, already
+				  declared in App/Info.plist with the measured dyn.* identifiers
+				  absorbed for mobi/azw/azw3/prc.
+				-->
+				<string>dev.local.qlall.book.mobipocket</string>
+			</array>
+			<key>QLSupportsSearchableItems</key>
+			<false/>
+		</dict>
+		<key>NSExtensionPointIdentifier</key>
+		<string>com.apple.quicklook.preview</string>
+		<key>NSExtensionPrincipalClass</key>
+		<string>$(PRODUCT_MODULE_NAME).PreviewViewController</string>
+	</dict>
+</dict>
+</plist>

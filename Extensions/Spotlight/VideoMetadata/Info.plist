@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundleDisplayName</key>
+	<string>QLAll Video Metadata</string>
+	<key>CFBundlePackageType</key>
+	<string>BNDL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+
+	<!--
+	  CFPlugIn registration. A Spotlight metadata importer is a plain CFPlugIn,
+	  not an app extension — see docs/99-KNOWN-ISSUES.md for why the modern
+	  `CSImportExtension` cannot replace it (it writes into the CoreSpotlight
+	  search index, never into the file-metadata store that `mdls` and Finder's
+	  "Show item info" line read from).
+
+	  - The type UUID 8B08C4BF-415B-11D8-B3F9-0003936726FC is `kMDImporterTypeID`,
+	    a fixed CoreServices constant. Never change it.
+	  - 531EB10C-C991-4B32-BA4B-23E530164484 is *our* factory UUID. It must match
+	    `PLUGIN_ID` in main.c byte for byte, or `mdworker` silently skips us.
+	  - `MetadataImporterPluginFactory` is resolved by symbol name out of the
+	    bundle's binary, so that C function must stay exported.
+	  - Dynamic registration is off: everything is declared statically here.
+	-->
+	<!--
+	  These three are spelled exactly as Apple's own importers spell them
+	  (compare /System/Library/Spotlight/CoreMedia.mdimporter). Note that
+	  CFPlugInDynamicRegistration is the *string* "NO", not a boolean - the
+	  CFPlugIn loader reads it as a string and a real <false/> is not
+	  recognised the same way.
+	-->
+	<key>CFPlugInDynamicRegistration</key>
+	<string>NO</string>
+	<key>CFPlugInDynamicRegisterFunction</key>
+	<string></string>
+	<key>CFPlugInUnloadFunction</key>
+	<string></string>
+	<key>CFPlugInFactories</key>
+	<dict>
+		<key>531EB10C-C991-4B32-BA4B-23E530164484</key>
+		<string>MetadataImporterPluginFactory</string>
+	</dict>
+	<key>CFPlugInTypes</key>
+	<dict>
+		<key>8B08C4BF-415B-11D8-B3F9-0003936726FC</key>
+		<array>
+			<string>531EB10C-C991-4B32-BA4B-23E530164484</string>
+		</array>
+	</dict>
+
+	<!--
+	  Which files we claim. `CFBundleTypeRole = MDImporter` is what marks this
+	  entry as an import claim rather than a document association.
+
+	  Only our own `dev.local.qlall.video.*` types are listed, and deliberately
+	  so. Apple's /System/Library/Spotlight/CoreMedia.mdimporter already handles
+	  the system container types (public.mpeg-4, com.apple.quicktime-movie,
+	  public.3gpp, public.mpeg, …); claiming those too would start a priority
+	  race we cannot win and would gain nothing, since those files already get
+	  duration metadata.
+
+	  Note also what is NOT here: `public.movie` and `public.audiovisual-content`.
+	  CoreMedia.mdimporter skips both umbrellas, which is exactly why our
+	  public.data-only types have no competitor on the import point.
+	-->
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>MDImporter</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>dev.local.qlall.video.matroska</string>
+				<string>dev.local.qlall.video.webm</string>
+				<string>dev.local.qlall.video.avi</string>
+				<string>dev.local.qlall.video.mpeg4</string>
+				<string>dev.local.qlall.video.quicktime</string>
+				<string>dev.local.qlall.video.windows-media</string>
+				<string>dev.local.qlall.video.flash</string>
+				<string>dev.local.qlall.video.realmedia</string>
+				<string>dev.local.qlall.video.mpeg</string>
+				<string>dev.local.qlall.video.mpeg-transport</string>
+				<string>dev.local.qlall.video.ogg</string>
+				<string>dev.local.qlall.video.mxf</string>
+				<string>dev.local.qlall.video.3gp</string>
+				<string>dev.local.qlall.video.other</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

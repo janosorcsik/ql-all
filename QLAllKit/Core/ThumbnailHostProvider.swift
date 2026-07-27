@@ -1,0 +1,109 @@
+import CoreGraphics
+import Foundation
+import OSLog
+import QuickLookThumbnailing
+
+/// Base class for every ql-all **thumbnail** extension.
+///
+/// Each `.appex` is again a shim:
+///
+/// ```swift
+/// import QLAllKit
+///
+/// final class ThumbnailProvider: ThumbnailHostProvider {
+///     override class var group: PreviewGroup { .nfo }
+///     override func makeRenderer() -> any ThumbnailRenderer { NFOThumbnailRenderer() }
+/// }
+/// ```
+///
+/// ## Why this exists at all
+///
+/// Thumbnails are the feature the existing plugins do not have. On this machine
+/// `pluginkit -mAvvv -p com.apple.quicklook.thumbnail` finds essentially nothing,
+/// which is why `.nfo`, `.md`, `.epub`, `.cbz` all show generic Finder icons.
+/// Getting this right is the main deliverable — see docs/00-OVERVIEW.md.
+///
+/// ## Hard constraint
+///
+/// Never claim `public.data` in a thumbnail extension's `QLSupportedContentTypes`.
+/// It would win against the system generators for app bundles, images and PDFs and
+/// replace half of Finder's icons with ours.
+open class ThumbnailHostProvider: QLThumbnailProvider {
+
+    // MARK: Subclass contract
+
+    /// Which group this extension serves. Used for logging only.
+    open class var group: PreviewGroup {
+        fatalError("ThumbnailHostProvider subclass must override `group`")
+    }
+
+    /// Creates the renderer for this request.
+    open func makeRenderer() -> any ThumbnailRenderer {
+        fatalError("ThumbnailHostProvider subclass must override `makeRenderer()`")
+    }
+
+    // MARK: QLThumbnailProvider
+
+    open override func provideThumbnail(
+        for request: QLFileThumbnailRequest,
+        _ handler: @escaping (QLThumbnailReply?, Error?) -> Void
+    ) {
+        let log = QLAllLog.thumbnail(Self.group)
+        let url = request.fileURL
+        let started = ContinuousClock.now
+
+        log.debug("""
+            thumbnail \(url.lastPathComponent, privacy: .public) \
+            max \(Int(request.maximumSize.width))x\(Int(request.maximumSize.height)) \
+            @\(request.scale)x
+            """)
+
+        // `provideThumbnail` may return before `handler` fires — the documented
+        // contract explicitly allows the reply to arrive asynchronously.
+        let renderer = makeRenderer()
+        let maximumSize = request.maximumSize
+        let scale = request.scale
+        // The ObjC completion handler is not `@Sendable`, but QuickLookThumbnailing
+        // documents that it may be called after `provideThumbnail` returns and from
+        // another queue. Calling it exactly once, from one task, is safe.
+        nonisolated(unsafe) let complete = handler
+
+        Task {
+        do {
+            let plan = try await renderer.plan(
+                url: url,
+                maximumSize: maximumSize,
+                scale: scale
+            )
+            let reply = QLThumbnailReply(contextSize: plan.contextSize) { context in
+                // The tile's backing bitmap is `contextSize * scale` pixels but the
+                // CTM arrives at identity, so without this every renderer would
+                // paint only the bottom-left quarter at @2x. See the discussion on
+                // `ThumbnailCanvas.normalize`.
+                let applied = ThumbnailCanvas.normalize(context, logicalSize: plan.contextSize)
+                log.debug("""
+                    context \(context.width)x\(context.height) px, \
+                    normalise x\(applied, privacy: .public)
+                    """)
+                return plan.draw(context)
+            }
+            if let badge = plan.badge {
+                reply.extensionBadge = badge
+            }
+            log.info("""
+                drew \(url.lastPathComponent, privacy: .public) \
+                at \(Int(plan.contextSize.width))x\(Int(plan.contextSize.height)) \
+                in \(started.duration(to: .now).milliseconds, privacy: .public) ms
+                """)
+            complete(reply, nil)
+        } catch {
+            // Reporting the error lets the system fall back to the generic icon.
+            log.error("""
+                failed \(url.lastPathComponent, privacy: .public): \
+                \(error.localizedDescription, privacy: .public)
+                """)
+            complete(nil, error)
+        }
+        }
+    }
+}

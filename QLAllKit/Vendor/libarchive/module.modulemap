@@ -1,0 +1,18 @@
+// libarchive ships with macOS as /usr/lib/libarchive.2.dylib, and the SDK
+// carries the linker stub (usr/lib/libarchive.tbd), but it deliberately does
+// not install archive.h. The two headers next to this file are therefore
+// vendored copies of libarchive's own public headers.
+//
+// A clang module map rather than a bridging header: QLAllKit is a framework
+// target with DEFINES_MODULE, and Xcode refuses bridging headers there
+// ("using bridging headers with framework targets is unsupported"). The
+// module is reachable because SWIFT_INCLUDE_PATHS points at this directory.
+//
+// `link "archive"` makes the linker pull in the system stub automatically, so
+// no OTHER_LDFLAGS entry is needed in project.yml.
+module CLibArchive {
+    header "archive.h"
+    header "archive_entry.h"
+    link "archive"
+    export *
+}

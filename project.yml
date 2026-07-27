@@ -1,0 +1,590 @@
+name: QLAll
+configFiles:
+  Debug: Config.xcconfig
+  Release: Config.xcconfig
+
+options:
+  bundleIdPrefix: dev.local.qlall
+  deploymentTarget:
+    macOS: "26.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+  generateEmptyDirectories: true
+  xcodeVersion: "26.0"
+
+fileGroups:
+  - docs
+  - Config.xcconfig
+  - Makefile
+
+# Pure-Swift package, ~300 KB once linked, so it goes straight into QLAllKit
+# rather than into a framework of its own the way VidCore had to.
+packages:
+  SwiftSubtitles:
+    url: https://github.com/dagronf/SwiftSubtitles
+    from: 2.2.0
+  # Apple's own cmark-gfm wrapper. Chosen over Foundation's
+  # AttributedString(markdown:) because that one has no tables, no GFM, and
+  # throws away the info string on fenced code blocks.
+  swift-markdown:
+    url: https://github.com/swiftlang/swift-markdown
+    branch: main
+  # Native Mermaid renderer (docs/08 §9.10, §5.4): no WKWebView, no
+  # JavaScriptCore, no network — parses and lays out 30 diagram types itself
+  # and draws them with CoreGraphics/CoreText. Its Silica/Cairo dependencies
+  # are behind the non-default LinuxRaster trait, so an Apple consumer
+  # resolves zero checkouts.
+  #
+  # Replaced beautiful-mermaid-swift, which only recognised an edge when it
+  # was surrounded by spaces (so `A-->B`, the form everyone writes, parsed as
+  # a node called `A--`) and shipped its still-image path without the y-flip
+  # its own doc comment promised, so every diagram came back mirrored.
+  #
+  # Pinned exactly, not `from:`: the package went 0.1 → 1.0 in nine days and
+  # one of those releases was literally unresolvable by version-pinned hosts.
+  MermaidKit:
+    url: https://github.com/clintecker/MermaidKit
+    exactVersion: 1.0.0
+  # LaTeX math rendering (docs/08 §9.6): renders a math-mode span into a
+  # CGImage, no JS/WebView/DOM, ~99.9% KaTeX coverage. The full document
+  # itself (sections, itemize, bold/italic, links, …) is our own hand-rolled
+  # LaTeX-subset interpreter — SwaTex only ever sees the text between $ $ /
+  # $$ $$ / \[ \] / equation|align.
+  SwaTex:
+    url: https://github.com/PhraseHQ/SwaTex.git
+    from: 0.5.0
+
+# ---------------------------------------------------------------------------
+# VidCore is consumed as an Xcode subproject, not a prebuilt binary: the repo
+# named "VidCore.framework" on GitHub is a *source* project (see docs/04 §1.1).
+# Building it from source keeps the deployment target and signing identity under
+# our control and rebuilds it when it changes.
+#
+# Prerequisite: VidCore/Frameworks/FFmpeg/{include,lib} must exist — it is
+# gitignored upstream. Run `VidCore/Scripts/build-ffmpeg.sh` once (docs/99).
+# ---------------------------------------------------------------------------
+projectReferences:
+  VidCore:
+    path: ../VidCore/VidCore.xcodeproj
+
+# ---------------------------------------------------------------------------
+# Reusable setting blocks
+# ---------------------------------------------------------------------------
+settingGroups:
+  appex:
+    SKIP_INSTALL: true
+    ENABLE_APP_SANDBOX: true
+    GENERATE_INFOPLIST_FILE: false
+    # .appex/Contents/MacOS -> ../../../.. == QLAll.app/Contents, then /Frameworks
+    LD_RUNPATH_SEARCH_PATHS:
+      - "$(inherited)"
+      - "@executable_path/../../../../Frameworks"
+
+targets:
+  # -------------------------------------------------------------------------
+  # The fat shared framework. Every renderer lives here; the appexes are shims.
+  # (Video will land in a SEPARATE framework at P2 so that FFmpeg/VidCore is
+  #  not dragged into the other 14 extensions. See docs/06 §2.)
+  # -------------------------------------------------------------------------
+  QLAllKit:
+    type: framework
+    platform: macOS
+    sources:
+      # Vendor/libarchive is reached through SWIFT_INCLUDE_PATHS below, not
+      # compiled: adding the headers to the target would republish libarchive's
+      # public interface as part of QLAllKit's own umbrella header.
+      - path: QLAllKit
+        excludes:
+          - "Vendor/**"
+      - path: QLAllKit/Vendor
+        buildPhase: none
+    settings:
+      base:
+        PRODUCT_NAME: QLAllKit
+        PRODUCT_BUNDLE_IDENTIFIER: dev.local.qlall.QLAllKit
+        DEFINES_MODULE: true
+        DYLIB_INSTALL_NAME_BASE: "@rpath"
+        SKIP_INSTALL: true
+        GENERATE_INFOPLIST_FILE: true
+        INFOPLIST_KEY_NSHumanReadableCopyright: ""
+        # Frameworks never carry entitlements.
+        ENABLE_APP_SANDBOX: false
+        CODE_SIGN_ENTITLEMENTS: ""
+        # Makes `import CLibArchive` resolve to Vendor/libarchive/module.modulemap.
+        # A bridging header is not an option here: framework targets do not
+        # support them. The modulemap's `link "archive"` pulls in the system
+        # /usr/lib/libarchive.2.dylib via the SDK's libarchive.tbd stub.
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/QLAllKit/Vendor/libarchive
+    dependencies:
+      - package: SwiftSubtitles
+      - package: swift-markdown
+        product: Markdown
+      - package: MermaidKit
+        product: MermaidRender
+      - package: SwaTex
+        product: SwaTexRender
+
+  # -------------------------------------------------------------------------
+  # Video lives in its OWN framework, deliberately.
+  #
+  # VidCore statically links FFmpeg + dav1d + libass, so its binary is ~45 MB.
+  # If QLAllKit linked it, every one of the 14 extensions would map that on
+  # launch — including thumbnail extensions, which run under a tight time
+  # budget. Keeping it separate means only the two video extensions pay.
+  # -------------------------------------------------------------------------
+  QLAllVideoKit:
+    type: framework
+    platform: macOS
+    sources:
+      - QLAllVideoKit
+    settings:
+      base:
+        PRODUCT_NAME: QLAllVideoKit
+        PRODUCT_BUNDLE_IDENTIFIER: dev.local.qlall.QLAllVideoKit
+        DEFINES_MODULE: true
+        DYLIB_INSTALL_NAME_BASE: "@rpath"
+        SKIP_INSTALL: true
+        GENERATE_INFOPLIST_FILE: true
+        INFOPLIST_KEY_NSHumanReadableCopyright: ""
+        ENABLE_APP_SANDBOX: false
+        CODE_SIGN_ENTITLEMENTS: ""
+        # VidCore links FFmpeg statically; the final link stage still needs to
+        # resolve those archives. See VidCore/README.md §3.
+        LIBRARY_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/../VidCore/Frameworks/FFmpeg/lib"
+    dependencies:
+      - target: QLAllKit
+        embed: false
+        link: true
+      - target: VidCore/VidCore
+        embed: false
+        link: true
+
+  # -------------------------------------------------------------------------
+  # Host app. Its only real jobs: (1) declare UTIs so macOS learns the file
+  # types, (2) carry the PlugIns so pluginkit registers them, (3) let the user
+  # see what is installed.
+  # -------------------------------------------------------------------------
+  QLAll:
+    type: application
+    platform: macOS
+    sources:
+      - App
+    settings:
+      base:
+        PRODUCT_NAME: QLAll
+        PRODUCT_BUNDLE_IDENTIFIER: dev.local.qlall
+        INFOPLIST_FILE: App/Info.plist
+        GENERATE_INFOPLIST_FILE: false
+        CODE_SIGN_ENTITLEMENTS: App/QLAll.entitlements
+        ENABLE_APP_SANDBOX: true
+        # App/Assets.xcassets/AppIcon.appiconset is generated by
+        # `make icon` (Scripts/generate-icon.swift) — reproducible from
+        # source, nothing binary is hand-committed (docs/08 §9.11).
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/../Frameworks"
+    dependencies:
+      - target: QLAllKit
+        embed: true
+        codeSign: true
+      - target: QLAllNFOPreview
+        embed: true
+        codeSign: true
+      - target: QLAllNFOThumbnail
+        embed: true
+        codeSign: true
+      - target: QLAllVideoKit
+        embed: true
+        codeSign: true
+      - target: QLAllVideoPreview
+        embed: true
+        codeSign: true
+      - target: QLAllVideoThumbnail
+        embed: true
+        codeSign: true
+      - target: QLAllVideoSpotlight
+        embed: true
+        codeSign: true
+      - target: QLAllSubtitlePreview
+        embed: true
+        codeSign: true
+      - target: QLAllArchivePreview
+        embed: true
+        codeSign: true
+      - target: QLAllTorrentPreview
+        embed: true
+        codeSign: true
+      - target: QLAllEPUBPreview
+        embed: true
+        codeSign: true
+      - target: QLAllMOBIThumbnail
+        embed: true
+        codeSign: true
+      - target: QLAllCodePreview
+        embed: true
+        codeSign: true
+      - target: QLAllMarkdownPreview
+        embed: true
+        codeSign: true
+      # Not PlugIns: `mdworker` only scans Contents/Library/Spotlight.
+      - target: QLAllVideoMetadata
+        embed: true
+        codeSign: true
+        copy:
+          destination: wrapper
+          subpath: Contents/Library/Spotlight
+      # VidCore is embedded by the app rather than by the video extensions:
+      # a single copy in Contents/Frameworks is shared via @rpath, so the 45 MB
+      # binary is not duplicated into both appexes.
+      - target: VidCore/VidCore
+        embed: true
+        codeSign: true
+
+  # -------------------------------------------------------------------------
+  # NFO — group 1 of 8. Preview + Thumbnail. This pair is the smoke test for
+  # the whole pipeline (docs/06 §7, P1).
+  # -------------------------------------------------------------------------
+  QLAllNFOPreview:
+    type: app-extension
+    platform: macOS
+    sources:
+      - Extensions/Preview/NFOPreview
+    settings:
+      groups: [appex]
+      base:
+        PRODUCT_NAME: QLAllNFOPreview
+        PRODUCT_BUNDLE_IDENTIFIER: dev.local.qlall.nfo.preview
+        INFOPLIST_FILE: Extensions/Preview/NFOPreview/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Extensions/Preview/NFOPreview/NFOPreview.entitlements
+    dependencies:
+      - target: QLAllKit
+        embed: false
+        link: true
+    frameworks:
+      - sdk: QuickLookUI.framework
+        link: true
+
+  QLAllNFOThumbnail:
+    type: app-extension
+    platform: macOS
+    sources:
+      - Extensions/Thumbnail/NFOThumbnail
+    settings:
+      groups: [appex]
+      base:
+        PRODUCT_NAME: QLAllNFOThumbnail
+        PRODUCT_BUNDLE_IDENTIFIER: dev.local.qlall.nfo.thumbnail
+        INFOPLIST_FILE: Extensions/Thumbnail/NFOThumbnail/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Extensions/Thumbnail/NFOThumbnail/NFOThumbnail.entitlements
+    dependencies:
+      - target: QLAllKit
+        embed: false
+        link: true
+    frameworks:
+      - sdk: QuickLookThumbnailing.framework
+        link: true
+
+  # -------------------------------------------------------------------------
+  # Archive — group 6 (docs/06 §5.6). Listing comes from the system libarchive
+  # through QLAllKit; preview only, an icon-sized file tree says nothing.
+  QLAllArchivePreview:
+    type: app-extension
+    platform: macOS
+    sources: [Extensions/Preview/ArchivePreview]
+    settings:
+      groups: [appex]
+      base:
+        PRODUCT_NAME: QLAllArchivePreview
+        PRODUCT_BUNDLE_IDENTIFIER: dev.local.qlall.archive.preview
+        INFOPLIST_FILE: Extensions/Preview/ArchivePreview/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Extensions/Preview/ArchivePreview/ArchivePreview.entitlements
+    dependencies:
+      - target: QLAllKit
+        embed: false
+        link: true
+    frameworks:
+      - sdk: QuickLookUI.framework
+        link: true
+
+  # Torrent — group 8 (docs/08 §9.8). Own bencode parser + own outline view;
+  # preview only, no thumbnail. Claims org.bittorrent.torrent directly (a real
+  # system-exported UTI), and the competing Transmission extension is disabled
+  # via pluginkit during `make install`.
+  QLAllTorrentPreview:
+    type: app-extension
+    platform: macOS
+    sources: [Extensions/Preview/TorrentPreview]
+    settings:
+      groups: [appex]
+      base:
+        PRODUCT_NAME: QLAllTorrentPreview
+        PRODUCT_BUNDLE_IDENTIFIER: dev.local.qlall.torrent.preview
+        INFOPLIST_FILE: Extensions/Preview/TorrentPreview/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Extensions/Preview/TorrentPreview/TorrentPreview.entitlements
+    dependencies:
+      - target: QLAllKit
+        embed: false
+        link: true
+    frameworks:
+      - sdk: QuickLookUI.framework
+        link: true
+
+  # EPUB — group 7 (docs/06 §5.7). Container reading is libarchive through
+  # QLAllKit; the thumbnail is simply the book's cover art.
+  # -------------------------------------------------------------------------
+  # Code — group 3 (docs/06 §5.3). The catch-all: it claims public.data, so
+  # every file nothing more specific handles lands here and CodeDocument
+  # decides at runtime whether it is readable text. Preview only.
+  QLAllCodePreview:
+    type: app-extension
+    platform: macOS
+    sources: [Extensions/Preview/CodePreview]
+    settings:
+      groups: [appex]
+      base:
+        PRODUCT_NAME: QLAllCodePreview
+        PRODUCT_BUNDLE_IDENTIFIER: dev.local.qlall.code.preview
+        INFOPLIST_FILE: Extensions/Preview/CodePreview/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Extensions/Preview/CodePreview/CodePreview.entitlements
+    dependencies:
+      - target: QLAllKit
+        embed: false
+        link: true
+    frameworks:
+      - sdk: QuickLookUI.framework
+        link: true
+
+  # Markdown — group 2 (docs/06 §5.2). Preview only: shrunk to an icon a page
+  # of prose is a grey smear, so there is no thumbnail extension.
+  QLAllMarkdownPreview:
+    type: app-extension
+    platform: macOS
+    sources:
+      - Extensions/Preview/MarkdownPreview
+    settings:
+      groups: [appex]
+      base:
+        PRODUCT_NAME: QLAllMarkdownPreview
+        PRODUCT_BUNDLE_IDENTIFIER: dev.local.qlall.markdown.preview
+        INFOPLIST_FILE: Extensions/Preview/MarkdownPreview/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Extensions/Preview/MarkdownPreview/MarkdownPreview.entitlements
+    dependencies:
+      - target: QLAllKit
+        embed: false
+        link: true
+    frameworks:
+      - sdk: QuickLookUI.framework
+        link: true
+
+  QLAllEPUBPreview:
+    type: app-extension
+    platform: macOS
+    sources:
+      - Extensions/Preview/EPUBPreview
+    settings:
+      groups: [appex]
+      base:
+        PRODUCT_NAME: QLAllEPUBPreview
+        PRODUCT_BUNDLE_IDENTIFIER: dev.local.qlall.epub.preview
+        INFOPLIST_FILE: Extensions/Preview/EPUBPreview/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Extensions/Preview/EPUBPreview/EPUBPreview.entitlements
+    dependencies:
+      - target: QLAllKit
+        embed: false
+        link: true
+    frameworks:
+      - sdk: QuickLookUI.framework
+        link: true
+
+  # Mobipocket/AZW cover thumbnail (docs/08 §9.9). Preview for these formats
+  # is routed into QLAllEPUBPreview above (same appex, reuses
+  # XHTMLAttributedBuilder); this is a separate, dedicated thumbnail appex
+  # because thumbnails are their own extension point. Nobody else on the
+  # system claims mobipocket for thumbnails, so this wins clean.
+  QLAllMOBIThumbnail:
+    type: app-extension
+    platform: macOS
+    sources:
+      - Extensions/Thumbnail/MOBIThumbnail
+    settings:
+      groups: [appex]
+      base:
+        PRODUCT_NAME: QLAllMOBIThumbnail
+        PRODUCT_BUNDLE_IDENTIFIER: dev.local.qlall.epub.thumbnail
+        INFOPLIST_FILE: Extensions/Thumbnail/MOBIThumbnail/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Extensions/Thumbnail/MOBIThumbnail/MOBIThumbnail.entitlements
+    dependencies:
+      - target: QLAllKit
+        embed: false
+        link: true
+    frameworks:
+      - sdk: QuickLookThumbnailing.framework
+        link: true
+
+  # There is deliberately no EPUB thumbnail extension. Apple's Books.app ships
+  # com.apple.iBooksX.BooksThumbnail on the same extension point, it claims the
+  # same org.idpf.epub-container, and it wins the race every time - measured 24
+  # launches to our 0. It already draws the cover art, which is exactly what we
+  # would have drawn, so ours was pure duplication. Taking the type away with a
+  # public.data-only exported UTI would work, but it would also break opening
+  # the book in Books on double-click, for no visible gain.
+
+  # -------------------------------------------------------------------------
+  # Subtitle — group 5 (docs/06 §5.5). Parsing comes from SwiftSubtitles via
+  # QLAllKit, so these two are as thin as the NFO pair.
+  # -------------------------------------------------------------------------
+  QLAllSubtitlePreview:
+    type: app-extension
+    platform: macOS
+    sources:
+      - Extensions/Preview/SubtitlePreview
+    settings:
+      groups: [appex]
+      base:
+        PRODUCT_NAME: QLAllSubtitlePreview
+        PRODUCT_BUNDLE_IDENTIFIER: dev.local.qlall.subtitle.preview
+        INFOPLIST_FILE: Extensions/Preview/SubtitlePreview/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Extensions/Preview/SubtitlePreview/SubtitlePreview.entitlements
+    dependencies:
+      - target: QLAllKit
+        embed: false
+        link: true
+    frameworks:
+      - sdk: QuickLookUI.framework
+        link: true
+
+  # There is deliberately no subtitle thumbnail extension. A caption file is a
+  # long list of near-identical timestamped lines; shrunk to an icon it is an
+  # unreadable grey smear that tells the user nothing the filename did not
+  # already say. Space-bar preview is where subtitles are actually useful.
+
+  # -------------------------------------------------------------------------
+  # Video — group 2. Both extensions link QLAllVideoKit, which in turn pulls in
+  # VidCore; the frameworks themselves are embedded once by the host app.
+  # -------------------------------------------------------------------------
+  QLAllVideoPreview:
+    type: app-extension
+    platform: macOS
+    sources:
+      - Extensions/Preview/VideoPreview
+    settings:
+      groups: [appex]
+      base:
+        PRODUCT_NAME: QLAllVideoPreview
+        PRODUCT_BUNDLE_IDENTIFIER: dev.local.qlall.video.preview
+        INFOPLIST_FILE: Extensions/Preview/VideoPreview/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Extensions/Preview/VideoPreview/VideoPreview.entitlements
+    dependencies:
+      - target: QLAllKit
+        embed: false
+        link: true
+      - target: QLAllVideoKit
+        embed: false
+        link: true
+    frameworks:
+      - sdk: QuickLookUI.framework
+        link: true
+
+  QLAllVideoThumbnail:
+    type: app-extension
+    platform: macOS
+    sources:
+      - Extensions/Thumbnail/VideoThumbnail
+    settings:
+      groups: [appex]
+      base:
+        PRODUCT_NAME: QLAllVideoThumbnail
+        PRODUCT_BUNDLE_IDENTIFIER: dev.local.qlall.video.thumbnail
+        INFOPLIST_FILE: Extensions/Thumbnail/VideoThumbnail/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Extensions/Thumbnail/VideoThumbnail/VideoThumbnail.entitlements
+    dependencies:
+      - target: QLAllKit
+        embed: false
+        link: true
+      - target: QLAllVideoKit
+        embed: false
+        link: true
+    frameworks:
+      - sdk: QuickLookThumbnailing.framework
+        link: true
+
+  # Spotlight importer, not a Quick Look extension: it populates the metadata
+  # Finder shows in "Show item info" under the icon (duration) and in Get Info.
+  # macOS cannot demux Matroska/WebM/AVI, so those files carry no duration at all
+  # until something fills the index. See docs/99-KNOWN-ISSUES.md.
+  QLAllVideoSpotlight:
+    type: app-extension
+    platform: macOS
+    sources:
+      - Extensions/Spotlight/VideoSpotlight
+    settings:
+      groups: [appex]
+      base:
+        PRODUCT_NAME: QLAllVideoSpotlight
+        PRODUCT_BUNDLE_IDENTIFIER: dev.local.qlall.video.spotlight
+        INFOPLIST_FILE: Extensions/Spotlight/VideoSpotlight/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Extensions/Spotlight/VideoSpotlight/VideoSpotlight.entitlements
+    dependencies:
+      - target: QLAllKit
+        embed: false
+        link: true
+      - target: QLAllVideoKit
+        embed: false
+        link: true
+    frameworks:
+      - sdk: CoreSpotlight.framework
+        link: true
+
+  # The importer that actually works. `CSImportExtension` above writes into the
+  # CoreSpotlight *search* index; only a legacy CFPlugIn `.mdimporter` reaches the
+  # file-metadata store that `mdls` and Finder's item-info line read from, because
+  # that is all `mdworker` knows how to load. docs/99-KNOWN-ISSUES.md.
+  #
+  # This is a plain bundle, not an app-extension: no entitlements, no sandbox
+  # profile of its own — it inherits `mdworker`'s.
+  QLAllVideoMetadata:
+    type: bundle
+    platform: macOS
+    sources:
+      - Extensions/Spotlight/VideoMetadata
+    settings:
+      base:
+        PRODUCT_NAME: QLAllVideoMetadata
+        PRODUCT_BUNDLE_IDENTIFIER: dev.local.qlall.video.mdimporter
+        INFOPLIST_FILE: Extensions/Spotlight/VideoMetadata/Info.plist
+        GENERATE_INFOPLIST_FILE: false
+        WRAPPER_EXTENSION: mdimporter
+        SKIP_INSTALL: true
+        ENABLE_APP_SANDBOX: false
+        CODE_SIGN_ENTITLEMENTS: ""
+        # @loader_path, NOT @executable_path. An .mdimporter is a plug-in bundle
+        # loaded into somebody else's process (mdworker, mdimport, Finder), so
+        # @executable_path resolves against *that* host binary and the rpath
+        # search silently fails. @loader_path resolves against our own Mach-O.
+        # Five levels up: the binary sits at
+        #   QLAll.app/Contents/Library/Spotlight/X.mdimporter/Contents/MacOS/X
+        # so reaching QLAll.app/Contents/Frameworks means climbing out of
+        # MacOS → Contents → X.mdimporter → Spotlight → Library.
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@loader_path/../../../../../Frameworks"
+    dependencies:
+      - target: QLAllKit
+        embed: false
+        link: true
+      - target: QLAllVideoKit
+        embed: false
+        link: true
+
+schemes:
+  QLAll:
+    build:
+      targets:
+        QLAll: all
+    run:
+      config: Debug
+    archive:
+      config: Release

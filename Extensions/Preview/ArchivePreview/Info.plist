@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Archive Quick Look Preview</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>XPC!</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionAttributes</key>
+		<dict>
+			<key>QLIsDataBasedPreview</key>
+			<false/>
+			<key>QLSupportedContentTypes</key>
+			<array>
+				<string>public.archive</string>
+				<string>public.zip-archive</string>
+				<string>com.pkware.zip-archive</string>
+				<string>com.winzip.zipx-archive</string>
+				<string>org.7-zip.7-zip-archive</string>
+				<string>public.tar-archive</string>
+				<string>org.gnu.gnu-tar-archive</string>
+				<string>org.gnu.gnu-zip-archive</string>
+				<string>org.gnu.gnu-zip-tar-archive</string>
+				<string>public.bzip2-archive</string>
+				<string>public.tar-bzip2-archive</string>
+				<string>org.tukaani.xz-archive</string>
+				<string>org.tukaani.tar-xz-archive</string>
+				<string>public.lzip-archive</string>
+				<string>public.lzip-tar-archive</string>
+				<string>public.cpio-archive</string>
+				<string>public.iso-image</string>
+				<string>com.apple.installer-package-archive</string>
+				<string>com.apple.xar-archive</string>
+				<string>com.apple.xip-archive</string>
+				<string>com.sun.java-archive</string>
+				<string>com.sun.web-application-archive</string>
+				<string>org.python.wheel</string>
+				<string>com.rarlab.rar-archive</string>
+				<string>com.microsoft.cab</string>
+				<string>public.archive.lha</string>
+				<string>org.debian.deb-archive</string>
+				<string>com.redhat.rpm-archive</string>
+				<string>public.archive.apk</string>
+				<string>com.apple.itunes.ipsw</string>
+				<string>com.apple.disk-image-cdr</string>
+				<string>se.parotid.bookpreview.comic-zip</string>
+				<string>se.parotid.bookpreview.comic-rar</string>
+				<!-- Belt-and-suspenders (docs/08 §4 step 2): the old Unfold
+				     imported type names, in case Unfold is ever reinstalled -
+				     a direct claim beats an imported type either way. -->
+				<string>gg.flew.unfold.rar-archive</string>
+				<string>gg.flew.unfold.cbz-archive</string>
+				<string>gg.flew.unfold.cbr-archive</string>
+				<string>dev.local.qlall.archive.rar</string>
+				<string>dev.local.qlall.archive.whl</string>
+				<string>dev.local.qlall.archive.apk</string>
+				<string>dev.local.qlall.archive.deb</string>
+				<string>dev.local.qlall.archive.rpm</string>
+				<string>dev.local.qlall.archive.cab</string>
+				<string>dev.local.qlall.archive.lha</string>
+				<string>dev.local.qlall.archive.cbz</string>
+				<string>dev.local.qlall.archive.cbr</string>
+				<string>dev.local.qlall.archive.tarcompound</string>
+			</array>
+			<key>QLSupportsSearchableItems</key>
+			<false/>
+		</dict>
+		<key>NSExtensionPointIdentifier</key>
+		<string>com.apple.quicklook.preview</string>
+		<key>NSExtensionPrincipalClass</key>
+		<string>$(PRODUCT_MODULE_NAME).PreviewViewController</string>
+	</dict>
+</dict>
+</plist>

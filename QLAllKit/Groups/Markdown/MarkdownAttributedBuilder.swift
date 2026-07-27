@@ -1,0 +1,790 @@
+import AppKit
+import MermaidRender
+import Foundation
+import Markdown
+
+/// Turns a swift-markdown tree into an `NSAttributedString` for TextKit.
+///
+/// No WebKit anywhere. That is the whole point of this project: a `WKWebView`
+/// cannot be snapshotted inside a thumbnail extension, and even for previews it
+/// drags a browser engine into a sandboxed XPC service that has a few hundred
+/// milliseconds to live. Everything here is AppKit text attributes.
+///
+/// The tree is walked recursively rather than through `MarkupWalker`, because
+/// the walker's `mutating` visit methods make it awkward to thread an inline
+/// style stack through nested emphasis, and recursion reads better.
+@MainActor
+public enum MarkdownAttributedBuilder {
+    public static func build(_ document: Document, theme: Theme, baseURL: URL?) -> NSAttributedString {
+        let context = Context(theme: theme, baseURL: baseURL)
+        let output = NSMutableAttributedString()
+        for child in document.children {
+            context.appendBlock(child, to: output, indent: 0)
+        }
+        context.trimTrailingNewlines(output)
+        return output
+    }
+
+    // MARK: Context
+
+    /// Carries the theme and the running list state through the recursion.
+    private final class Context {
+        let theme: Theme
+        let baseURL: URL?
+
+        /// Body text size. Headings and code derive from it.
+        let bodySize: CGFloat = 14
+
+        init(theme: Theme, baseURL: URL?) {
+            self.theme = theme
+            self.baseURL = baseURL
+        }
+
+        // MARK: Blocks
+
+        func appendBlock(_ markup: Markup, to output: NSMutableAttributedString, indent: Int) {
+            switch markup {
+            case let heading as Heading:
+                append(heading: heading, to: output, indent: indent)
+            case let paragraph as Paragraph:
+                appendParagraph(inline(of: paragraph, style: .body(bodySize)),
+                                to: output, indent: indent, spacing: bodySize * 0.7)
+            case let code as CodeBlock:
+                append(code: code, to: output, indent: indent)
+            case let quote as BlockQuote:
+                append(quote: quote, to: output, indent: indent)
+            case let list as UnorderedList:
+                append(list: list, to: output, indent: indent, ordered: false, start: 1)
+            case let list as OrderedList:
+                append(list: list, to: output, indent: indent,
+                       ordered: true, start: Int(list.startIndex))
+            case let table as Markdown.Table:
+                append(table: table, to: output, indent: indent)
+            case is ThematicBreak:
+                appendRule(to: output, indent: indent)
+            case let html as HTMLBlock:
+                // Raw HTML is shown as source. Rendering it would mean an HTML
+                // parser and, for anything non-trivial, a web view.
+                append(codeText: html.rawHTML.trimmingCharacters(in: .newlines),
+                       language: "html", to: output, indent: indent)
+            case let directive as BlockDirective:
+                for child in directive.children { appendBlock(child, to: output, indent: indent) }
+            default:
+                for child in markup.children { appendBlock(child, to: output, indent: indent) }
+            }
+        }
+
+        private func append(heading: Heading, to output: NSMutableAttributedString, indent: Int) {
+            let sizes: [CGFloat] = [26, 21, 17.5, 15.5, 14, 13]
+            let level = max(1, min(6, heading.level))
+            let size = sizes[level - 1]
+            let weight: NSFont.Weight = level <= 2 ? .bold : .semibold
+
+            let text = inline(of: heading, style: InlineStyle(
+                size: size,
+                weight: weight,
+                color: level >= 5 ? theme.secondary.nsColor : theme.foreground.nsColor
+            ))
+
+            let paragraph = baseParagraph(indent: indent)
+            paragraph.paragraphSpacingBefore = output.length == 0 ? 0 : size * 0.9
+            paragraph.paragraphSpacing = size * 0.35
+            text.addAttribute(.paragraphStyle, value: paragraph,
+                              range: NSRange(location: 0, length: text.length))
+            output.append(text)
+            output.append(newline())
+
+            // A hairline under h1/h2, the way GitHub does it. Drawn as a
+            // full-width underlined space rather than a real rule, because
+            // TextKit has no border attribute.
+            if level <= 2 {
+                let rule = NSMutableAttributedString(string: " \n")
+                let ruleParagraph = baseParagraph(indent: indent)
+                ruleParagraph.paragraphSpacing = size * 0.5
+                rule.addAttributes([
+                    .font: NSFont.systemFont(ofSize: 2),
+                    .paragraphStyle: ruleParagraph,
+                    .underlineStyle: NSUnderlineStyle.single.rawValue,
+                    .underlineColor: theme.secondary.nsColor.withAlphaComponent(0.35),
+                ], range: NSRange(location: 0, length: rule.length))
+                output.append(rule)
+            }
+        }
+
+        private func appendParagraph(_ text: NSMutableAttributedString,
+                                     to output: NSMutableAttributedString,
+                                     indent: Int,
+                                     spacing: CGFloat) {
+            guard text.length > 0 else { return }
+            let paragraph = baseParagraph(indent: indent)
+            paragraph.paragraphSpacing = spacing
+            text.addAttribute(.paragraphStyle, value: paragraph,
+                              range: NSRange(location: 0, length: text.length))
+            output.append(text)
+            output.append(newline())
+        }
+
+        private func append(code: CodeBlock, to output: NSMutableAttributedString, indent: Int) {
+            append(codeText: code.code.trimmingCharacters(in: .newlines),
+                   language: code.language, to: output, indent: indent)
+        }
+
+        /// A fenced block: monospaced, tinted background, optional language tag,
+        /// and — when the info string names a language we know — the same
+        /// syntax colours the Code group uses (docs/06 §5.3).
+        private func append(codeText: String, language: String?,
+                            to output: NSMutableAttributedString, indent: Int) {
+            guard !codeText.isEmpty else { return }
+
+            // Mermaid (docs/08 §9.10): a fenced ```mermaid``` or ```mmd``` block
+            // renders as a diagram image instead of coloured source. Any error —
+            // an unsupported diagram type, a syntax mistake, whatever — falls
+            // straight through to the normal syntax-highlighted block below, so
+            // a bad diagram never means a blank preview.
+            if let language, ["mermaid", "mmd"].contains(language.lowercased()),
+               let attachment = mermaidAttachment(for: codeText) {
+                let paragraph = baseParagraph(indent: indent)
+                paragraph.paragraphSpacingBefore = bodySize * 0.4
+                paragraph.paragraphSpacing = bodySize * 0.7
+                paragraph.alignment = .center
+                let run = NSMutableAttributedString(attachment: attachment)
+                run.addAttribute(.paragraphStyle, value: paragraph,
+                                  range: NSRange(location: 0, length: run.length))
+                output.append(run)
+                output.append(newline())
+                return
+            }
+
+            if let language, !language.isEmpty {
+                let tag = NSMutableAttributedString(string: language.lowercased() + "\n")
+                let tagParagraph = baseParagraph(indent: indent)
+                tagParagraph.paragraphSpacingBefore = bodySize * 0.5
+                tagParagraph.firstLineHeadIndent += 10
+                tagParagraph.headIndent += 10
+                tag.addAttributes([
+                    .font: NSFont.monospacedSystemFont(ofSize: 10, weight: .medium),
+                    .foregroundColor: theme.secondary.nsColor,
+                    .paragraphStyle: tagParagraph,
+                ], range: NSRange(location: 0, length: tag.length))
+                output.append(tag)
+            }
+
+            let block = NSMutableAttributedString(string: codeText + "\n")
+            let paragraph = baseParagraph(indent: indent)
+            paragraph.firstLineHeadIndent += 10
+            paragraph.headIndent += 10
+            paragraph.paragraphSpacing = bodySize * 0.7
+            paragraph.lineHeightMultiple = 1.15
+            paragraph.lineBreakMode = .byCharWrapping
+            block.addAttributes([
+                .font: monospace(size: bodySize - 1),
+                .foregroundColor: theme.foreground.nsColor,
+                .backgroundColor: codeBackground,
+                // Paints edge to edge instead of hugging the glyphs, so the head
+                // indent and the tail of every short line are tinted too. See
+                // `BlockBackgroundLayoutManager`. Inline code deliberately does
+                // not carry this, even though it shares `codeBackground`.
+                .qlBlockBackground: true,
+                .paragraphStyle: paragraph,
+            ], range: NSRange(location: 0, length: block.length))
+            highlight(codeText, language: language, in: block)
+            output.append(block)
+        }
+
+        /// Paints token colours over an already-styled fenced block.
+        ///
+        /// Runs after the base attributes so the background tint and paragraph
+        /// style survive; only the foreground colour is overwritten, and only
+        /// where the tokeniser actually found something. An unknown or absent
+        /// info string leaves the block plain, which is the honest outcome —
+        /// guessing the language from the body would colour prose as code.
+        private func highlight(_ code: String, language: String?,
+                               in block: NSMutableAttributedString) {
+            guard let language, !language.isEmpty,
+                  let spec = Languages.spec(forLanguageName: language) else { return }
+
+            let palette = CodePalette.dark
+            let limit = block.length
+            for token in SyntaxHighlighter.tokenize(code, spec: spec) {
+                guard let colour = palette.color(for: token.kind) else { continue }
+                let range = NSRange(location: token.location, length: token.length)
+                guard NSMaxRange(range) <= limit else { continue }
+                block.addAttribute(.foregroundColor, value: colour, range: range)
+            }
+        }
+
+        private func append(quote: BlockQuote, to output: NSMutableAttributedString, indent: Int) {
+            // GitHub alert syntax: `> [!NOTE]` and friends. Recognising it costs
+            // nothing and these show up constantly in READMEs.
+            var children = Array(quote.children)
+            var label: String?
+            if let first = children.first as? Paragraph,
+               let text = first.child(at: 0) as? Markdown.Text,
+               let alert = Self.alertLabel(text.string) {
+                label = alert.title
+                if let stripped = Self.stripAlertMarker(first) {
+                    children[0] = stripped
+                } else {
+                    children.removeFirst()
+                }
+            }
+
+            if let label {
+                let tag = NSMutableAttributedString(string: label + "\n")
+                let paragraph = baseParagraph(indent: indent + 1)
+                paragraph.paragraphSpacingBefore = bodySize * 0.4
+                tag.addAttributes([
+                    .font: NSFont.systemFont(ofSize: bodySize - 1, weight: .semibold),
+                    .foregroundColor: theme.accent.nsColor,
+                    .paragraphStyle: paragraph,
+                ], range: NSRange(location: 0, length: tag.length))
+                output.append(tag)
+            }
+
+            let start = output.length
+            for child in children { appendBlock(child, to: output, indent: indent + 1) }
+            guard output.length > start else { return }
+
+            // Tint the quoted run so it reads as an aside even without a bar.
+            let range = NSRange(location: start, length: output.length - start)
+            output.enumerateAttribute(.foregroundColor, in: range) { value, subrange, _ in
+                if (value as? NSColor) == theme.foreground.nsColor {
+                    output.addAttribute(.foregroundColor, value: theme.secondary.nsColor,
+                                        range: subrange)
+                }
+            }
+        }
+
+        private func append(list: Markup, to output: NSMutableAttributedString,
+                            indent: Int, ordered: Bool, start: Int) {
+            var number = start
+            for child in list.children {
+                guard let item = child as? ListItem else { continue }
+
+                let marker: String
+                if let checkbox = item.checkbox {
+                    marker = checkbox == .checked ? "☑︎  " : "☐  "
+                } else if ordered {
+                    marker = "\(number).  "
+                    number += 1
+                } else {
+                    marker = indent % 2 == 0 ? "•  " : "◦  "
+                }
+
+                // The marker is prefixed onto the item's first paragraph so it
+                // shares that paragraph's hanging indent, which is what keeps
+                // wrapped lines lined up under the text and not under the bullet.
+                var children = Array(item.children)
+                let head = NSMutableAttributedString(string: marker, attributes: [
+                    .font: NSFont.systemFont(ofSize: bodySize),
+                    .foregroundColor: ordered || item.checkbox != nil
+                        ? theme.secondary.nsColor : theme.accent.nsColor,
+                ])
+                if let first = children.first as? Paragraph {
+                    head.append(inline(of: first, style: .body(bodySize)))
+                    children.removeFirst()
+                }
+                appendParagraph(head, to: output, indent: indent,
+                                spacing: children.isEmpty ? bodySize * 0.2 : bodySize * 0.4)
+
+                for rest in children { appendBlock(rest, to: output, indent: indent + 1) }
+            }
+
+            // Close the list with the normal paragraph gap.
+            if output.length > 0 {
+                let last = NSRange(location: output.length - 1, length: 1)
+                if let style = output.attribute(.paragraphStyle, at: last.location,
+                                                effectiveRange: nil) as? NSParagraphStyle,
+                   let mutable = style.mutableCopy() as? NSMutableParagraphStyle {
+                    mutable.paragraphSpacing = bodySize * 0.7
+                    output.addAttribute(.paragraphStyle, value: mutable, range: last)
+                }
+            }
+        }
+
+        /// Tables become a monospaced, column-aligned block.
+        ///
+        /// TextKit has no table layout: `NSTextTable` exists but only works
+        /// through the RTF importer and lays out badly in a plain text view.
+        /// A fixed-pitch grid is honest, always aligns, and survives being
+        /// copied out to the clipboard.
+        ///
+        /// The grid is laid out to a character budget derived from the preview's
+        /// actual width. Sizing every column to its widest cell and letting the
+        /// line run off the edge is what a README's four-column feature matrix
+        /// does immediately, and with `byClipping` set the overflow is not even
+        /// scrollable — it is simply gone. So columns are squeezed widest-first
+        /// until the row fits, and the cells that were squeezed wrap onto extra
+        /// physical lines inside their column.
+        private func append(table: Markdown.Table, to output: NSMutableAttributedString, indent: Int) {
+            var rows: [[String]] = []
+            // `cells` is a lazy sequence, so the maps need materialising.
+            rows.append(Array(table.head.cells).map(Self.cellText))
+            for row in table.body.rows {
+                rows.append(Array(row.cells).map(Self.cellText))
+            }
+            guard rows.contains(where: { !$0.isEmpty }) else { return }
+
+            let columns = rows.map(\.count).max() ?? 0
+            guard columns > 0 else { return }
+
+            let cellFont = monospace(size: bodySize - 2)
+            var widths = [Int](repeating: 1, count: columns)
+            for row in rows {
+                for (index, cell) in row.enumerated() where index < columns {
+                    widths[index] = max(widths[index], cell.count)
+                }
+            }
+            Self.shrink(&widths, toFit: Self.columnBudget(font: cellFont, columns: columns))
+            let alignments = table.columnAlignments
+
+            func pad(_ cell: String, _ column: Int) -> String {
+                let width = widths[column]
+                let alignment = column < alignments.count ? alignments[column] : nil
+                let slack = max(0, width - cell.count)
+                switch alignment {
+                case .right:
+                    return String(repeating: " ", count: slack) + cell
+                case .center:
+                    let left = slack / 2
+                    return String(repeating: " ", count: left) + cell
+                        + String(repeating: " ", count: slack - left)
+                default:
+                    return cell + String(repeating: " ", count: slack)
+                }
+            }
+
+            /// One logical row as however many physical lines its tallest
+            /// wrapped cell needs.
+            func lines(of row: [String]) -> [String] {
+                let wrapped = (0..<columns).map {
+                    Self.wrap($0 < row.count ? row[$0] : "", width: widths[$0])
+                }
+                let height = wrapped.map(\.count).max() ?? 1
+                return (0..<height).map { line in
+                    (0..<columns).map {
+                        pad(line < wrapped[$0].count ? wrapped[$0][line] : "", $0)
+                    }.joined(separator: Self.tableSeparator)
+                }
+            }
+
+            let headerLines = lines(of: rows[0])
+            var body = headerLines
+            body.append(widths.map { String(repeating: "─", count: $0) }
+                .joined(separator: Self.tableRule))
+            for row in rows.dropFirst() { body.append(contentsOf: lines(of: row)) }
+
+            let block = NSMutableAttributedString(string: body.joined(separator: "\n") + "\n")
+            let paragraph = baseParagraph(indent: indent)
+            paragraph.paragraphSpacingBefore = bodySize * 0.4
+            paragraph.paragraphSpacing = bodySize * 0.7
+            paragraph.lineBreakMode = .byClipping
+            block.addAttributes([
+                .font: cellFont,
+                .foregroundColor: theme.foreground.nsColor,
+                .paragraphStyle: paragraph,
+            ], range: NSRange(location: 0, length: block.length))
+
+            // Header row in bold, so the grid has a readable top edge. Measured
+            // in UTF-16 units because that is what an `NSRange` counts.
+            let headerLength = (headerLines.joined(separator: "\n") as NSString).length
+            if headerLength > 0 {
+                block.addAttribute(.font, value: monospaceBold(size: bodySize - 2),
+                                   range: NSRange(location: 0, length: headerLength))
+            }
+            output.append(block)
+        }
+
+        /// A table cell flattened to one line of plain text.
+        ///
+        /// Cells legitimately contain `<br>` and soft breaks; left in, a newline
+        /// inside a cell would shear the whole grid apart.
+        private static func cellText(_ cell: Markdown.Table.Cell) -> String {
+            cell.plainText
+                .replacingOccurrences(of: "\r", with: " ")
+                .replacingOccurrences(of: "\n", with: " ")
+                .replacingOccurrences(of: "\t", with: " ")
+                .trimmingCharacters(in: .whitespaces)
+        }
+
+        private static let tableSeparator = "  │  "
+        private static let tableRule = "──┼──"
+
+        /// Widest the grid may be, in points: the preview's 820 pt minus its
+        /// 28 pt insets, with slack for a rounded-up glyph advance.
+        private static let tableWidth: CGFloat = 750
+
+        /// How many characters of *cell content* fit on one line, once the
+        /// separators between the columns are paid for.
+        private static func columnBudget(font: NSFont, columns: Int) -> Int {
+            // Measured rather than assumed: the theme's monospaced face is
+            // configurable and Menlo's advance is not a round number.
+            let advance = ("0" as NSString).size(withAttributes: [.font: font]).width
+            let total = Int((tableWidth / max(advance, 1)).rounded(.down))
+            let separators = tableSeparator.count * max(0, columns - 1)
+            return max(columns * 3, total - separators)
+        }
+
+        /// Squeezes the widest column repeatedly until the row fits.
+        ///
+        /// Proportional scaling would be one line, but it shaves the narrow
+        /// columns too — a `Yes`/`No` column has nothing to give. Taking from
+        /// whichever column is currently widest leaves the short ones intact and
+        /// wraps only the prose that made the table too wide in the first place.
+        private static func shrink(_ widths: inout [Int], toFit budget: Int) {
+            let floorWidth = max(3, min(8, budget / max(widths.count, 1)))
+            while widths.reduce(0, +) > budget {
+                guard let widest = widths.indices.max(by: { widths[$0] < widths[$1] }),
+                      widths[widest] > floorWidth
+                else { break }
+                widths[widest] -= 1
+            }
+        }
+
+        /// Greedy word wrap, hard-breaking any single word wider than the column.
+        private static func wrap(_ text: String, width: Int) -> [String] {
+            guard width > 0 else { return [""] }
+            guard text.count > width else { return [text] }
+
+            var lines: [String] = []
+            var current = ""
+
+            func place(_ word: String) {
+                var rest = word
+                while rest.count > width {
+                    lines.append(String(rest.prefix(width)))
+                    rest = String(rest.dropFirst(width))
+                }
+                current = rest
+            }
+
+            for word in text.split(separator: " ", omittingEmptySubsequences: true) {
+                let word = String(word)
+                if current.isEmpty {
+                    place(word)
+                } else if current.count + 1 + word.count <= width {
+                    current += " " + word
+                } else {
+                    lines.append(current)
+                    place(word)
+                }
+            }
+            if !current.isEmpty || lines.isEmpty { lines.append(current) }
+            return lines
+        }
+
+        private func appendRule(to output: NSMutableAttributedString, indent: Int) {
+            let rule = NSMutableAttributedString(string: " \n")
+            let paragraph = baseParagraph(indent: indent)
+            paragraph.paragraphSpacingBefore = bodySize * 0.6
+            paragraph.paragraphSpacing = bodySize * 0.8
+            rule.addAttributes([
+                .font: NSFont.systemFont(ofSize: 3),
+                .paragraphStyle: paragraph,
+                .underlineStyle: NSUnderlineStyle.single.rawValue,
+                .underlineColor: theme.secondary.nsColor.withAlphaComponent(0.4),
+            ], range: NSRange(location: 0, length: rule.length))
+            output.append(rule)
+        }
+
+        // MARK: Inlines
+
+        func inline(of markup: Markup, style: InlineStyle) -> NSMutableAttributedString {
+            let output = NSMutableAttributedString()
+            for child in markup.children {
+                output.append(renderInline(child, style: style))
+            }
+            return output
+        }
+
+        private func renderInline(_ markup: Markup, style: InlineStyle) -> NSAttributedString {
+            switch markup {
+            case let text as Markdown.Text:
+                return NSAttributedString(string: text.string, attributes: attributes(for: style))
+            case is SoftBreak:
+                return NSAttributedString(string: " ", attributes: attributes(for: style))
+            case is LineBreak:
+                return NSAttributedString(string: "\u{2028}", attributes: attributes(for: style))
+            case let code as InlineCode:
+                var attributes = attributes(for: style)
+                attributes[.font] = monospace(size: style.size - 1)
+                attributes[.backgroundColor] = codeBackground
+                return NSAttributedString(string: code.code, attributes: attributes)
+            case let emphasis as Emphasis:
+                return inline(of: emphasis, style: style.italic())
+            case let strong as Strong:
+                return inline(of: strong, style: style.bolder())
+            case let strike as Strikethrough:
+                let output = inline(of: strike, style: style)
+                output.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue,
+                                    range: NSRange(location: 0, length: output.length))
+                return output
+            case let link as Link:
+                var linked = style
+                linked.color = theme.accent.nsColor
+                let output = inline(of: link, style: linked)
+                output.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue,
+                                    range: NSRange(location: 0, length: output.length))
+                if let destination = link.destination, let url = resolve(destination) {
+                    let whole = NSRange(location: 0, length: output.length)
+                    output.addAttribute(.link, value: url, range: whole)
+                    // The tooltip shows where the click will actually go, which
+                    // matters more here than in a browser: there is no status
+                    // bar and no address bar to check afterwards.
+                    output.addAttribute(.toolTip, value: url.absoluteString, range: whole)
+                }
+                return output
+            case let image as Image:
+                let label = image.plainText.isEmpty
+                    ? (image.source.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "image")
+                    : image.plainText
+                var attributes = attributes(for: style.italic())
+                attributes[.foregroundColor] = theme.secondary.nsColor
+                return NSAttributedString(string: "🖼 \(label)", attributes: attributes)
+            case let html as InlineHTML:
+                // Drop the tag, keep whatever text surrounds it. Showing `<br>`
+                // literally in rendered prose is worse than showing nothing.
+                return Self.isBreakTag(html.rawHTML)
+                    ? NSAttributedString(string: "\u{2028}", attributes: attributes(for: style))
+                    : NSAttributedString()
+            case let symbol as SymbolLink:
+                var attributes = attributes(for: style)
+                attributes[.font] = monospace(size: style.size - 1)
+                return NSAttributedString(string: symbol.destination ?? "", attributes: attributes)
+            default:
+                return inline(of: markup, style: style)
+            }
+        }
+
+        private func attributes(for style: InlineStyle) -> [NSAttributedString.Key: Any] {
+            var font = NSFont.systemFont(ofSize: style.size, weight: style.weight)
+            if style.isItalic {
+                font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+            }
+            return [.font: font, .foregroundColor: style.color]
+        }
+
+        // MARK: Helpers
+
+        private func baseParagraph(indent: Int) -> NSMutableParagraphStyle {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineHeightMultiple = theme.lineHeightMultiple
+            let inset = CGFloat(indent) * 22
+            paragraph.firstLineHeadIndent = inset
+            paragraph.headIndent = inset + 18
+            return paragraph
+        }
+
+        private func newline() -> NSAttributedString {
+            NSAttributedString(string: "\n")
+        }
+
+        private var codeBackground: NSColor {
+            theme.foreground.nsColor.withAlphaComponent(0.07)
+        }
+
+        private func monospace(size: CGFloat) -> NSFont {
+            NSFont(name: theme.monospaceName, size: size)
+                ?? .monospacedSystemFont(ofSize: size, weight: .regular)
+        }
+
+        private func monospaceBold(size: CGFloat) -> NSFont {
+            NSFont(name: theme.monospaceName, size: size).map {
+                NSFontManager.shared.convert($0, toHaveTrait: .boldFontMask)
+            } ?? .monospacedSystemFont(ofSize: size, weight: .bold)
+        }
+
+        private func resolve(_ destination: String) -> URL? {
+            // A bare `#anchor` is an in-document jump. There is nowhere to jump
+            // to in a preview, and resolving it would produce a link that opens
+            // the file itself in an editor — worse than doing nothing.
+            guard !destination.hasPrefix("#") else { return nil }
+            if let url = URL(string: destination), url.scheme != nil { return url }
+            guard let baseURL else { return nil }
+            return URL(string: destination, relativeTo: baseURL)?.absoluteURL
+        }
+
+        func trimTrailingNewlines(_ output: NSMutableAttributedString) {
+            while output.length > 0,
+                  (output.string as NSString).substring(from: output.length - 1) == "\n" {
+                output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1))
+            }
+        }
+
+        // MARK: Alerts
+
+        static func alertLabel(_ text: String) -> (title: String, marker: String)? {
+            let markers = ["[!NOTE]": "Note", "[!TIP]": "Tip", "[!IMPORTANT]": "Important",
+                           "[!WARNING]": "Warning", "[!CAUTION]": "Caution"]
+            let trimmed = text.trimmingCharacters(in: .whitespaces)
+            for (marker, title) in markers where trimmed.uppercased().hasPrefix(marker) {
+                return (title, marker)
+            }
+            return nil
+        }
+
+        /// Rebuilds the alert paragraph without its `[!NOTE]` marker.
+        ///
+        /// Returns `nil` when the marker was the entire paragraph, so the caller
+        /// can drop it outright instead of emitting an empty line.
+        static func stripAlertMarker(_ paragraph: Paragraph) -> Paragraph? {
+            guard let text = paragraph.child(at: 0) as? Markdown.Text,
+                  let alert = alertLabel(text.string) else { return paragraph }
+            var remainder = text.string.trimmingCharacters(in: .whitespaces)
+            remainder = String(remainder.dropFirst(alert.marker.count))
+            remainder = remainder.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            var children = Array(paragraph.children)
+            if remainder.isEmpty {
+                children.removeFirst()
+            } else {
+                children[0] = Markdown.Text(remainder)
+            }
+            let survivors = children.compactMap { $0 as? InlineMarkup }
+            return survivors.isEmpty ? nil : Paragraph(survivors)
+        }
+
+        static func isBreakTag(_ raw: String) -> Bool {
+            let trimmed = raw.trimmingCharacters(in: .whitespaces).lowercased()
+            return trimmed == "<br>" || trimmed == "<br/>" || trimmed == "<br />"
+        }
+
+        // MARK: Mermaid
+
+        /// Renders a fenced `mermaid`/`mmd` block to an `NSTextAttachment`.
+        ///
+        /// `nil` on any failure — an unrecognised diagram type, a syntax
+        /// mistake, or a layout that overflows MermaidKit's 4000 pt canvas
+        /// guard — so the caller falls back to the plain syntax-highlighted
+        /// block rather than showing a hole.
+        private func mermaidAttachment(for source: String) -> NSTextAttachment? {
+            // Build the diagram theme out of ours instead of naming one of
+            // MermaidKit's presets. Two reasons: the diagram then sits on the
+            // page rather than in a differently-coloured card, and — less
+            // obviously — MermaidKit draws edge labels on a `canvas`-coloured
+            // chip that masks the line running underneath, so a canvas that
+            // does not match the page shows those chips as rectangles.
+            let diagram = DiagramTheme(
+                ink: theme.foreground.nsColor,
+                secondaryTextColor: theme.secondary.nsColor,
+                tertiaryTextColor: theme.secondary.nsColor,
+                canvas: theme.background.nsColor,
+                accent: theme.accent.nsColor,
+                hairline: theme.secondary.nsColor.withAlphaComponent(0.35),
+                prefersDark: true
+            )
+
+            guard let rendered = MermaidRenderer.image(source: Self.normalise(source),
+                                                       theme: diagram),
+                  let cg = rendered.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                  // The raster backend leaves the canvas transparent — only the
+                  // PDF and Linux paths fill it — so paint it in ourselves.
+                  let opaque = Self.flatten(cg, over: theme.background.nsColor)
+            else { return nil }
+
+            let pointSize = rendered.size
+            let attachment = NSTextAttachment()
+            attachment.image = NSImage(cgImage: opaque, size: pointSize)
+            // A text attachment never scales itself down, so a wide flowchart
+            // would simply be clipped at the right edge of the reading column.
+            attachment.bounds = CGRect(origin: .zero,
+                                       size: Self.fit(pointSize, within: Self.maximumWidth))
+            return attachment
+        }
+
+        /// Repairs the three input forms MermaidKit's parser rejects outright.
+        ///
+        /// All three are ordinary in the wild, and one of them fails *silently*:
+        ///
+        /// * CRLF — `CharacterSet.whitespaces` excludes `\r`, so one Windows
+        ///   line ending makes every diagram type come back nil.
+        /// * a trailing `%% comment` — the line is not skipped, it is parsed,
+        ///   and the edge plus both of its nodes vanish with no error at all.
+        ///   (A comment on a line of its own is handled correctly upstream.)
+        /// * a trailing `;` — `graph TD;` / `A-->B;`, the classic GitHub
+        ///   spelling, returns nil.
+        ///
+        /// Tight arrows (`A-->B`) need no help here: MermaidKit looks for the
+        /// connector as a substring instead of demanding spaces around it,
+        /// which is exactly what the previous renderer got wrong.
+        static func normalise(_ source: String) -> String {
+            source
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+                .split(separator: "\n", omittingEmptySubsequences: false)
+                .map { line -> String in
+                    var text = String(line)
+                    if !text.trimmingCharacters(in: .whitespaces).hasPrefix("%%"),
+                       let comment = text.range(of: "%%") {
+                        text = String(text[..<comment.lowerBound])
+                    }
+                    text = text.trimmingCharacters(in: .whitespaces)
+                    while text.hasSuffix(";") {
+                        text = String(text.dropLast()).trimmingCharacters(in: .whitespaces)
+                    }
+                    return text
+                }
+                .joined(separator: "\n")
+        }
+
+        /// Composites a bitmap over a solid colour, pixel for pixel.
+        private static func flatten(_ image: CGImage, over colour: NSColor) -> CGImage? {
+            let width = image.width
+            let height = image.height
+            guard width > 0, height > 0,
+                  let space = CGColorSpace(name: CGColorSpace.sRGB),
+                  let context = CGContext(
+                    data: nil,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 0,
+                    space: space,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  )
+            else { return nil }
+
+            let rect = CGRect(x: 0, y: 0, width: width, height: height)
+            context.setFillColor(colour.usingColorSpace(.sRGB)?.cgColor ?? NSColor.black.cgColor)
+            context.fill(rect)
+            context.interpolationQuality = .high
+            context.draw(image, in: rect)
+            return context.makeImage()
+        }
+
+        /// Widest a diagram may be: the preview's 820 pt minus its 28 pt insets,
+        /// with a little slack so a rounded-up glyph advance cannot clip it.
+        private static let maximumWidth: CGFloat = 750
+
+        private static func fit(_ size: CGSize, within width: CGFloat) -> CGSize {
+            guard size.width > width, size.width > 0 else { return size }
+            return CGSize(width: width, height: size.height * width / size.width)
+        }
+    }
+
+    // MARK: Inline style
+
+    /// The bit of state that has to survive nested emphasis.
+    fileprivate struct InlineStyle {
+        var size: CGFloat
+        var weight: NSFont.Weight
+        var color: NSColor
+        var isItalic = false
+
+        static func body(_ size: CGFloat) -> InlineStyle {
+            InlineStyle(size: size, weight: .regular, color: .labelColor)
+        }
+
+        func italic() -> InlineStyle {
+            var copy = self
+            copy.isItalic = true
+            return copy
+        }
+
+        func bolder() -> InlineStyle {
+            var copy = self
+            copy.weight = weight == .regular ? .semibold : .bold
+            return copy
+        }
+    }
+}

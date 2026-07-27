@@ -1,0 +1,136 @@
+import AppKit
+import CoreGraphics
+import Foundation
+
+// MARK: - Preview
+
+/// What a preview renderer hands back to the host controller.
+@MainActor
+public struct PreviewContent {
+    /// The view to install, pinned edge to edge in the Quick Look panel.
+    public let view: NSView
+
+    /// Ideal size in points. Quick Look treats this as a hint, not a demand.
+    /// `nil` means "no opinion".
+    public let preferredSize: CGSize?
+
+    public init(view: NSView, preferredSize: CGSize? = nil) {
+        self.view = view
+        self.preferredSize = preferredSize
+    }
+}
+
+/// Renders a file into an AppKit view for the Quick Look panel.
+///
+/// One instance per preview request; the host controller creates it, uses it
+/// once, and drops it. Renderers may therefore hold per-file state.
+@MainActor
+public protocol PreviewRenderer: AnyObject {
+    init()
+
+    /// Parse `url` and build the view. Throwing makes Quick Look fall through to
+    /// the next candidate generator, which is exactly what we want for files we
+    /// were offered but cannot actually handle.
+    func prepare(url: URL) async throws -> PreviewContent
+}
+
+/// Conform when a preview view owns something that must stop the instant it
+/// stops being the active preview — playback, a timer, a file handle — rather
+/// than waiting to notice its window went away.
+///
+/// A single extension process is reused across previews (each `.appex` is a
+/// long-lived XPC service, not spawned fresh per file). When Quick Look shows
+/// a *second* file in the same warm process — arrowing to the next item in
+/// Finder's gallery, say — `PreviewHostController` swaps in the new content
+/// view before the old one's window ever changes, so `viewDidMoveToWindow`
+/// never fires for it. Without this hook the old view — a still-playing
+/// video, say — keeps running in the background: something else "grabbed"
+/// the preview slot before the old content noticed it was replaced.
+@MainActor
+public protocol PreviewReplaceable: AnyObject {
+    /// Stop immediately: this view is being replaced or discarded right now.
+    func teardownForReplacement()
+}
+
+// MARK: - Thumbnail
+
+/// A fully prepared thumbnail: the canvas size plus a closure that paints it.
+///
+/// Splitting "parse" from "paint" matters because `QLThumbnailReply`'s drawing
+/// block runs on the system's terms with a tight time budget. All file reading
+/// and text layout must already be done by the time the block is invoked.
+public struct ThumbnailPlan: Sendable {
+    /// Canvas size in **points**. The context handed to `draw` is already scaled,
+    /// so draw in these coordinates and ignore the device scale.
+    public let contextSize: CGSize
+
+    /// Paints the thumbnail. Return `false` to tell Quick Look the render failed
+    /// and it should fall back to the generic icon.
+    public let draw: @Sendable (CGContext) -> Bool
+
+    /// Optional short text drawn by the system in the corner of the tile
+    /// (`QLThumbnailReply.extensionBadge`, macOS 12+). Useful when the artwork
+    /// itself does not say what kind of file it is — a book cover, say.
+    public let badge: String?
+
+    public init(
+        contextSize: CGSize,
+        badge: String? = nil,
+        draw: @escaping @Sendable (CGContext) -> Bool
+    ) {
+        self.contextSize = contextSize
+        self.badge = badge
+        self.draw = draw
+    }
+}
+
+/// Renders a file into a bitmap for Finder icons, Gallery view, Spotlight, etc.
+///
+/// This runs inside `thumbnaild`'s sandboxed XPC service with a **much** tighter
+/// time budget than a preview, and off the main thread. Two hard rules follow:
+///
+/// 1. **No WKWebView.** Offscreen web snapshots are unreliable here — this is
+///    precisely why Unfold ships zero thumbnail extensions. Native CoreText /
+///    CoreGraphics only.
+/// 2. **No AppKit text layout.** Use CoreText (`CTFontCreateWithName`,
+///    `CTLineDraw`) rather than `NSFont` / `NSAttributedString` drawing, which
+///    wants a main-thread graphics context.
+public protocol ThumbnailRenderer: Sendable {
+    init()
+
+    /// Read and lay out `url`, returning a plan sized to fit `maximumSize`.
+    ///
+    /// `async` because some decoders are: VidCore's demux/decode/seek surface is
+    /// entirely `async`, and a thumbnail is allowed to take its time *here* — the
+    /// tight budget applies to `ThumbnailPlan.draw`, not to this call.
+    ///
+    /// - Parameters:
+    ///   - maximumSize: Upper bound in points, from `QLFileThumbnailRequest`.
+    ///   - scale: Device scale factor, for choosing e.g. hairline widths.
+    func plan(url: URL, maximumSize: CGSize, scale: CGFloat) async throws -> ThumbnailPlan
+}
+
+// MARK: - Geometry helper
+
+public enum ThumbnailGeometry {
+    /// Largest box with the given aspect ratio that fits inside `maximumSize`.
+    ///
+    /// Quick Look gives a maximum, not a target. Returning a correctly
+    /// proportioned smaller box is what makes Finder render the thumbnail
+    /// without letterboxing or stretching it.
+    public static func fit(aspectRatio: CGFloat, in maximumSize: CGSize) -> CGSize {
+        guard aspectRatio > 0, maximumSize.width > 0, maximumSize.height > 0 else {
+            return maximumSize
+        }
+        let boxAspect = maximumSize.width / maximumSize.height
+        if aspectRatio > boxAspect {
+            // Wider than the box: width-bound.
+            return CGSize(width: maximumSize.width,
+                          height: (maximumSize.width / aspectRatio).rounded(.down))
+        } else {
+            // Taller than the box: height-bound.
+            return CGSize(width: (maximumSize.height * aspectRatio).rounded(.down),
+                          height: maximumSize.height)
+        }
+    }
+}

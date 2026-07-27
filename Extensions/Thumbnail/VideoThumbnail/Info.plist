@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Video Quick Look Thumbnail</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>XPC!</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionAttributes</key>
+		<dict>
+			<key>QLThumbnailMinimumDimension</key>
+			<integer>0</integer>
+			<!--
+			  ⚠️ ONLY our own public.data-only types. Do NOT add public.movie,
+			  public.audiovisual-content, public.mpeg-2-transport-stream or any
+			  vendor UTI that conforms to them.
+
+			  Apple's AudiovisualThumbnailExtension lives on the private
+			  com.apple.quicklook.thumbnail.secure point, which is consulted before
+			  the public one and wins by POINT PRIORITY, not UTI specificity.
+			  Measured: claiming public.movie launched
+			  com.apple.quicklook.thumbnail.AudiovisualExtension 19 times for a
+			  .mkv and never queried us; the private type reached us immediately.
+			  See docs/99-KNOWN-ISSUES.md ISSUE-3.
+
+			  This is also why VidPreview's thumbnail extension never produced a
+			  thumbnail on macOS 26: uk.tarun.vidcore.mkv conformed to public.movie.
+			-->
+			<key>QLSupportedContentTypes</key>
+			<array>
+				<string>dev.local.qlall.video.matroska</string>
+				<string>dev.local.qlall.video.webm</string>
+				<string>dev.local.qlall.video.avi</string>
+				<string>dev.local.qlall.video.mpeg4</string>
+				<string>dev.local.qlall.video.quicktime</string>
+				<string>dev.local.qlall.video.windows-media</string>
+				<string>dev.local.qlall.video.flash</string>
+				<string>dev.local.qlall.video.realmedia</string>
+				<string>dev.local.qlall.video.mpeg</string>
+				<string>dev.local.qlall.video.mpeg-transport</string>
+				<string>dev.local.qlall.video.ogg</string>
+				<string>dev.local.qlall.video.mxf</string>
+				<string>dev.local.qlall.video.3gp</string>
+				<string>dev.local.qlall.video.other</string>
+			</array>
+		</dict>
+		<key>NSExtensionPointIdentifier</key>
+		<string>com.apple.quicklook.thumbnail</string>
+		<key>NSExtensionPrincipalClass</key>
+		<string>$(PRODUCT_MODULE_NAME).ThumbnailProvider</string>
+	</dict>
+</dict>
+</plist>

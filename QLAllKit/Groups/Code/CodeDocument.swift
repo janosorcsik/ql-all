@@ -1,0 +1,172 @@
+//
+//  CodeDocument.swift
+//  QLAllKit
+//
+//  Reads a source file and decides what it is.
+//
+//  This is also the catch-all group: the preview extension claims
+//  public.plain-text, public.text and public.data, so it is offered every file
+//  the system has nothing better for — including binaries. The gatekeeping
+//  therefore happens here, at runtime, and throwing is the correct response:
+//  Quick Look moves on to the next generator when a preview extension fails.
+//
+
+import Foundation
+
+public struct CodeDocument: Sendable {
+
+    /// How the body should be highlighted.
+    public enum Mode: Sendable {
+        case language(LanguageSpec)
+        /// Line-oriented log highlighting, which is a different algorithm.
+        case log
+        /// Readable text we recognise no grammar for. Rendered plain.
+        case plain
+    }
+
+    public let text: String
+    public let mode: Mode
+    public let encoding: String.Encoding
+    public let lineCount: Int
+    /// True when the file was longer than the window and we read the tail.
+    public let isTruncated: Bool
+    /// Language name for the header, or the file's extension in caps.
+    public let languageName: String
+
+    /// Beyond this a preview stops being a preview. Big files are read from
+    /// the end instead (see below), so nothing is ever refused for size alone
+    /// unless it is genuinely enormous.
+    public static let sizeLimit = 64 * 1024 * 1024
+    /// How much of a large file to actually render.
+    public static let windowBytes = 512 * 1024
+
+    public init(url: URL) throws {
+        let name = url.lastPathComponent
+
+        // `.DS_Store` is binary, ubiquitous, and would otherwise be sniffed on
+        // every folder the user opens.
+        guard name != ".DS_Store" else { throw QLAllError.unsupported(name) }
+
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
+        guard size > 0 else { throw QLAllError.empty }
+        guard size <= Self.sizeLimit else {
+            throw QLAllError.fileTooLarge(actual: size, limit: Self.sizeLimit)
+        }
+
+        let spec = Languages.spec(forFileNamed: name)
+        let isLog = Self.looksLikeLog(name: name, spec: spec)
+
+        // Logs are read from the end: the last thing that happened is what the
+        // reader wants, and the interesting part of a crash is always at the
+        // bottom. Source files are read from the top for the opposite reason.
+        var data: Data
+        var truncated = false
+        if size > Self.windowBytes {
+            truncated = true
+            data = isLog
+                ? try TextFileReader.tail(of: url, count: Self.windowBytes)
+                : try Self.head(of: url, count: Self.windowBytes)
+        } else {
+            data = try TextFileReader.data(at: url, limit: Self.sizeLimit)
+        }
+
+        // Binary sniff. Throwing hands the file back to the system, which is
+        // exactly right: we claimed public.data, we did not promise to render
+        // every byte stream on the disk.
+        guard Self.looksTextual(data) else { throw QLAllError.notText }
+
+        let decoded = try TextFileReader.decode(data, legacy: .windowsCP1252)
+        var body = decoded.text
+
+        // A tail read almost always starts mid-line; a head read almost always
+        // ends mid-line. Trim the ragged edge rather than showing half a token.
+        if truncated {
+            if isLog {
+                if let newline = body.firstIndex(where: \.isNewline) {
+                    body = String(body[body.index(after: newline)...])
+                }
+            } else if let newline = body.lastIndex(where: \.isNewline) {
+                body = String(body[..<newline])
+            }
+        }
+
+        guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw QLAllError.empty
+        }
+
+        self.text = body
+        self.encoding = decoded.encoding
+        self.isTruncated = truncated
+        self.lineCount = body.reduce(into: 1) { count, character in
+            if character == "\n" { count += 1 }
+        }
+
+        if isLog {
+            self.mode = .log
+            self.languageName = "Log"
+        } else if let spec {
+            self.mode = .language(spec)
+            self.languageName = spec.name
+        } else {
+            self.mode = .plain
+            let ext = url.pathExtension.uppercased()
+            self.languageName = ext.isEmpty ? "Text" : ext
+        }
+    }
+
+    // MARK: Detection
+
+    private static func looksLikeLog(name: String, spec: LanguageSpec?) -> Bool {
+        // A recognised language wins: `install.log` is a log, but `build.sh`
+        // stays shell even if it happens to be named like one.
+        if spec != nil { return false }
+        let lowered = name.lowercased()
+        let extensions = ["log", "out", "err", "trace", "syslog", "audit"]
+        if extensions.contains((lowered as NSString).pathExtension) { return true }
+        // Rotated logs: app.log.1, app.log.2026-07-27, app.log.gz is not text.
+        if lowered.contains(".log.") { return true }
+        return false
+    }
+
+    /// Heuristic binary check over the first few kilobytes.
+    ///
+    /// A NUL byte is the classic tell — no text encoding we handle produces one
+    /// mid-stream except UTF-16, which announces itself with a BOM. Beyond that
+    /// we count control characters: real text has newlines and tabs and very
+    /// little else below 0x20.
+    static func looksTextual(_ data: Data) -> Bool {
+        guard !data.isEmpty else { return false }
+
+        let prefix = data.prefix(4096)
+
+        // UTF-16 and UTF-32 BOMs are legitimate and full of NULs.
+        let bytes = Array(prefix)
+        if bytes.count >= 2 {
+            let bom = (bytes[0], bytes[1])
+            if bom == (0xFF, 0xFE) || bom == (0xFE, 0xFF) { return true }
+        }
+        if bytes.count >= 3, bytes[0] == 0xEF, bytes[1] == 0xBB, bytes[2] == 0xBF {
+            return true
+        }
+
+        var controls = 0
+        for byte in bytes {
+            if byte == 0 { return false }
+            if byte < 0x20, byte != 0x09, byte != 0x0A, byte != 0x0D, byte != 0x0C,
+               byte != 0x1B {
+                controls += 1
+            }
+        }
+        // One in twenty is generous enough for ANSI-escaped console dumps and
+        // strict enough to reject a JPEG, whose high-entropy bytes trip it
+        // almost immediately.
+        return controls * 20 < bytes.count
+    }
+
+    private static func head(of url: URL, count: Int) throws -> Data {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        return (try handle.read(upToCount: count)) ?? Data()
+    }
+}

@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Markdown Quick Look Preview</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>XPC!</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionAttributes</key>
+		<dict>
+			<!--
+			  net.daringfireball.markdown is the system type for .md/.markdown and
+			  cannot be taken over (docs/99 ISSUE-4), so we claim it directly and
+			  let the specificity race decide. It conforms to public.plain-text,
+			  which the legacy Text.qlgenerator also claims, so this claim may or
+			  may not win - measured per docs/99 ISSUE-5.
+
+			  The dev.local.qlall.markdown.* types below are ours: macOS has no
+			  built-in type for .mdx/.rmd/.qmd/.mkd and friends, only synthesised
+			  dyn.* identifiers, so exporting a real type both wins outright and
+			  gives those files a proper Kind string in Finder. They conform to
+			  public.data only, never public.plain-text - see docs/05 §0.
+			-->
+			<key>QLSupportedContentTypes</key>
+			<array>
+				<string>net.daringfireball.markdown</string>
+				<string>dev.local.qlall.markdown.mdown</string>
+				<string>dev.local.qlall.markdown.mkd</string>
+				<string>dev.local.qlall.markdown.mdx</string>
+				<string>dev.local.qlall.markdown.rmd</string>
+				<string>dev.local.qlall.markdown.qmd</string>
+			</array>
+			<key>QLIsDataBasedPreview</key>
+			<false/>
+			<key>QLSupportsSearchableItems</key>
+			<false/>
+		</dict>
+		<key>NSExtensionPointIdentifier</key>
+		<string>com.apple.quicklook.preview</string>
+		<key>NSExtensionPrincipalClass</key>
+		<string>$(PRODUCT_MODULE_NAME).PreviewViewController</string>
+	</dict>
+</dict>
+</plist>
