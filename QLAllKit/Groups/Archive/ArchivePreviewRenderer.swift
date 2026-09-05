@@ -132,12 +132,16 @@ final class ArchiveListingView: NSView {
         }
     }
 
+    // NSFont lookups go through the font cache but still cost a dictionary
+    // walk plus a descriptor match per call; these run once per visible cell
+    // on every scroll tick, so resolve them once.
+    private static let monoFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+    private static let bodyFont = NSFont.systemFont(ofSize: 12)
+
     private func cell(_ text: String, monospaced: Bool, colour: NSColor,
                       alignment: NSTextAlignment = .left) -> NSView {
         let field = NSTextField(labelWithString: text)
-        field.font = monospaced
-            ? NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
-            : NSFont.systemFont(ofSize: 12)
+        field.font = monospaced ? Self.monoFont : Self.bodyFont
         field.textColor = colour
         field.alignment = alignment
         field.lineBreakMode = .byTruncatingTail
@@ -160,7 +164,7 @@ final class ArchiveListingView: NSView {
         image.imageScaling = .scaleProportionallyUpOrDown
 
         let field = NSTextField(labelWithString: text)
-        field.font = NSFont.systemFont(ofSize: 12)
+        field.font = Self.bodyFont
         field.textColor = colour
         field.lineBreakMode = .byTruncatingTail
         field.translatesAutoresizingMaskIntoConstraints = false

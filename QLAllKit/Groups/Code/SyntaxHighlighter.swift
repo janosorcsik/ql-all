@@ -89,7 +89,7 @@ public enum SyntaxHighlighter {
             }
 
             // Sigil-prefixed specials: $1, :name, @var, #temp.
-            if let scalar = Unicode.Scalar(c), spec.specialPrefixes.contains(Character(scalar)) {
+            if spec.specialPrefixUnits.contains(c) {
                 var j = i + 1
                 while j < count, isIdentifierBody(scalars[j], spec: spec) { j += 1 }
                 if j > i + 1 {
@@ -133,11 +133,24 @@ public enum SyntaxHighlighter {
 
     // MARK: Scanners
 
+    /// Allocation-free prefix test. This runs for every non-blank character
+    /// times every marker in the spec, so the old `Array(needle.utf16)` here
+    /// was a heap allocation per character per marker — the single hottest
+    /// thing in a 512 KB source view. `String.utf16` is a view over the
+    /// string's storage (UTF-8 internally, transcoded on the fly, but with no
+    /// allocation); comparing the first unit first rejects almost everything
+    /// before touching the rest.
     private static func matches(_ needle: String, in scalars: [UInt16], at index: Int) -> Bool {
-        let units = Array(needle.utf16)
-        guard index + units.count <= scalars.count else { return false }
-        for (offset, unit) in units.enumerated() where scalars[index + offset] != unit {
-            return false
+        let units = needle.utf16
+        let length = units.count
+        guard length > 0, index + length <= scalars.count,
+              scalars[index] == units[units.startIndex] else { return false }
+        var offset = 1
+        var cursor = units.index(after: units.startIndex)
+        while cursor != units.endIndex {
+            if scalars[index + offset] != units[cursor] { return false }
+            offset += 1
+            cursor = units.index(after: cursor)
         }
         return true
     }
@@ -292,8 +305,7 @@ public enum SyntaxHighlighter {
         // CJK, emoji in Swift identifiers. Cheaper and more permissive than a
         // real Unicode property lookup, and the failure mode is benign.
         if c >= 0x80 { return true }
-        guard let scalar = Unicode.Scalar(c) else { return false }
-        return spec.identifierExtras.contains(Character(scalar))
+        return spec.identifierExtraUnits.contains(c)
     }
 
     private static func isIdentifierBody(_ c: UInt16, spec: LanguageSpec) -> Bool {

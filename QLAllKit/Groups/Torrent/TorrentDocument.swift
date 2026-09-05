@@ -65,7 +65,7 @@ public struct TorrentDocument: Sendable {
         func directory(at path: String) -> Node {
             if let existing = index[path] { return existing }
             let name = String(path.split(separator: "/").last ?? "")
-            let parentPath = path.contains("/") ? String(path[path.startIndex..<path.range(of: "/", options: .backwards)!.lowerBound]) : ""
+            let parentPath = path.lastIndex(of: "/").map { String(path[..<$0]) } ?? ""
             let node = Node(name: name, path: path, isDirectory: true, size: 0, pieceCount: 0)
             directory(at: parentPath).children.append(node)
             index[path] = node
@@ -74,8 +74,7 @@ public struct TorrentDocument: Sendable {
 
         for file in files {
             let components = file.path.split(separator: "/").map(String.init)
-            guard !components.isEmpty else { continue }
-            let leafName = components.last!
+            guard let leafName = components.last else { continue }
             let parentPath = components.dropLast().joined(separator: "/")
             let leaf = Node(name: leafName, path: file.path, isDirectory: false, size: file.size, pieceCount: file.pieceCount)
             directory(at: parentPath).children.append(leaf)

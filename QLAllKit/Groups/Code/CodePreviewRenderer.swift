@@ -245,6 +245,13 @@ final class LineNumberGutter: NSRulerView {
     private let theme: Theme
     private let font: NSFont
 
+    /// UTF-16 offsets of every line start, computed once. The text is immutable
+    /// for the lifetime of the preview, so this never needs invalidating.
+    /// `drawHashMarksAndLabels` used to count "\n" from 0 to the first visible
+    /// character on every draw — O(n) per scroll tick on a 20k-line file.
+    private var lineStarts: [Int] = [0]
+    private var indexedLength = -1
+
     init(scrollView: NSScrollView, theme: Theme) {
         self.theme = theme
         self.font = NSFont.monospacedSystemFont(ofSize: theme.monospaceSize - 1,
@@ -252,6 +259,31 @@ final class LineNumberGutter: NSRulerView {
         super.init(scrollView: scrollView, orientation: .verticalRuler)
         clientView = scrollView.documentView
         ruleThickness = 48
+    }
+
+    private func ensureLineIndex(_ text: NSString) {
+        guard text.length != indexedLength else { return }
+        var starts: [Int] = [0]
+        starts.reserveCapacity(text.length / 40 + 1)
+        var index = 0
+        while index < text.length {
+            let next = NSMaxRange(text.lineRange(for: NSRange(location: index, length: 0)))
+            if next <= index { break }
+            if next < text.length { starts.append(next) }
+            index = next
+        }
+        lineStarts = starts
+        indexedLength = text.length
+    }
+
+    /// 1-based line number containing `location` (binary search over lineStarts).
+    private func lineNumber(at location: Int) -> Int {
+        var low = 0, high = lineStarts.count - 1
+        while low < high {
+            let mid = (low + high + 1) / 2
+            if lineStarts[mid] <= location { low = mid } else { high = mid - 1 }
+        }
+        return low + 1
     }
 
     @available(*, unavailable)
@@ -288,8 +320,8 @@ final class LineNumberGutter: NSRulerView {
         let characterRange = layoutManager.characterRange(forGlyphRange: glyphRange,
                                                           actualGlyphRange: nil)
 
-        var lineNumber = 1 + text.substring(to: characterRange.location)
-            .reduce(into: 0) { count, character in if character == "\n" { count += 1 } }
+        ensureLineIndex(text)
+        var lineNumber = lineNumber(at: characterRange.location)
 
         var index = characterRange.location
         let end = NSMaxRange(characterRange)

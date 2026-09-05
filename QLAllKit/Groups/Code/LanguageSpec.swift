@@ -102,6 +102,12 @@ public struct LanguageSpec: Sendable {
     /// Sigil-prefixed runs highlighted as `.special`: `$1`, `:name`, `@var`.
     public let specialPrefixes: Set<Character>
 
+    /// The two character sets above as UTF-16 units, for the tokenizer's inner
+    /// loop: a `Set<UInt16>` probe is a hash of an integer, a `Set<Character>`
+    /// probe first builds a `Character` from the scalar.
+    let identifierExtraUnits: Set<UInt16>
+    let specialPrefixUnits: Set<UInt16>
+
     public init(
         name: String,
         keywords: Set<String>,
@@ -126,6 +132,8 @@ public struct LanguageSpec: Sendable {
         self.preprocessorPrefixes = preprocessorPrefixes
         self.identifierExtras = identifierExtras
         self.specialPrefixes = specialPrefixes
+        self.identifierExtraUnits = Set(identifierExtras.flatMap { $0.utf16 })
+        self.specialPrefixUnits = Set(specialPrefixes.flatMap { $0.utf16 })
     }
 }
 

@@ -30,6 +30,7 @@ enum BencodeError: Error, LocalizedError {
     case malformedStringLength
     case dictionaryKeyNotAString
     case extraBytesAfterRoot
+    case nestedTooDeeply
 
     var errorDescription: String? {
         switch self {
@@ -39,6 +40,7 @@ enum BencodeError: Error, LocalizedError {
         case .malformedStringLength: return "Malformed bencode string length prefix."
         case .dictionaryKeyNotAString: return "Bencode dictionary key was not a byte string."
         case .extraBytesAfterRoot: return "Trailing bytes after the root bencode value."
+        case .nestedTooDeeply: return "Bencode structure nested too deeply."
         }
     }
 }
@@ -46,6 +48,11 @@ enum BencodeError: Error, LocalizedError {
 struct BencodeDecoder {
     private let bytes: [UInt8]
     private var cursor: Int = 0
+    private var depth: Int = 0
+
+    /// Real torrents nest 3–4 levels. A hostile file could nest thousands of
+    /// `l`/`d` openers and blow the stack inside a sandboxed extension.
+    private static let maxDepth = 64
 
     init(data: Data) {
         self.bytes = [UInt8](data)
@@ -68,6 +75,7 @@ struct BencodeDecoder {
             let value = try decodeInteger()
             return BencodeNode(value: .integer(value), byteRange: start..<cursor)
         case UInt8(ascii: "l"):
+            try enter(); defer { depth -= 1 }
             cursor += 1
             var items: [BencodeNode] = []
             while try peek() != UInt8(ascii: "e") {
@@ -76,6 +84,7 @@ struct BencodeDecoder {
             cursor += 1 // consume 'e'
             return BencodeNode(value: .list(items), byteRange: start..<cursor)
         case UInt8(ascii: "d"):
+            try enter(); defer { depth -= 1 }
             cursor += 1
             var pairs: [(key: Data, value: BencodeNode)] = []
             while try peek() != UInt8(ascii: "e") {
@@ -94,6 +103,11 @@ struct BencodeDecoder {
         default:
             throw BencodeError.unrecognizedToken(bytes[cursor])
         }
+    }
+
+    private mutating func enter() throws {
+        depth += 1
+        guard depth <= Self.maxDepth else { throw BencodeError.nestedTooDeeply }
     }
 
     private func peek() throws -> UInt8 {
