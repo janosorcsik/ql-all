@@ -61,14 +61,6 @@
 				<string>public.archive.apk</string>
 				<string>com.apple.itunes.ipsw</string>
 				<string>com.apple.disk-image-cdr</string>
-				<string>se.parotid.bookpreview.comic-zip</string>
-				<string>se.parotid.bookpreview.comic-rar</string>
-				<!-- Belt-and-suspenders (docs/08 §4 step 2): the old Unfold
-				     imported type names, in case Unfold is ever reinstalled -
-				     a direct claim beats an imported type either way. -->
-				<string>gg.flew.unfold.rar-archive</string>
-				<string>gg.flew.unfold.cbz-archive</string>
-				<string>gg.flew.unfold.cbr-archive</string>
 				<string>dev.local.qlall.archive.rar</string>
 				<string>dev.local.qlall.archive.whl</string>
 				<string>dev.local.qlall.archive.apk</string>

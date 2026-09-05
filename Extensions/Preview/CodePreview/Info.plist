@@ -167,11 +167,6 @@
 				<string>dev.local.qlall.code.razor</string>
 				<string>dev.local.qlall.code.bicep</string>
 				<string>dev.local.qlall.code.tex</string>
-				<!-- Belt-and-suspenders (docs/08 §4 step 2): claim the old
-				     Unfold imported type names directly too, in case Unfold
-				     is ever reinstalled - a direct claim beats an imported
-				     type either way (proven with .md and .vtt). -->
-				<string>gg.flew.unfold.latex-source</string>
 			</array>
 		</dict>
 		<key>NSExtensionPointIdentifier</key>

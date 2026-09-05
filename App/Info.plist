@@ -1010,21 +1010,17 @@
 			</dict>
 		</dict>
 
-		<!-- UTI reclamation (docs/08 §4, §9.5, §9.6): xaml/cshtml/razor/bicep/tex
-		     are currently intercepted by the (now deleted) Unfold extension's
-		     gg.flew.unfold.* imported types, so plain files of these extensions
-		     fall to dyn.* instead of our public.data catch-all. Declaring our
-		     own exported type wins the extension back. Each one lists BOTH
-		     public.data AND the measured dyn.* identifier in UTTypeConformsTo -
-		     without the dyn.* the file keeps resolving to the old dynamic type
-		     and our declaration is ignored (see docs/08 §4 step 1). -->
+		<!-- Exported types for extensions no system type covers
+		     (xaml/cshtml/razor/bicep/tex): without a declaration these resolve
+		     to a dyn.* pseudo-UTI that no extension can claim. public.data
+		     only - see docs/05 §0 for why never public.plain-text. -->
 		<dict>
 			<key>UTTypeIdentifier</key>
 			<string>dev.local.qlall.code.xaml</string>
 			<key>UTTypeDescription</key>
 			<string>XAML Markup</string>
 			<key>UTTypeConformsTo</key>
-			<array><string>public.data</string><string>dyn.ah62d4rv4ge81u2prru</string></array>
+			<array><string>public.data</string></array>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>
@@ -1037,7 +1033,7 @@
 			<key>UTTypeDescription</key>
 			<string>Razor CSHTML View</string>
 			<key>UTTypeConformsTo</key>
-			<array><string>public.data</string><string>dyn.ah62d4rv4ge80g65ksv002</string></array>
+			<array><string>public.data</string></array>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>
@@ -1050,7 +1046,7 @@
 			<key>UTTypeDescription</key>
 			<string>Razor Component</string>
 			<key>UTTypeConformsTo</key>
-			<array><string>public.data</string><string>dyn.ah62d4rv4ge81e2p4r73a</string></array>
+			<array><string>public.data</string></array>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>
@@ -1063,7 +1059,7 @@
 			<key>UTTypeDescription</key>
 			<string>Bicep Template</string>
 			<key>UTTypeConformsTo</key>
-			<array><string>public.data</string><string>dyn.ah62d4rv4ge80e4pdqz2a</string></array>
+			<array><string>public.data</string></array>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>
@@ -1078,10 +1074,6 @@
 			<key>UTTypeConformsTo</key>
 			<array>
 				<string>public.data</string>
-				<string>dyn.ah62d4rv4ge81k3p2</string>
-				<string>dyn.ah62d4rv4ge8022pyqz6a</string>
-				<string>dyn.ah62d4rv4ge8027d2</string>
-				<string>dyn.ah62d4rv4ge80e4pc</string>
 			</array>
 			<key>UTTypeTagSpecification</key>
 			<dict>
@@ -1272,10 +1264,6 @@
 		<key>UTTypeConformsTo</key>
 		<array>
 			<string>public.data</string>
-			<string>dyn.ah62d4rv4ge80455cre</string>
-			<string>dyn.ah62d4rv4ge80c8x1</string>
-			<string>dyn.ah62d4rv4ge80c8x1gq</string>
-			<string>dyn.ah62d4rv4ge81a6xd</string>
 		</array>
 		<key>UTTypeTagSpecification</key>
 		<dict>
