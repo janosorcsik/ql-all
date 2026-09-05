@@ -30,9 +30,27 @@ help: ## Show this help
 icon: ## Regenerate App/Assets.xcassets/AppIcon.appiconset (docs/08 §9.11)
 	swift Scripts/generate-icon.swift
 
+## Package.resolved is the only record of what the `from:` ranges in
+## project.yml actually resolved to, but Xcode keeps it inside the generated
+## (gitignored) .xcodeproj. So it is mirrored at the repo root: `generate`
+## seeds the project with the committed copy, `build` writes back whatever
+## Xcode resolved. Commit the root copy.
+RESOLVED_IN_PROJ := $(XCODEPROJ)/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+
+## FFmpeg is built from source once per machine (~5 min, arm64, video-only):
+## Scripts/build-ffmpeg.sh -> Vendor/FFmpeg/{include,lib}, both gitignored.
+## Prereqs: brew install nasm meson ninja pkg-config
+FFMPEG_LIBS := Vendor/FFmpeg/lib
+
+bootstrap: ## Build the project's FFmpeg (once per machine)
+	@if [ -f "$(FFMPEG_LIBS)/libavcodec.a" ]; then echo "==> FFmpeg already built ($(FFMPEG_LIBS))"; else ./Scripts/build-ffmpeg.sh; fi
+
 generate: ## Regenerate the Xcode project from project.yml
+	@test -f "$(FFMPEG_LIBS)/libavcodec.a" || { echo "FFmpeg not built. Run: make bootstrap"; exit 1; }
 	@command -v xcodegen >/dev/null || { echo "xcodegen missing: brew install xcodegen"; exit 1; }
 	xcodegen generate --spec project.yml
+	@if [ -f Package.resolved ]; then \
+	  mkdir -p "$(dir $(RESOLVED_IN_PROJ))"; cp Package.resolved "$(RESOLVED_IN_PROJ)"; fi
 
 build: generate ## Build + archive (Release, ad-hoc signed)
 	@rm -rf "$(ARCHIVE)"
@@ -43,6 +61,7 @@ build: generate ## Build + archive (Release, ad-hoc signed)
 	  -archivePath "$(ARCHIVE)" \
 	  -destination 'generic/platform=macOS' \
 	  $(SIGN_ARGS)
+	@cp "$(RESOLVED_IN_PROJ)" Package.resolved 2>/dev/null || true
 	@echo ""
 	@echo "==> $(APP_IN_ARCH)"
 	@ls -1 "$(APP_IN_ARCH)/Contents/PlugIns" 2>/dev/null || echo "!! no PlugIns embedded"

@@ -46,6 +46,17 @@ ENABLE_APP_SANDBOX = YES
 MARKETING_VERSION = 0.1.0
 CURRENT_PROJECT_VERSION = 1
 
+// --- Optimisation ---------------------------------------------------------
+// Xcode's Release default is -O without whole-module optimisation. The
+// tokenizer, bencode/MOBI parsers and the Markdown builder are all tight
+// generic Swift loops that WMO specialises across files; it is the single
+// largest cheap win for these targets. Thin LTO on top is nearly free at this
+// binary size. Debug stays on Xcode defaults for build speed.
+SWIFT_OPTIMIZATION_LEVEL[config=Release] = -O
+SWIFT_COMPILATION_MODE[config=Release] = wholemodule
+LLVM_LTO[config=Release] = YES_THIN
+GCC_OPTIMIZATION_LEVEL[config=Release] = s
+
 // --- Hygiene --------------------------------------------------------------
 CLANG_ENABLE_MODULES = YES
 CLANG_ENABLE_OBJC_ARC = YES
