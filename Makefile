@@ -19,7 +19,7 @@ LSREGISTER  := /System/Library/Frameworks/CoreServices.framework/Frameworks/Laun
 SIGN_ARGS := CODE_SIGN_IDENTITY="-" CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="" SKIP_INSTALL=NO
 
 .DEFAULT_GOAL := help
-.PHONY: help bootstrap generate build install uninstall reload status logs enable disable clean distclean preview finder-test icon
+.PHONY: help bootstrap generate build dist install uninstall reload status logs enable disable clean distclean preview finder-test icon
 
 help: ## Show this help
 	@echo "ql-all $(VERSION)"
@@ -65,6 +65,22 @@ build: generate ## Build + archive (Release, ad-hoc signed)
 	@echo ""
 	@echo "==> $(APP_IN_ARCH)"
 	@ls -1 "$(APP_IN_ARCH)/Contents/PlugIns" 2>/dev/null || echo "!! no PlugIns embedded"
+
+## A zip you can carry to another Apple Silicon Mac: the app plus an
+## install.sh that does what `make install` does, without Xcode. Ad-hoc
+## signed, so the installer strips the quarantine flag instead of relying on
+## notarization. Build first: `make build dist`.
+DIST_DIR  := $(BUILD_DIR)/dist
+DIST_NAME := $(PROJECT)-$(VERSION)-arm64
+dist: ## Package build output as build/dist/QLAll-<version>-arm64.zip (+ sha256)
+	@test -d "$(APP_IN_ARCH)" || { echo "Nothing built. Run: make build"; exit 1; }
+	@rm -rf "$(DIST_DIR)/$(DIST_NAME)" && mkdir -p "$(DIST_DIR)/$(DIST_NAME)"
+	cp -R "$(APP_IN_ARCH)" "$(DIST_DIR)/$(DIST_NAME)/"
+	cp Scripts/install.sh "$(DIST_DIR)/$(DIST_NAME)/install.sh"
+	@cd "$(DIST_DIR)" && rm -f "$(DIST_NAME).zip" && ditto -c -k --keepParent "$(DIST_NAME)" "$(DIST_NAME).zip" \
+	  && shasum -a 256 "$(DIST_NAME).zip" > "$(DIST_NAME).zip.sha256"
+	@rm -rf "$(DIST_DIR)/$(DIST_NAME)"
+	@echo "==> $(DIST_DIR)/$(DIST_NAME).zip"; ls -lh "$(DIST_DIR)/$(DIST_NAME).zip" | awk '{print "    " $$5}'
 
 ## Install is deliberately paranoid. `xcodebuild archive` registers the app
 ## extensions with Launch Services from its *intermediate* build location, so
