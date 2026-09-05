@@ -80,6 +80,18 @@ dist: ## Package build output as build/dist/QLAll-<version>-arm64.zip (+ sha256)
 	@cd "$(DIST_DIR)" && rm -f "$(DIST_NAME).zip" && ditto -c -k --keepParent "$(DIST_NAME)" "$(DIST_NAME).zip" \
 	  && shasum -a 256 "$(DIST_NAME).zip" > "$(DIST_NAME).zip.sha256"
 	@rm -rf "$(DIST_DIR)/$(DIST_NAME)"
+	## Same trap as `install`: xcodebuild registered the archive's appexes
+	## with Launch Services, and an LS entry pointing at a path that later
+	## disappears makes ExtensionKit refuse to launch the *installed* copy
+	## ("not found in LS database"). Unregister and delete the archive.
+	-@for p in "$(APP_IN_ARCH)"/Contents/PlugIns/*.appex; do \
+	  [ -d "$$p" ] || continue; \
+	  abs="$$(cd "$$(dirname "$$p")" && pwd)/$$(basename "$$p")"; \
+	  pluginkit -r "$$abs" >/dev/null 2>&1 || true; \
+	  $(LSREGISTER) -u "$$abs" >/dev/null 2>&1 || true; \
+	done
+	-@$(LSREGISTER) -u "$$(pwd)/$(APP_IN_ARCH)" >/dev/null 2>&1 || true
+	@rm -rf "$(ARCHIVE)"
 	@echo "==> $(DIST_DIR)/$(DIST_NAME).zip"; ls -lh "$(DIST_DIR)/$(DIST_NAME).zip" | awk '{print "    " $$5}'
 
 ## Install is deliberately paranoid. `xcodebuild archive` registers the app

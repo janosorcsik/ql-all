@@ -18,11 +18,18 @@ LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchSe
 [ -d "$SRC" ] || { echo "QLAll.app not found next to this script"; exit 1; }
 [ "$(uname -m)" = "arm64" ] || { echo "QLAll is built for Apple Silicon only"; exit 1; }
 
-echo "==> removing previous install"
+echo "==> removing previous registrations"
+# Every copy Launch Services knows under our bundle IDs — the old install,
+# a build folder, a stale zip — not just $DEST. An entry pointing at a path
+# that no longer exists makes ExtensionKit refuse to launch the new one
+# ("not found in LS database"), and it silently wins over a valid entry.
+for id in $(pluginkit -m -v 2>/dev/null | awk '/dev\.local\.qlall\./ {print $NF}'); do
+    [ -d "$id" ] && pluginkit -r "$id" >/dev/null 2>&1 || true
+done
+for id in $(pluginkit -m -v 2>/dev/null | awk '/dev\.local\.qlall\./ {print $2}' | sed 's/(.*//'); do
+    pluginkit -r -i "$id" >/dev/null 2>&1 || true
+done
 if [ -d "$DEST" ]; then
-    for p in "$DEST"/Contents/PlugIns/*.appex; do
-        [ -d "$p" ] && pluginkit -r "$p" >/dev/null 2>&1 || true
-    done
     "$LSREGISTER" -u "$DEST" >/dev/null 2>&1 || true
     rm -rf "$DEST"
 fi
