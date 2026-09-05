@@ -34,17 +34,10 @@ private struct StatusView: View {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(PreviewGroup.allCases, id: \.self) { group in
                     HStack(spacing: 8) {
-                        Image(systemName: group.isImplemented
-                              ? "checkmark.circle.fill"
-                              : "circle.dotted")
-                            .foregroundStyle(group.isImplemented ? .green : .secondary)
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
                             .frame(width: 16)
                         Text(group.displayName)
-                        Spacer()
-                        Text(group.isImplemented ? "installed" : "planned")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
                     }
                 }
             }

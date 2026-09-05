@@ -29,10 +29,8 @@ public final class MarkdownPreviewRenderer: PreviewRenderer {
 
 @MainActor
 final class MarkdownReaderView: NSView {
-    private let theme: Theme
 
     init(document: MarkdownDocument, theme: Theme, baseURL: URL?) {
-        self.theme = theme
         super.init(frame: .zero)
 
         wantsLayer = true

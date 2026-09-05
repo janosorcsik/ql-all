@@ -22,8 +22,6 @@ public enum QLAllLog {
     public static func thumbnail(_ group: PreviewGroup) -> Logger {
         Logger(subsystem: subsystem, category: "\(group.rawValue).thumbnail")
     }
-
-    public static let general = Logger(subsystem: subsystem, category: "general")
 }
 
 /// Errors raised by the ql-all renderers.

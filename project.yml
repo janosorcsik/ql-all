@@ -422,8 +422,8 @@ targets:
   # already say. Space-bar preview is where subtitles are actually useful.
 
   # -------------------------------------------------------------------------
-  # Video — group 2. Both extensions link QLAllVideoKit, which in turn pulls in
-  # VidCore; the frameworks themselves are embedded once by the host app.
+  # Video — group 2. Both extensions link QLAllVideoKit (which carries the
+  # static FFmpeg); the framework itself is embedded once by the host app.
   # -------------------------------------------------------------------------
   QLAllVideoPreview:
     type: app-extension

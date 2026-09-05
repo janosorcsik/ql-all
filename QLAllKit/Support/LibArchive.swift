@@ -65,19 +65,6 @@ public enum LibArchive {
         return found
     }
 
-    /// Pull the first entry whose path satisfies `predicate`.
-    public static func extractFirst(
-        at url: URL,
-        where predicate: (String) -> Bool
-    ) throws -> (path: String, data: Data)? {
-        var result: (String, Data)?
-        try walk(url) { entry, read in
-            guard !entry.isDirectory, predicate(entry.path) else { return .skip }
-            result = (entry.path, try read())
-            return .stop
-        }
-        return result
-    }
 
     // MARK: Walking
 

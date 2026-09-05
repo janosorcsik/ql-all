@@ -36,18 +36,4 @@ public enum PreviewGroup: String, Sendable, CaseIterable {
         case .torrent:  return "Torrent"
         }
     }
-
-    /// Bundle identifier of this group's preview extension.
-    public var previewBundleID: String { "dev.local.qlall.\(rawValue).preview" }
-
-    /// Bundle identifier of this group's thumbnail extension.
-    public var thumbnailBundleID: String { "dev.local.qlall.\(rawValue).thumbnail" }
-
-    /// `true` when the group is implemented. Used by the host app to report progress.
-    public var isImplemented: Bool {
-        switch self {
-        case .nfo, .video, .subtitle, .epub, .markdown, .code, .archive, .torrent: return true
-        default:                      return false
-        }
-    }
 }

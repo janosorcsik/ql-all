@@ -84,7 +84,7 @@ public struct ThumbnailPlan: Sendable {
     }
 }
 
-/// Renders a file into a bitmap for Finder icons, Gallery view, Spotlight, etc.
+/// Renders a file into a bitmap for Finder icons and Gallery view.
 ///
 /// This runs inside `thumbnaild`'s sandboxed XPC service with a **much** tighter
 /// time budget than a preview, and off the main thread. Two hard rules follow:
@@ -100,9 +100,9 @@ public protocol ThumbnailRenderer: Sendable {
 
     /// Read and lay out `url`, returning a plan sized to fit `maximumSize`.
     ///
-    /// `async` because some decoders are: VidCore's demux/decode/seek surface is
-    /// entirely `async`, and a thumbnail is allowed to take its time *here* — the
-    /// tight budget applies to `ThumbnailPlan.draw`, not to this call.
+    /// `async` so a renderer may await I/O or decoding; a thumbnail is allowed
+    /// to take its time *here* — the tight budget applies to `ThumbnailPlan.draw`,
+    /// not to this call.
     ///
     /// - Parameters:
     ///   - maximumSize: Upper bound in points, from `QLFileThumbnailRequest`.

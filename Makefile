@@ -19,7 +19,7 @@ LSREGISTER  := /System/Library/Frameworks/CoreServices.framework/Frameworks/Laun
 SIGN_ARGS := CODE_SIGN_IDENTITY="-" CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="" SKIP_INSTALL=NO
 
 .DEFAULT_GOAL := help
-.PHONY: help generate build install uninstall reload status logs enable disable clean distclean test preview finder-test icon
+.PHONY: help bootstrap generate build install uninstall reload status logs enable disable clean distclean preview finder-test icon
 
 help: ## Show this help
 	@echo "ql-all $(VERSION)"
@@ -202,9 +202,6 @@ finder-test: ## Exercise the thumbnail extension via Finder icon view: make find
 	 grep -iE 'dev\.local\.qlall' "$(BUILD_DIR)/finder-test.log" | cut -c1-180 || echo "  (nothing — extension never ran)"; \
 	 echo "--- launch failures ---"; \
 	 grep -iE 'Launch failed' "$(BUILD_DIR)/finder-test.log" | cut -c1-180 || echo "  (none)"
-
-test: generate ## Run unit tests
-	xcodebuild test -project "$(XCODEPROJ)" -scheme "$(SCHEME)" -destination 'platform=macOS' $(SIGN_ARGS)
 
 clean: ## Remove build products
 	rm -rf $(BUILD_DIR)

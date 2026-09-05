@@ -39,7 +39,7 @@ public enum CodeAttributedBuilder {
             apply(SyntaxHighlighter.tokenize(document.text, spec: spec),
                   to: result, palette: .dark)
         case .log:
-            applyLog(LogHighlighter.highlight(document.text), to: result, palette: .dark)
+            applyLog(LogHighlighter.highlight(document.text), to: result)
         case .plain:
             break
         }
@@ -60,8 +60,7 @@ public enum CodeAttributedBuilder {
     }
 
     private static func applyLog(_ spans: [LogHighlighter.Span],
-                                 to string: NSMutableAttributedString,
-                                 palette: CodePalette) {
+                                 to string: NSMutableAttributedString) {
         let length = string.length
         guard let base = string.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
         else { return }
