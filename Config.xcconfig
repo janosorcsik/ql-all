@@ -7,7 +7,9 @@
 // --- Platform -------------------------------------------------------------
 MACOSX_DEPLOYMENT_TARGET = 26.0
 SDKROOT = macosx
-ARCHS = $(ARCHS_STANDARD)
+// Apple Silicon only: the FFmpeg archives are arm64, and an x86_64 slice
+// would double the video framework for a machine that does not exist here.
+ARCHS = arm64
 ONLY_ACTIVE_ARCH = NO
 
 // --- Swift ----------------------------------------------------------------
@@ -19,7 +21,10 @@ SWIFT_EMIT_LOC_STRINGS = NO
 // (QLAllKit/Vendor/libarchive/module.modulemap). That dependency is recorded in
 // QLAllKit.swiftmodule, so *every* target that links QLAllKit has to be able to
 // resolve CLibArchive too - hence project-wide rather than on QLAllKit alone.
-SWIFT_INCLUDE_PATHS = $(SRCROOT)/QLAllKit/Vendor/libarchive
+SWIFT_INCLUDE_PATHS = $(SRCROOT)/QLAllKit/Vendor/libarchive $(SRCROOT)/Vendor/FFmpeg
+// QLAllVideoKit's CFFmpeg module: headers from the project's own FFmpeg build
+// (Vendor/FFmpeg, `make bootstrap`).
+HEADER_SEARCH_PATHS = $(inherited) $(SRCROOT)/Vendor/FFmpeg/include
 
 // --- Signing --------------------------------------------------------------
 // "-" == ad-hoc. Deliberately no DEVELOPMENT_TEAM: this never leaves the machine.

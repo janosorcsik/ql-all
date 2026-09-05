@@ -1,0 +1,60 @@
+import Foundation
+
+/// Which frames a contact sheet shows, decided before any decoding happens.
+public struct ContactSheetPlan: Sendable, Equatable {
+
+    public struct Slot: Sendable, Equatable {
+        /// Where the frame is grabbed.
+        public let time: Double
+        /// Chapter title, when the slot comes from a chapter marker.
+        public let title: String?
+    }
+
+    public let slots: [Slot]
+    public let fromChapters: Bool
+
+    /// Ceiling on frames, QuickLookVideo's number: a sidebar of ten is a
+    /// glance, and ten seeks stay quick.
+    public static let maximumSlots = 10
+
+    /// Chapters when the container has them, an even spread otherwise.
+    ///
+    /// Chapter starts are nudged forward a little: the first frame of a
+    /// chapter is routinely a black card or a title, and a few seconds in
+    /// shows what the chapter is actually about. The nudge is capped at a
+    /// quarter of the chapter so short chapters are not skipped over.
+    public static func make(duration: Double, chapters: [VideoChapter]) -> ContactSheetPlan {
+        let usable = chapters.filter { duration <= 0 || $0.start < duration }
+        if usable.count >= 2 {
+            let picked = thin(usable, to: maximumSlots)
+            let slots = picked.map { chapter -> Slot in
+                let length = max(0, chapter.end - chapter.start)
+                let nudge = min(3, length * 0.25)
+                return Slot(time: chapter.start + nudge, title: chapter.title)
+            }
+            return ContactSheetPlan(slots: slots, fromChapters: true)
+        }
+
+        let count = evenCount(duration: duration)
+        let slots = (0..<count).map { index -> Slot in
+            // Centre of each of `count` equal buckets: never frame 0, never the
+            // credits, and the spread stays even as the count changes.
+            Slot(time: duration * (Double(index) + 0.5) / Double(count), title: nil)
+        }
+        return ContactSheetPlan(slots: slots, fromChapters: false)
+    }
+
+    /// QuickLookVideo's rule: one frame per minute minus one, at most ten, at
+    /// least one. A three-minute clip gets two, a 12-minute one eleven → ten.
+    static func evenCount(duration: Double) -> Int {
+        guard duration.isFinite, duration > 60 else { return 1 }
+        return min(maximumSlots, max(1, Int(duration / 60) - 1))
+    }
+
+    /// Keeps every Nth chapter so the count fits, always including the first.
+    static func thin(_ chapters: [VideoChapter], to limit: Int) -> [VideoChapter] {
+        guard chapters.count > limit else { return chapters }
+        let step = Double(chapters.count) / Double(limit)
+        return (0..<limit).map { chapters[Int(Double($0) * step)] }
+    }
+}

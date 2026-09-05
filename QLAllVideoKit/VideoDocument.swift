@@ -1,14 +1,10 @@
 import Foundation
-import QLAllKit
-import VidCore
 
 /// Everything we want to *display* about a video, flattened into a `Sendable` value.
 ///
-/// `VidCore.VideoInfo` is the raw source, but it is not `Sendable` and it is missing
-/// the one number a media nerd looks for first: bitrate. FFmpeg exposes
-/// `AVFormatContext.bit_rate`, but VidCore's bridge does not surface it, so we derive
-/// it from file size and duration. That is the container bitrate (video + audio +
-/// overhead), which is what every media info panel shows anyway.
+/// Built from `VideoInfo` (the container header) plus the file size. Bitrate
+/// prefers the container's declared figure and falls back to size ÷ duration —
+/// the container bitrate either way, which is what media info panels show.
 public struct VideoDocument: Sendable {
 
     public let url: URL
@@ -35,9 +31,11 @@ public struct VideoDocument: Sendable {
     /// Container bitrate in bits per second, derived. `nil` when the duration is
     /// unknown or absurdly short, where the number would be meaningless.
     public var bitrate: Double? {
+        if declaredBitRate > 0 { return Double(declaredBitRate) }
         guard duration > 0.5, fileSize > 0 else { return nil }
         return Double(fileSize) * 8.0 / duration
     }
+    private let declaredBitRate: Int64
 
     /// Pixel aspect corrected display size — anamorphic DVD rips are stored
     /// 720x576 but must be shown at 1024x576.
@@ -63,34 +61,17 @@ public struct VideoDocument: Sendable {
         self.audioTrackCount = info.audioTracks.count
         self.subtitleTrackCount = info.subtitleTracks.count
         self.displayAspectRatio = info.displayAspectRatio
+        self.declaredBitRate = info.bitRate
     }
 
-    /// Reads the metadata without starting playback.
-    ///
-    /// `MediaDecoder.init` demuxes the header only, so this is cheap enough for the
-    /// thumbnail path too. Throws if the file is not decodable, which lets Quick Look
-    /// fall through to whatever else claims the type.
-    public static func metadata(for url: URL) throws -> (document: VideoDocument, decoder: MediaDecoder) {
-        let decoder = try MediaDecoder(url: url)
+    /// Reads the metadata; header only, no decoding. Throws if the file is not a
+    /// container FFmpeg can open, which lets Quick Look fall through to whatever
+    /// else claims the type.
+    public static func metadata(for url: URL) throws -> (document: VideoDocument, file: MediaFile) {
+        let file = try MediaFile(url: url)
         let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
         let size = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
-        let document = VideoDocument(url: url, info: decoder.videoInfo, fileSize: size)
-        return (document, decoder)
-    }
-
-    /// Natural size for the preview window, clamped to 1080p.
-    ///
-    /// Quick Look will happily hand a 4K clip a 3840pt-wide window that runs off
-    /// the screen; VidPreview clamps the same way.
-    public var preferredPreviewSize: CGSize {
-        guard width > 0, height > 0 else { return CGSize(width: 960, height: 540) }
-        let aspect = displayAspectRatio > 0 ? displayAspectRatio : Double(width) / Double(height)
-        var w = Double(width) * (aspect / (Double(width) / Double(height)))
-        var h = Double(height)
-        let maxW = 1920.0, maxH = 1080.0
-        if w > maxW { h *= maxW / w; w = maxW }
-        if h > maxH { w *= maxH / h; h = maxH }
-        return CGSize(width: w.rounded(), height: h.rounded())
+        return (VideoDocument(url: url, info: file.info, fileSize: size), file)
     }
 }
 

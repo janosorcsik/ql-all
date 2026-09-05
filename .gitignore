@@ -11,10 +11,14 @@ xcuserdata/
 *.xcuserstate
 *.xcscmblueprint
 
-# SwiftPM
+# SwiftPM (Package.resolved is committed on purpose: it is the only record of
+# what `from:` ranges actually resolved to)
 .build/
 .swiftpm/
-Package.resolved
 
 # macOS
 .DS_Store
+
+# Built by `make bootstrap` (Scripts/build-ffmpeg.sh)
+Vendor/FFmpeg/include/
+Vendor/FFmpeg/lib/

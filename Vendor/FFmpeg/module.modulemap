@@ -1,0 +1,16 @@
+// The project's own FFmpeg: arm64, static, video-only (Scripts/build-ffmpeg.sh).
+// Headers and archives land in Vendor/FFmpeg/{include,lib} (gitignored) via
+// `make bootstrap`. Config.xcconfig points SWIFT_INCLUDE_PATHS here and
+// HEADER/LIBRARY_SEARCH_PATHS at include/ and lib/; the `link` lines below make
+// the linker pull the archives in for any target that imports the module.
+module CFFmpeg [system] {
+    header "shim.h"
+    link "avformat"
+    link "avcodec"
+    link "avutil"
+    link "swscale"
+    link "dav1d"
+    link "z"
+    link "bz2"
+    export *
+}

@@ -18,7 +18,7 @@ fileGroups:
   - Makefile
 
 # Pure-Swift package, ~300 KB once linked, so it goes straight into QLAllKit
-# rather than into a framework of its own the way VidCore had to.
+# rather than into a framework of its own the way FFmpeg has to.
 packages:
   SwiftSubtitles:
     url: https://github.com/dagronf/SwiftSubtitles
@@ -61,9 +61,8 @@ settingGroups:
 
 targets:
   # -------------------------------------------------------------------------
-  # The fat shared framework. Every renderer lives here; the appexes are shims.
-  # (Video will land in a SEPARATE framework at P2 so that FFmpeg/VidCore is
-  #  not dragged into the other 14 extensions. See docs/06 §2.)
+  # The shared framework. Every non-video renderer lives here; the appexes are
+  # shims. Video is in QLAllVideoKit so FFmpeg is not dragged into the rest.
   # -------------------------------------------------------------------------
   QLAllKit:
     type: framework
@@ -89,11 +88,11 @@ targets:
         # Frameworks never carry entitlements.
         ENABLE_APP_SANDBOX: false
         CODE_SIGN_ENTITLEMENTS: ""
-        # Makes `import CLibArchive` resolve to Vendor/libarchive/module.modulemap.
-        # A bridging header is not an option here: framework targets do not
-        # support them. The modulemap's `link "archive"` pulls in the system
-        # /usr/lib/libarchive.2.dylib via the SDK's libarchive.tbd stub.
-        SWIFT_INCLUDE_PATHS: $(SRCROOT)/QLAllKit/Vendor/libarchive
+        # `import CLibArchive` resolves through SWIFT_INCLUDE_PATHS in
+        # Config.xcconfig (project-wide, because the dependency is recorded in
+        # the .swiftmodule and every consumer must resolve it too). A bridging
+        # header is not an option: framework targets do not support them. The
+        # modulemap's `link "archive"` pulls in /usr/lib/libarchive.2.dylib.
     dependencies:
       - package: SwiftSubtitles
       - package: swift-markdown
@@ -104,10 +103,11 @@ targets:
   # -------------------------------------------------------------------------
   # Video lives in its OWN framework, deliberately.
   #
-  # VidCore statically links FFmpeg + dav1d + libass, so its binary is ~45 MB.
-  # If QLAllKit linked it, every one of the 14 extensions would map that on
-  # launch — including thumbnail extensions, which run under a tight time
-  # budget. Keeping it separate means only the two video extensions pay.
+  # It statically links the project's own FFmpeg (Vendor/FFmpeg, built by
+  # `make bootstrap`: arm64, video-only, ~8 MB). If QLAllKit linked it, every
+  # extension would map that on launch — including thumbnail extensions, which
+  # run under a tight time budget. Keeping it separate means only the two
+  # video extensions pay.
   # -------------------------------------------------------------------------
   QLAllVideoKit:
     type: framework
@@ -125,16 +125,13 @@ targets:
         INFOPLIST_KEY_NSHumanReadableCopyright: ""
         ENABLE_APP_SANDBOX: false
         CODE_SIGN_ENTITLEMENTS: ""
-        # VidCore links FFmpeg statically; the final link stage still needs to
-        # resolve those archives. See VidCore/README.md §3.
+        # The CFFmpeg modulemap's `link` lines name the archives; this is
+        # where the linker finds them.
         LIBRARY_SEARCH_PATHS:
           - "$(inherited)"
-          - "$(SRCROOT)/../VidCore/Frameworks/FFmpeg/lib"
+          - "$(SRCROOT)/Vendor/FFmpeg/lib"
     dependencies:
       - target: QLAllKit
-        embed: false
-        link: true
-      - target: VidCore/VidCore
         embed: false
         link: true
 
@@ -204,19 +201,6 @@ targets:
         embed: true
         codeSign: true
       - target: QLAllMarkdownPreview
-        embed: true
-        codeSign: true
-      # Not PlugIns: `mdworker` only scans Contents/Library/Spotlight.
-      - target: QLAllVideoMetadata
-        embed: true
-        codeSign: true
-        copy:
-          destination: wrapper
-          subpath: Contents/Library/Spotlight
-      # VidCore is embedded by the app rather than by the video extensions:
-      # a single copy in Contents/Frameworks is shared via @rpath, so the 45 MB
-      # binary is not duplicated into both appexes.
-      - target: VidCore/VidCore
         embed: true
         codeSign: true
 

@@ -1,8 +1,6 @@
 import CoreGraphics
 import Foundation
-import ImageIO
 import QLAllKit
-import VidCore
 
 /// Video thumbnails: embedded cover art if there is any, otherwise a decoded frame.
 ///
@@ -15,19 +13,21 @@ public struct VideoThumbnailRenderer: ThumbnailRenderer {
 
     public init() {}
 
+    /// Wall-clock budget for the whole seek/decode ladder. ThumbnailsAgent kills
+    /// extensions that overstay, and one stuck video takes every other pending
+    /// tile down with it. Checked cooperatively between packets — the decoder
+    /// itself is not cancellable.
+    private static let budget: Duration = .seconds(3)
+
     public func plan(url: URL, maximumSize: CGSize, scale: CGFloat) async throws -> ThumbnailPlan {
-        try TransportStreamGuard.check(url)
-
-        let decoder = try MediaDecoder(url: url)
-        defer { decoder.close() }
-
-        let info = decoder.videoInfo
+        let file = try MediaFile(url: url)
+        let info = file.info
 
         // 1. Cover art. MKV rips very often carry a poster, and it is both the
         //    nicest thumbnail and by far the cheapest: no seeking, no decoding.
         //    It has its own aspect ratio, so size to the image and not the video.
-        if let data = await decoder.extractCoverImage(),
-           let cover = Self.decodeImage(data) {
+        let maxPixels = Int((max(maximumSize.width, maximumSize.height) * scale).rounded(.up))
+        if let cover = file.coverArt(maxPixels: maxPixels) {
             let size = ThumbnailGeometry.fit(
                 aspectRatio: CGFloat(cover.width) / CGFloat(cover.height),
                 in: maximumSize
@@ -36,7 +36,11 @@ public struct VideoThumbnailRenderer: ThumbnailRenderer {
         }
 
         // 2. A real frame.
-        guard let frame = await Self.extractFrame(using: decoder, duration: info.duration) else {
+        let deadline = ContinuousClock.now + Self.budget
+        // Decode no wider than the tile needs in device pixels.
+        let maxWidth = Int((maximumSize.width * scale).rounded(.up))
+        guard let frame = Self.extractFrame(using: file, duration: info.duration,
+                                            maxWidth: maxWidth, deadline: deadline) else {
             throw QLAllError.malformed("no decodable video frame")
         }
 
@@ -47,52 +51,38 @@ public struct VideoThumbnailRenderer: ThumbnailRenderer {
 
     // MARK: Frame extraction
 
-    /// The seek ladder, straight from VidPreview: 10% in, then 5s, then the very
-    /// start.
-    ///
-    /// 10% skips distributor idents and black leader, which is why a naive
-    /// "grab frame zero" thumbnailer gives you a wall of black tiles. The 5s and
-    /// 0s rungs exist for clips too short or too broken to seek.
-    private static func extractFrame(using decoder: MediaDecoder, duration: Double) async -> CGImage? {
-        let positions: [Double] = [duration * 0.1, 5.0, 0.0]
-
+    /// The seek ladder: the representative time, then 5 s, then the very start.
+    /// The 5 s and 0 s rungs exist for clips too short or too broken to seek.
+    private static func extractFrame(using file: MediaFile, duration: Double,
+                                     maxWidth: Int, deadline: ContinuousClock.Instant) -> CGImage? {
+        let positions: [Double] = [snapshotTime(duration: duration), 5.0, 0.0]
         for position in positions {
             // A seek past the end fails; skip rather than burn a rung on it.
             if position > 0, duration > 0, position >= duration { continue }
-            if (try? await decoder.seek(to: max(0, position))) == nil { continue }
-
-            if let image = await decodeNextVideoFrame(from: decoder) { return image }
+            if let image = file.frame(at: position, maxWidth: maxWidth, deadline: deadline) { return image }
         }
         return nil
     }
 
-    /// Pulls packets until a video frame materialises.
+    /// Where the representative frame is taken from.
     ///
-    /// The 200-packet cap bounds the work: in an interleaved container a keyframe
-    /// is normally a handful of packets away, and a file where it is not is a file
-    /// we should give up on rather than stall Finder's icon grid.
-    private static func decodeNextVideoFrame(from decoder: MediaDecoder) async -> CGImage? {
-        var inspected = 0
-        while inspected < 200 {
-            guard let packet = await decoder.demuxNextPacket() else { return nil }
-            inspected += 1
-            guard packet.isVideo else { continue }
-
-            for decoded in await decoder.decodePacket(packet) {
-                if case .video(let frame) = decoded,
-                   let image = AVSystemVideoRenderer.createCGImage(from: frame) {
-                    return image
-                }
-            }
-        }
-        return nil
+    /// Two heuristics, blended. VidPreview used 10% in: past idents, past a
+    /// series' cold open and title card, into the episode proper. QuickLookVideo
+    /// used a flat 60 s: for a two-hour film, 10% is twelve minutes in — deep
+    /// enough to spoil, and a long seek on a slow volume. So: 10%, but never
+    /// past 90 s; and clips too short for any of that get their midpoint, since
+    /// frame 0 of a short clip is almost always black or a fade-in.
+    static func snapshotTime(duration: Double) -> Double {
+        guard duration.isFinite, duration > 0 else { return 0 }
+        if duration < 10 { return duration / 2 }
+        return min(duration * 0.1, 90)
     }
 
     // MARK: Geometry
 
     /// Prefers the container's declared display aspect so anamorphic content is
     /// not squeezed: PAL DVD rips store 720×576 but must be shown at 1024×576.
-    private static func aspectRatio(for info: VideoInfo, fallback image: CGImage) -> CGFloat {
+    static func aspectRatio(for info: VideoInfo, fallback image: CGImage) -> CGFloat {
         if info.displayAspectRatio > 0, info.displayAspectRatio.isFinite {
             return CGFloat(info.displayAspectRatio)
         }
@@ -125,12 +115,5 @@ public struct VideoThumbnailRenderer: ThumbnailRenderer {
     private struct SendableImage: @unchecked Sendable {
         let image: CGImage
         init(_ image: CGImage) { self.image = image }
-    }
-
-    /// Cover art arrives as encoded bytes (usually JPEG or PNG). ImageIO decodes
-    /// both without AppKit, which matters off the main thread.
-    private static func decodeImage(_ data: Data) -> CGImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 }
