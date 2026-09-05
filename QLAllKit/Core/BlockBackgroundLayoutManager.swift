@@ -29,15 +29,35 @@ public final class BlockBackgroundLayoutManager: NSLayoutManager {
     /// and the paragraph spacing already carved out that gap.
     private let horizontalInset: CGFloat = 0
 
-    /// The origin `drawBackground(forGlyphRange:at:)` was handed.
-    ///
-    /// `fillBackgroundRectArray` receives rectangles already offset by it but is
-    /// not told what it was, and the replacement rectangles have to be built in
-    /// the same space. So it is stashed on the way through.
-    private var lastDrawingOrigin: NSPoint = .zero
-
     override public func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
-        lastDrawingOrigin = origin
+        // Block bands first, from line-fragment geometry rather than glyph
+        // rectangles: a fragment that holds nothing but a newline has no glyph
+        // rect at all, so painting per attribute run left an unpainted stripe
+        // through every blank line of a code block. Fragment rects also include
+        // the paragraph spacing below the line, which is what makes adjacent
+        // lines meet without a hairline gap.
+        if let storage = textStorage, let container = textContainers.first {
+            let padding = container.lineFragmentPadding
+            let left = origin.x + padding + horizontalInset
+            let width = container.size.width - 2 * (padding + horizontalInset)
+            if width > 0 {
+                let chars = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+                storage.enumerateAttribute(.qlBlockBackground, in: chars) { value, range, _ in
+                    guard value != nil,
+                          let color = storage.attribute(.backgroundColor, at: range.location,
+                                                        effectiveRange: nil) as? NSColor
+                    else { return }
+                    let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+                    color.setFill()
+                    enumerateLineFragments(forGlyphRange: glyphs) { rect, _, _, _, _ in
+                        var band = rect.offsetBy(dx: origin.x, dy: origin.y)
+                        band.origin.x = left
+                        band.size.width = width
+                        band.fill()
+                    }
+                }
+            }
+        }
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
     }
 
@@ -45,36 +65,15 @@ public final class BlockBackgroundLayoutManager: NSLayoutManager {
                                                  count rectCount: Int,
                                                  forCharacterRange charRange: NSRange,
                                                  color: NSColor) {
-        guard rectCount > 0,
-              let storage = textStorage,
-              charRange.location < storage.length,
-              storage.attribute(.qlBlockBackground, at: charRange.location,
-                                effectiveRange: nil) != nil,
-              // One container per manager here; asking for the container of a
-              // given glyph would force layout in the middle of drawing.
-              let container = textContainers.first
-        else {
-            super.fillBackgroundRectArray(rectArray, count: rectCount,
-                                          forCharacterRange: charRange, color: color)
+        // Block runs were painted above; painting them again glyph-tight would
+        // double the alpha of a translucent tint exactly under the text.
+        if let storage = textStorage,
+           charRange.location < storage.length,
+           storage.attribute(.qlBlockBackground, at: charRange.location, effectiveRange: nil) != nil {
             return
         }
-
-        let padding = container.lineFragmentPadding
-        let left = lastDrawingOrigin.x + padding + horizontalInset
-        let width = container.size.width - 2 * (padding + horizontalInset)
-        guard width > 0 else {
-            super.fillBackgroundRectArray(rectArray, count: rectCount,
-                                          forCharacterRange: charRange, color: color)
-            return
-        }
-
-        color.setFill()
-        for index in 0..<rectCount {
-            var rect = rectArray[index]
-            rect.origin.x = left
-            rect.size.width = width
-            rect.fill()
-        }
+        super.fillBackgroundRectArray(rectArray, count: rectCount,
+                                      forCharacterRange: charRange, color: color)
     }
 }
 

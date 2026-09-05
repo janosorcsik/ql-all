@@ -35,14 +35,44 @@ public enum MarkdownAttributedBuilder {
         /// Body text size. Headings and code derive from it.
         let bodySize: CGFloat = 14
 
+        /// Recursion guard. cmark itself caps nesting far below this, but
+        /// `BlockDirective` / unknown nodes recurse through `children` and a
+        /// hostile document must not be able to blow the stack of a sandboxed
+        /// extension. Past the limit the subtree is dropped.
+        private var depth = 0
+        private static let maxDepth = 128
+
+        /// Mermaid render budget per document. Each diagram is laid out and
+        /// rasterised synchronously while the attributed string is built, so
+        /// a README with dozens of big flowcharts could hold the preview panel
+        /// for seconds. After the budget is spent further blocks fall through
+        /// to the plain highlighted code path.
+        private var mermaidClock = ContinuousClock()
+        private var mermaidSpent: Duration = .zero
+        private static let mermaidBudget: Duration = .milliseconds(1500)
+        private static let mermaidMaxSourceBytes = 16 * 1024
+
         init(theme: Theme, baseURL: URL?) {
             self.theme = theme
             self.baseURL = baseURL
         }
 
+        /// Runs `body` one level deeper, or skips it once the tree is
+        /// implausibly deep.
+        private func nested<T>(_ fallback: T, _ body: () -> T) -> T {
+            guard depth < Self.maxDepth else { return fallback }
+            depth += 1
+            defer { depth -= 1 }
+            return body()
+        }
+
         // MARK: Blocks
 
         func appendBlock(_ markup: Markup, to output: NSMutableAttributedString, indent: Int) {
+            nested(()) { appendBlockUnguarded(markup, to: output, indent: indent) }
+        }
+
+        private func appendBlockUnguarded(_ markup: Markup, to output: NSMutableAttributedString, indent: Int) {
             switch markup {
             case let heading as Heading:
                 append(heading: heading, to: output, indent: indent)
@@ -173,7 +203,10 @@ public enum MarkdownAttributedBuilder {
             let paragraph = baseParagraph(indent: indent)
             paragraph.firstLineHeadIndent += 10
             paragraph.headIndent += 10
-            paragraph.paragraphSpacing = bodySize * 0.7
+            // No paragraphSpacing here: every newline inside the block ends a
+            // paragraph, so spacing would open a gap under every single line
+            // (the block looked double-spaced). The gap below the block goes
+            // on the last paragraph only, further down.
             paragraph.lineHeightMultiple = 1.15
             paragraph.lineBreakMode = .byCharWrapping
             block.addAttributes([
@@ -188,6 +221,13 @@ public enum MarkdownAttributedBuilder {
                 .paragraphStyle: paragraph,
             ], range: NSRange(location: 0, length: block.length))
             highlight(codeText, language: language, in: block)
+
+            let ns = block.string as NSString
+            let lastLine = ns.lineRange(for: NSRange(location: max(0, ns.length - 1), length: 0))
+            if let last = paragraph.mutableCopy() as? NSMutableParagraphStyle {
+                last.paragraphSpacing = bodySize * 0.7
+                block.addAttribute(.paragraphStyle, value: last, range: lastLine)
+            }
             output.append(block)
         }
 
@@ -491,8 +531,10 @@ public enum MarkdownAttributedBuilder {
 
         func inline(of markup: Markup, style: InlineStyle) -> NSMutableAttributedString {
             let output = NSMutableAttributedString()
-            for child in markup.children {
-                output.append(renderInline(child, style: style))
+            nested(()) {
+                for child in markup.children {
+                    output.append(renderInline(child, style: style))
+                }
             }
             return output
         }
@@ -658,6 +700,12 @@ public enum MarkdownAttributedBuilder {
         /// guard — so the caller falls back to the plain syntax-highlighted
         /// block rather than showing a hole.
         private func mermaidAttachment(for source: String) -> NSTextAttachment? {
+            guard source.utf8.count <= Self.mermaidMaxSourceBytes,
+                  mermaidSpent < Self.mermaidBudget
+            else { return nil }
+            let started = mermaidClock.now
+            defer { mermaidSpent += mermaidClock.now - started }
+
             // Build the diagram theme out of ours instead of naming one of
             // MermaidKit's presets. Two reasons: the diagram then sits on the
             // page rather than in a differently-coloured card, and — less

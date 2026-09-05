@@ -49,6 +49,8 @@ final class EPUBReaderView: NSView {
     private let outline = NSOutlineView()
     private let textView = CenteredColumnTextView()
     private let textScroll = NSScrollView()
+    private let split = NSSplitView()
+    private var didPlaceDivider = false
     private var renderedPath: String?
     /// Fragment identifier -> character offset, for the chapter on screen.
     private var anchors: [String: Int] = [:]
@@ -63,12 +65,18 @@ final class EPUBReaderView: NSView {
         layer?.backgroundColor = theme.background.cgColor
 
         let header = makeHeader()
-        let split = NSSplitView()
         split.isVertical = true
         split.dividerStyle = .thin
         split.translatesAutoresizingMaskIntoConstraints = false
         split.addArrangedSubview(makeSidebar())
         split.addArrangedSubview(makeTextPane())
+        // The split view is born at zero size and only later stretched to the
+        // panel. With equal holding priorities AppKit hands that growth to the
+        // *first* arranged subview, so the sidebar swallowed the whole width
+        // and the text pane sat at 0 pt: a preview that showed only the table
+        // of contents. Pin the sidebar, let the text pane absorb the growth.
+        split.setHoldingPriority(NSLayoutConstraint.Priority(rawValue: 260), forSubviewAt: 0)
+        split.setHoldingPriority(NSLayoutConstraint.Priority(rawValue: 240), forSubviewAt: 1)
 
         addSubview(header)
         addSubview(split)
@@ -92,6 +100,15 @@ final class EPUBReaderView: NSView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func layout() {
+        super.layout()
+        // Place the divider once, the first time there is real width to divide.
+        if !didPlaceDivider, split.bounds.width > 400 {
+            didPlaceDivider = true
+            split.setPosition(min(240, split.bounds.width * 0.3), ofDividerAt: 0)
+        }
+    }
 
     // MARK: Construction
 
@@ -148,7 +165,8 @@ final class EPUBReaderView: NSView {
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         NSLayoutConstraint.activate([
-            scroll.widthAnchor.constraint(greaterThanOrEqualToConstant: 160)
+            scroll.widthAnchor.constraint(greaterThanOrEqualToConstant: 160),
+            scroll.widthAnchor.constraint(lessThanOrEqualToConstant: 360)
         ])
         return scroll
     }
@@ -187,6 +205,7 @@ final class EPUBReaderView: NSView {
         textScroll.drawsBackground = true
         textScroll.backgroundColor = theme.background.nsColor
         textScroll.translatesAutoresizingMaskIntoConstraints = false
+        textScroll.widthAnchor.constraint(greaterThanOrEqualToConstant: 240).isActive = true
         return textScroll
     }
 
@@ -203,11 +222,31 @@ final class EPUBReaderView: NSView {
     }
 
     private func showFirstChapter() {
-        // The first spine document is the reliable "beginning of the book";
-        // the first TOC entry is often a cover page or a title page.
-        guard let first = document.spine.first else { return }
+        // The first spine document is the reliable "beginning of the book" —
+        // but it is very often the cover: an XHTML wrapper around one image
+        // and no text at all, which renders as an empty pane and looks like
+        // the preview failed. Walk forward to the first document with real
+        // prose (title/copyright pages are short, so ask for a few hundred
+        // characters), falling back to the first spine item if nothing has.
+        guard let fallback = document.spine.first else { return }
+        let first = document.spine.prefix(8).first { path in
+            guard let data = document.documents[path] else { return false }
+            let rendered = XHTMLAttributedBuilder.build(data, theme: theme)
+            let text = rendered.text.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.count >= 400
+        } ?? fallback
         show(path: first, fragment: nil)
-        if let node = roots.first {
+
+        // Highlight the TOC entry pointing at that document, if there is one.
+        var match: Node?
+        func find(_ nodes: [Node]) {
+            for node in nodes where match == nil {
+                if node.chapter.path == first { match = node; return }
+                find(node.children)
+            }
+        }
+        find(roots)
+        if let node = match ?? roots.first {
             let row = outline.row(forItem: node)
             if row >= 0 { outline.selectRowIndexes([row], byExtendingSelection: false) }
         }
@@ -252,9 +291,11 @@ final class EPUBReaderView: NSView {
             return
         }
 
-        // The glyph range has to be laid out before it has a position.
-        layoutManager.ensureLayout(for: container)
+        // The glyph range has to be laid out before it has a position — but only
+        // up to the anchor. Laying out the whole container stalled on long
+        // chapters, and TextKit lays the rest out lazily as the user scrolls.
         let clamped = min(offset, max(0, textView.string.utf16.count - 1))
+        layoutManager.ensureLayout(forCharacterRange: NSRange(location: 0, length: clamped + 1))
         let glyphs = layoutManager.glyphRange(
             forCharacterRange: NSRange(location: clamped, length: 0),
             actualCharacterRange: nil
