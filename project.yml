@@ -45,27 +45,6 @@ packages:
   MermaidKit:
     url: https://github.com/clintecker/MermaidKit
     exactVersion: 1.0.0
-  # LaTeX math rendering (docs/08 §9.6): renders a math-mode span into a
-  # CGImage, no JS/WebView/DOM, ~99.9% KaTeX coverage. The full document
-  # itself (sections, itemize, bold/italic, links, …) is our own hand-rolled
-  # LaTeX-subset interpreter — SwaTex only ever sees the text between $ $ /
-  # $$ $$ / \[ \] / equation|align.
-  SwaTex:
-    url: https://github.com/PhraseHQ/SwaTex.git
-    from: 0.5.0
-
-# ---------------------------------------------------------------------------
-# VidCore is consumed as an Xcode subproject, not a prebuilt binary: the repo
-# named "VidCore.framework" on GitHub is a *source* project (see docs/04 §1.1).
-# Building it from source keeps the deployment target and signing identity under
-# our control and rebuilds it when it changes.
-#
-# Prerequisite: VidCore/Frameworks/FFmpeg/{include,lib} must exist — it is
-# gitignored upstream. Run `VidCore/Scripts/build-ffmpeg.sh` once (docs/99).
-# ---------------------------------------------------------------------------
-projectReferences:
-  VidCore:
-    path: ../VidCore/VidCore.xcodeproj
 
 # ---------------------------------------------------------------------------
 # Reusable setting blocks
@@ -121,8 +100,6 @@ targets:
         product: Markdown
       - package: MermaidKit
         product: MermaidRender
-      - package: SwaTex
-        product: SwaTexRender
 
   # -------------------------------------------------------------------------
   # Video lives in its OWN framework, deliberately.

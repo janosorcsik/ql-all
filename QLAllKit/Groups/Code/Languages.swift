@@ -316,6 +316,19 @@ public enum Languages {
         specialPrefixes: ["$"]
     )
 
+    /// Plain-source view of LaTeX: `%` comments, `\\command` runs in the
+    /// sigil colour, `$` and `&` mark maths and table cells. The document
+    /// interpreter and maths renderer this replaced were used too rarely to
+    /// carry a dependency for; a PDF is what a real look at a .tex wants.
+    public static let latex = LanguageSpec(
+        name: "LaTeX",
+        keywords: [],
+        literals: [],
+        lineComments: ["%"],
+        strings: [],
+        specialPrefixes: ["\\", "$", "&"]
+    )
+
     public static let lua = LanguageSpec(
         name: "Lua",
         keywords: ["and", "break", "do", "else", "elseif", "end", "for", "function", "goto",
@@ -562,6 +575,7 @@ public enum Languages {
                     "command", "bashrc", "zshrc", "profile", "env", "envrc", "install",
                     "ebuild", "bats"])
         map(lua, ["lua", "luau", "rockspec"])
+        map(latex, ["tex", "latex", "ltx", "sty", "cls", "bib"])
         map(perl, ["pl", "pm", "pod", "t", "psgi"])
         map(javascript, ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "vue",
                          "svelte", "astro", "es", "es6", "dart", "as", "haxe", "hx",
@@ -646,6 +660,7 @@ public enum Languages {
         "golang": go,
         "python3": python, "py3": python,
         "shell": shell, "bash": shell, "zsh": shell, "sh": shell,
+        "latex": latex, "tex": latex,
         "console": shell, "shell-session": shell, "terminal": shell,
         "javascript": javascript, "typescript": javascript, "node": javascript,
         "jsx": javascript, "tsx": javascript, "ecmascript": javascript,

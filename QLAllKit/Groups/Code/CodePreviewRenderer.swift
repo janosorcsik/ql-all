@@ -80,16 +80,6 @@ public final class CodePreviewRenderer: PreviewRenderer {
             return PreviewContent(view: view, preferredSize: CGSize(width: 820, height: 600))
         }
 
-        // LaTeX (§9.6). `.bib` deliberately excluded: BibTeX records are
-        // `@article{...}` structured data, not LaTeX prose, and read better
-        // as plain source than through a document interpreter built for the
-        // other three extensions.
-        if ext == "tex" || ext == "latex" || ext == "ltx",
-           let latex = try? LaTeXDocument(url: url) {
-            let view = LaTeXReaderView(document: latex, theme: theme)
-            return PreviewContent(view: view, preferredSize: CGSize(width: 900, height: 640))
-        }
-
         let document = try CodeDocument(url: url)
         let view = CodeReaderView(document: document, theme: theme)
         return PreviewContent(view: view, preferredSize: CGSize(width: 900, height: 640))
