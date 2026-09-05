@@ -179,9 +179,6 @@ targets:
       - target: QLAllVideoThumbnail
         embed: true
         codeSign: true
-      - target: QLAllVideoSpotlight
-        embed: true
-        codeSign: true
       - target: QLAllSubtitlePreview
         embed: true
         codeSign: true
@@ -470,74 +467,6 @@ targets:
         link: true
     frameworks:
       - sdk: QuickLookThumbnailing.framework
-        link: true
-
-  # Spotlight importer, not a Quick Look extension: it populates the metadata
-  # Finder shows in "Show item info" under the icon (duration) and in Get Info.
-  # macOS cannot demux Matroska/WebM/AVI, so those files carry no duration at all
-  # until something fills the index. See docs/99-KNOWN-ISSUES.md.
-  QLAllVideoSpotlight:
-    type: app-extension
-    platform: macOS
-    sources:
-      - Extensions/Spotlight/VideoSpotlight
-    settings:
-      groups: [appex]
-      base:
-        PRODUCT_NAME: QLAllVideoSpotlight
-        PRODUCT_BUNDLE_IDENTIFIER: dev.local.qlall.video.spotlight
-        INFOPLIST_FILE: Extensions/Spotlight/VideoSpotlight/Info.plist
-        CODE_SIGN_ENTITLEMENTS: Extensions/Spotlight/VideoSpotlight/VideoSpotlight.entitlements
-    dependencies:
-      - target: QLAllKit
-        embed: false
-        link: true
-      - target: QLAllVideoKit
-        embed: false
-        link: true
-    frameworks:
-      - sdk: CoreSpotlight.framework
-        link: true
-
-  # The importer that actually works. `CSImportExtension` above writes into the
-  # CoreSpotlight *search* index; only a legacy CFPlugIn `.mdimporter` reaches the
-  # file-metadata store that `mdls` and Finder's item-info line read from, because
-  # that is all `mdworker` knows how to load. docs/99-KNOWN-ISSUES.md.
-  #
-  # This is a plain bundle, not an app-extension: no entitlements, no sandbox
-  # profile of its own — it inherits `mdworker`'s.
-  QLAllVideoMetadata:
-    type: bundle
-    platform: macOS
-    sources:
-      - Extensions/Spotlight/VideoMetadata
-    settings:
-      base:
-        PRODUCT_NAME: QLAllVideoMetadata
-        PRODUCT_BUNDLE_IDENTIFIER: dev.local.qlall.video.mdimporter
-        INFOPLIST_FILE: Extensions/Spotlight/VideoMetadata/Info.plist
-        GENERATE_INFOPLIST_FILE: false
-        WRAPPER_EXTENSION: mdimporter
-        SKIP_INSTALL: true
-        ENABLE_APP_SANDBOX: false
-        CODE_SIGN_ENTITLEMENTS: ""
-        # @loader_path, NOT @executable_path. An .mdimporter is a plug-in bundle
-        # loaded into somebody else's process (mdworker, mdimport, Finder), so
-        # @executable_path resolves against *that* host binary and the rpath
-        # search silently fails. @loader_path resolves against our own Mach-O.
-        # Five levels up: the binary sits at
-        #   QLAll.app/Contents/Library/Spotlight/X.mdimporter/Contents/MacOS/X
-        # so reaching QLAll.app/Contents/Frameworks means climbing out of
-        # MacOS → Contents → X.mdimporter → Spotlight → Library.
-        LD_RUNPATH_SEARCH_PATHS:
-          - "$(inherited)"
-          - "@loader_path/../../../../../Frameworks"
-    dependencies:
-      - target: QLAllKit
-        embed: false
-        link: true
-      - target: QLAllVideoKit
-        embed: false
         link: true
 
 schemes:
