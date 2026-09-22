@@ -85,26 +85,8 @@ public final class CodePreviewRenderer: PreviewRenderer {
     }
 
     public func prepare(url: URL) async throws -> PreviewContent {
-        // CSV/TSV are claimed by this appex too (§9.7): a delimited file
-        // reads far better as a table than as monospaced source. Any parse
-        // failure — or a "table" with only one column, which is really just
-        // a list — falls straight through to the plain source view below.
-        let ext = url.pathExtension.lowercased()
-        let wantsTable = ext == "csv" || ext == "tsv"
-
+        let parsed = try await Self.parse(url: url)
         let signposter = QLAllLog.signposter(.code)
-        let parsed = try await Task.detached(priority: .userInitiated) { () -> Parsed in
-            if wantsTable, let tabular = try? TabularDocument(url: url) {
-                return .table(tabular)
-            }
-            let read = signposter.beginInterval("read")
-            let document = try CodeDocument(url: url)
-            signposter.endInterval("read", read)
-            let tokenize = signposter.beginInterval("tokenize")
-            let highlight = CodeHighlight.compute(document)
-            signposter.endInterval("tokenize", tokenize)
-            return .code(document, highlight)
-        }.value
 
         switch parsed {
         case .table(let tabular):
@@ -116,6 +98,37 @@ public final class CodePreviewRenderer: PreviewRenderer {
             signposter.endInterval("build view", build)
             return PreviewContent(view: view, preferredSize: PreviewContent.documentSize)
         }
+    }
+
+    /// Read, sniff, decode and tokenise, off the main actor.
+    ///
+    /// `@concurrent` rather than a detached task: this stays a child of the
+    /// preview's own task, so when Quick Look cancels the request — the user
+    /// arrowed on — cancellation reaches the parse instead of the parse
+    /// running to completion for a result nobody installs.
+    ///
+    /// CSV/TSV are claimed by this appex too (§9.7): a delimited file reads
+    /// far better as a table than as monospaced source. Any parse failure —
+    /// or a "table" with only one column, which is really just a list — falls
+    /// straight through to the plain source view.
+    @concurrent
+    private nonisolated static func parse(url: URL) async throws -> Parsed {
+        let ext = url.pathExtension.lowercased()
+        if ext == "csv" || ext == "tsv", let tabular = try? TabularDocument(url: url) {
+            return .table(tabular)
+        }
+        try Task.checkCancellation()
+
+        let signposter = QLAllLog.signposter(.code)
+        let read = signposter.beginInterval("read")
+        let document = try CodeDocument(url: url)
+        signposter.endInterval("read", read)
+        try Task.checkCancellation()
+
+        let tokenize = signposter.beginInterval("tokenize")
+        let highlight = CodeHighlight.compute(document)
+        signposter.endInterval("tokenize", tokenize)
+        return .code(document, highlight)
     }
 }
 
