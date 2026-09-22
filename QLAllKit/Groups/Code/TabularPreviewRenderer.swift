@@ -26,27 +26,7 @@ final class TabularTableView: ThemedBackgroundView {
         self.theme = theme
         super.init(background: theme.background)
 
-        let header = NSTextField(labelWithString: document.summary)
-        header.font = Human.font(.subheadline, weight: .medium)
-        header.textColor = theme.secondary.nsColor
-        header.translatesAutoresizingMaskIntoConstraints = false
-
-        let scroll = makeTable()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-
-        addSubview(header)
-        addSubview(scroll)
-
-        NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: topAnchor, constant: 10),
-            header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-            header.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -14),
-
-            scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
-            scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: bottomAnchor)
-        ])
+        HeaderBar(text: document.summary, theme: theme).install(over: makeTable(), in: self)
     }
 
     @available(*, unavailable)

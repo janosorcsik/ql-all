@@ -42,21 +42,7 @@ final class ArchiveListingView: ThemedBackgroundView {
         }()
         super.init(background: theme.background)
 
-        let header = makeHeader()
-        let scroll = makeOutline()
-        addSubview(header)
-        addSubview(scroll)
-
-        NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: topAnchor, constant: 12),
-            header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-
-            scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 10),
-            scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
+        HeaderBar(text: document.summary, theme: theme).install(over: makeOutline(), in: self)
 
         outline.reloadData()
         expandTopLevel()
@@ -64,15 +50,6 @@ final class ArchiveListingView: ThemedBackgroundView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-    private func makeHeader() -> NSView {
-        let label = NSTextField(labelWithString: document.summary)
-        label.translatesAutoresizingMaskIntoConstraints = false
-        label.font = Human.font(.subheadline, weight: .medium)
-        label.textColor = theme.secondary.nsColor
-        label.lineBreakMode = .byTruncatingTail
-        return label
-    }
 
     private func makeOutline() -> NSScrollView {
         outline.translatesAutoresizingMaskIntoConstraints = false

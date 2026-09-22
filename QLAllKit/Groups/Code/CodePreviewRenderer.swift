@@ -131,27 +131,14 @@ final class CodeReaderView: ThemedBackgroundView {
         self.theme = theme
         super.init(background: theme.background)
 
-        let header = makeHeader(for: document)
-        addSubview(header)
         configureTextView(document: document, highlight: highlight)
-        addSubview(scroll)
-
-        NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: topAnchor),
-            header.leadingAnchor.constraint(equalTo: leadingAnchor),
-            header.trailingAnchor.constraint(equalTo: trailingAnchor),
-
-            scroll.topAnchor.constraint(equalTo: header.bottomAnchor),
-            scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: bottomAnchor)
-        ])
+        HeaderBar(text: Self.headerText(for: document), theme: theme).install(over: scroll, in: self)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    private func makeHeader(for document: CodeDocument) -> NSView {
+    private static func headerText(for document: CodeDocument) -> String {
         var parts = [document.languageName, Human.count(document.lineCount, "line")]
         if document.encoding != .utf8 {
             parts.append(Self.encodingName(document.encoding))
@@ -162,23 +149,7 @@ final class CodeReaderView: ThemedBackgroundView {
             let window = Human.bytes(CodeDocument.windowBytes)
             parts.append(document.isLogMode ? "showing the last \(window)" : "showing the first \(window)")
         }
-
-        let label = NSTextField(labelWithString: Human.fields(parts))
-        label.font = Human.font(.subheadline, weight: .medium)
-        label.textColor = theme.secondary.nsColor
-        label.translatesAutoresizingMaskIntoConstraints = false
-
-        let container = NSView()
-        container.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(label)
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor,
-                                            constant: -16),
-            label.topAnchor.constraint(equalTo: container.topAnchor, constant: 8),
-            label.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -8)
-        ])
-        return container
+        return Human.fields(parts)
     }
 
     private func configureTextView(document: CodeDocument, highlight: CodeHighlight) {

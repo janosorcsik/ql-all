@@ -160,12 +160,26 @@ final class EPUBReaderView: ThemedBackgroundView {
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+
+        // The table of contents is a structural region, and on this platform
+        // those are set apart by a heavier material — Books and Finder both
+        // do it — not by a different flat colour. Solid automatically when
+        // the user has asked for reduced transparency.
+        let sidebar = NSVisualEffectView()
+        sidebar.material = .sidebar
+        sidebar.blendingMode = .withinWindow
+        sidebar.translatesAutoresizingMaskIntoConstraints = false
+        sidebar.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        sidebar.addSubview(scroll)
         NSLayoutConstraint.activate([
-            scroll.widthAnchor.constraint(greaterThanOrEqualToConstant: 160),
-            scroll.widthAnchor.constraint(lessThanOrEqualToConstant: 360)
+            scroll.topAnchor.constraint(equalTo: sidebar.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor),
+            sidebar.widthAnchor.constraint(greaterThanOrEqualToConstant: 160),
+            sidebar.widthAnchor.constraint(lessThanOrEqualToConstant: 360)
         ])
-        return scroll
+        return sidebar
     }
 
     private func makeTextPane() -> NSView {
