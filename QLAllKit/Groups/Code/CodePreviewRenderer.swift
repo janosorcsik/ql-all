@@ -69,20 +69,46 @@ public final class CodePreviewRenderer: PreviewRenderer {
 
     public init() {}
 
+    /// What the background parse produced. Both payloads are plain `Sendable`
+    /// data, so the whole read-sniff-decode-tokenise pipeline can run off the
+    /// main actor and only view construction happens on it.
+    private enum Parsed: Sendable {
+        case table(TabularDocument)
+        case code(CodeDocument, CodeHighlight)
+    }
+
     public func prepare(url: URL) async throws -> PreviewContent {
         // CSV/TSV are claimed by this appex too (§9.7): a delimited file
         // reads far better as a table than as monospaced source. Any parse
         // failure — or a "table" with only one column, which is really just
         // a list — falls straight through to the plain source view below.
         let ext = url.pathExtension.lowercased()
-        if ext == "csv" || ext == "tsv", let tabular = try? TabularDocument(url: url) {
+        let wantsTable = ext == "csv" || ext == "tsv"
+
+        let signposter = QLAllLog.signposter(.code)
+        let parsed = try await Task.detached(priority: .userInitiated) { () -> Parsed in
+            if wantsTable, let tabular = try? TabularDocument(url: url) {
+                return .table(tabular)
+            }
+            let read = signposter.beginInterval("read")
+            let document = try CodeDocument(url: url)
+            signposter.endInterval("read", read)
+            let tokenize = signposter.beginInterval("tokenize")
+            let highlight = CodeHighlight.compute(document)
+            signposter.endInterval("tokenize", tokenize)
+            return .code(document, highlight)
+        }.value
+
+        switch parsed {
+        case .table(let tabular):
             let view = TabularTableView(document: tabular, theme: theme)
             return PreviewContent(view: view, preferredSize: CGSize(width: 820, height: 600))
+        case .code(let document, let highlight):
+            let build = signposter.beginInterval("build view")
+            let view = CodeReaderView(document: document, highlight: highlight, theme: theme)
+            signposter.endInterval("build view", build)
+            return PreviewContent(view: view, preferredSize: CGSize(width: 900, height: 640))
         }
-
-        let document = try CodeDocument(url: url)
-        let view = CodeReaderView(document: document, theme: theme)
-        return PreviewContent(view: view, preferredSize: CGSize(width: 900, height: 640))
     }
 }
 
@@ -94,7 +120,7 @@ final class CodeReaderView: NSView {
     private let textView = NSTextView()
     private let scroll = NSScrollView()
 
-    init(document: CodeDocument, theme: Theme) {
+    init(document: CodeDocument, highlight: CodeHighlight, theme: Theme) {
         self.theme = theme
         super.init(frame: .zero)
 
@@ -103,7 +129,7 @@ final class CodeReaderView: NSView {
 
         let header = makeHeader(for: document)
         addSubview(header)
-        configureTextView(document: document)
+        configureTextView(document: document, highlight: highlight)
         addSubview(scroll)
 
         NSLayoutConstraint.activate([
@@ -150,8 +176,11 @@ final class CodeReaderView: NSView {
         return container
     }
 
-    private func configureTextView(document: CodeDocument) {
-        let attributed = CodeAttributedBuilder.build(document, theme: theme)
+    private func configureTextView(document: CodeDocument, highlight: CodeHighlight) {
+        let signposter = QLAllLog.signposter(.code)
+        let attributes = signposter.beginInterval("attributes")
+        let attributed = CodeAttributedBuilder.build(document, highlight: highlight, theme: theme)
+        signposter.endInterval("attributes", attributes)
 
         // Do NOT set translatesAutoresizingMaskIntoConstraints = false here. An
         // NSScrollView's document view sizes itself: NSTextView calls
@@ -187,8 +216,11 @@ final class CodeReaderView: NSView {
             width: CGFloat.greatestFiniteMagnitude,
             height: CGFloat.greatestFiniteMagnitude
         )
+        textView.layoutManager?.allowsNonContiguousLayout = true
 
+        let install = signposter.beginInterval("text view")
         textView.textStorage?.setAttributedString(attributed)
+        signposter.endInterval("text view", install)
 
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.hasVerticalScroller = true

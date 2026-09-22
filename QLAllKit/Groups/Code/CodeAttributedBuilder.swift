@@ -6,14 +6,34 @@
 //  default colour once, then overlay the token spans. Two passes over the text
 //  storage, no per-character work.
 //
+//  Tokenising is split out into `CodeHighlight` so the renderer can run it off
+//  the main thread alongside the file read; only the AppKit half stays here.
+//
 
 import AppKit
 import Foundation
 
+/// The tokeniser's output for one document: pure data, computed wherever is
+/// convenient and applied on the main thread by `CodeAttributedBuilder`.
+public enum CodeHighlight: Sendable {
+    case tokens([Token])
+    case log([LogHighlighter.Span])
+    case none
+
+    public static func compute(_ document: CodeDocument) -> CodeHighlight {
+        switch document.mode {
+        case .language(let spec): return .tokens(SyntaxHighlighter.tokenize(document.text, spec: spec))
+        case .log: return .log(LogHighlighter.highlight(document.text))
+        case .plain: return .none
+        }
+    }
+}
+
 @MainActor
 public enum CodeAttributedBuilder {
 
-    static func build(_ document: CodeDocument, theme: Theme) -> NSAttributedString {
+    static func build(_ document: CodeDocument, highlight: CodeHighlight,
+                      theme: Theme) -> NSAttributedString {
         let font = theme.nsFont(size: theme.monospaceSize)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineHeightMultiple = 1.18
@@ -34,14 +54,10 @@ public enum CodeAttributedBuilder {
             ]
         )
 
-        switch document.mode {
-        case .language(let spec):
-            apply(SyntaxHighlighter.tokenize(document.text, spec: spec),
-                  to: result, palette: .dark)
-        case .log:
-            applyLog(LogHighlighter.highlight(document.text), to: result)
-        case .plain:
-            break
+        switch highlight {
+        case .tokens(let tokens): apply(tokens, to: result, palette: .dark)
+        case .log(let spans): applyLog(spans, to: result)
+        case .none: break
         }
 
         return result

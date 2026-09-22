@@ -22,6 +22,13 @@ public enum QLAllLog {
     public static func thumbnail(_ group: PreviewGroup) -> Logger {
         Logger(subsystem: subsystem, category: "\(group.rawValue).thumbnail")
     }
+
+    /// Signposts for the phases inside one preview, so Instruments (or
+    /// `log stream --signpost`) can show where the time went rather than
+    /// the single "rendered in N ms" total the host controller logs.
+    public static func signposter(_ group: PreviewGroup) -> OSSignposter {
+        OSSignposter(subsystem: subsystem, category: "\(group.rawValue).preview")
+    }
 }
 
 /// Errors raised by the ql-all renderers.
