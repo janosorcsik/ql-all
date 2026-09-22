@@ -26,7 +26,7 @@ final class TabularTableView: ThemedBackgroundView {
         self.theme = theme
         super.init(background: theme.background)
 
-        HeaderBar(text: document.summary, theme: theme).install(over: makeTable(), in: self)
+        MaterialBar.header(document.summary, theme: theme).install(over: makeTable(), in: self)
     }
 
     @available(*, unavailable)
@@ -42,7 +42,7 @@ final class TabularTableView: ThemedBackgroundView {
         table.backgroundColor = theme.background.nsColor
         table.selectionHighlightStyle = .regular
         table.allowsMultipleSelection = true
-        table.intercellSpacing = NSSize(width: 10, height: 3)
+        table.intercellSpacing = NSSize(width: 12, height: 4)
 
         // A real header row only when the file actually has one — showing
         // the "1, 2, 3…" placeholders in a header bar would look like data

@@ -33,7 +33,7 @@ final class SubtitleTableView: ThemedBackgroundView {
         self.theme = theme
         super.init(background: theme.background)
 
-        HeaderBar(text: document.summary, theme: theme).install(over: makeTable(), in: self)
+        MaterialBar.header(document.summary, theme: theme).install(over: makeTable(), in: self)
     }
 
     @available(*, unavailable)

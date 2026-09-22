@@ -49,7 +49,11 @@ final class EPUBReaderView: ThemedBackgroundView {
     private let outline = NSOutlineView()
     private let textView = CenteredColumnTextView()
     private let textScroll = NSScrollView()
+    private let sidebarScroll = NSScrollView()
     private let split = NSSplitView()
+    /// Height of the material bar the panes scroll under; every programmatic
+    /// scroll has to land this far above the point it means.
+    private var barHeight: CGFloat = 0
     private var didPlaceDivider = false
     private var renderedPath: String?
     /// Fragment identifier -> character offset, for the chapter on screen.
@@ -61,7 +65,6 @@ final class EPUBReaderView: ThemedBackgroundView {
         self.roots = Self.tree(from: document.chapters)
         super.init(background: theme.background)
 
-        let header = makeHeader()
         split.isVertical = true
         split.dividerStyle = .thin
         split.translatesAutoresizingMaskIntoConstraints = false
@@ -75,17 +78,11 @@ final class EPUBReaderView: ThemedBackgroundView {
         split.setHoldingPriority(NSLayoutConstraint.Priority(rawValue: 260), forSubviewAt: 0)
         split.setHoldingPriority(NSLayoutConstraint.Priority(rawValue: 240), forSubviewAt: 1)
 
-        addSubview(header)
-        addSubview(split)
-        NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: topAnchor),
-            header.leadingAnchor.constraint(equalTo: leadingAnchor),
-            header.trailingAnchor.constraint(equalTo: trailingAnchor),
-            split.topAnchor.constraint(equalTo: header.bottomAnchor),
-            split.leadingAnchor.constraint(equalTo: leadingAnchor),
-            split.trailingAnchor.constraint(equalTo: trailingAnchor),
-            split.bottomAnchor.constraint(equalTo: bottomAnchor)
-        ])
+        let bar = MaterialBar(theme: theme)
+        bar.addTitle(document.title)
+        bar.addSummary(document.summary)
+        bar.install(over: [sidebarScroll, textScroll], content: split, in: self)
+        barHeight = bar.barHeight
 
         // reloadData first: expandItem is a no-op while the outline still
         // thinks it has zero rows, which is the state it is in until the data
@@ -109,52 +106,27 @@ final class EPUBReaderView: ThemedBackgroundView {
 
     // MARK: Construction
 
-    private func makeHeader() -> NSView {
-        let container = NSView()
-        container.translatesAutoresizingMaskIntoConstraints = false
-
-        let title = NSTextField(labelWithString: document.title)
-        title.font = Human.font(.title3, weight: .semibold)
-        title.textColor = theme.foreground.nsColor
-        title.lineBreakMode = .byTruncatingTail
-        title.translatesAutoresizingMaskIntoConstraints = false
-
-        let subtitle = NSTextField(labelWithString: document.summary)
-        subtitle.font = Human.font(.subheadline)
-        subtitle.textColor = theme.secondary.nsColor
-        subtitle.lineBreakMode = .byTruncatingTail
-        subtitle.translatesAutoresizingMaskIntoConstraints = false
-
-        container.addSubview(title)
-        container.addSubview(subtitle)
-        NSLayoutConstraint.activate([
-            title.topAnchor.constraint(equalTo: container.topAnchor, constant: 12),
-            title.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
-            title.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -16),
-            subtitle.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 2),
-            subtitle.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            subtitle.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -16),
-            subtitle.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10)
-        ])
-        return container
-    }
-
     private func makeSidebar() -> NSView {
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("title"))
         column.width = 220
         outline.addTableColumn(column)
         outline.outlineTableColumn = column
         outline.headerView = nil
-        outline.rowSizeStyle = .small
-        outline.style = .inset
-        outline.usesAutomaticRowHeights = false
-        outline.rowHeight = 22
+        outline.rowSizeStyle = .default
+        // The sidebar idiom proper — rounded selection, inset rows — rather
+        // than a data table's plain rows.
+        outline.style = .sourceList
+        // Chapter titles are sentences, not labels: "Chapter Twelve: In Which
+        // the Author Digresses" was cut to "Chapter Twelve: In Whi…". Rows
+        // grow to two lines; anything longer still has the full title as a
+        // tooltip.
+        outline.usesAutomaticRowHeights = true
         outline.indentationPerLevel = 14
         outline.backgroundColor = .clear
         outline.dataSource = self
         outline.delegate = self
 
-        let scroll = NSScrollView()
+        let scroll = sidebarScroll
         scroll.documentView = outline
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -187,7 +159,7 @@ final class EPUBReaderView: ThemedBackgroundView {
         textView.isSelectable = true
         textView.drawsBackground = true
         textView.backgroundColor = theme.background.nsColor
-        textView.textContainerInset = NSSize(width: 32, height: 24)
+        textView.textContainerInset = NSSize(width: 28, height: 24)
         textView.textContainer?.lineFragmentPadding = 0
         textView.isAutomaticLinkDetectionEnabled = false
         // The chapter's own links point inside the zip, which we cannot open,
@@ -297,7 +269,7 @@ final class EPUBReaderView: ThemedBackgroundView {
               let layoutManager = textView.layoutManager,
               let container = textView.textContainer
         else {
-            textScroll.contentView.scroll(to: .zero)
+            textScroll.contentView.scroll(to: NSPoint(x: 0, y: -barHeight))
             textScroll.reflectScrolledClipView(textScroll.contentView)
             return
         }
@@ -315,7 +287,7 @@ final class EPUBReaderView: ThemedBackgroundView {
         // Park the anchor at the top of the pane, not merely somewhere visible:
         // "jump to chapter" should put the heading under the user's eyes.
         let y = max(0, rect.minY + textView.textContainerInset.height - 8)
-        textScroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+        textScroll.contentView.scroll(to: NSPoint(x: 0, y: y - barHeight))
         textScroll.reflectScrolledClipView(textScroll.contentView)
     }
 
@@ -384,6 +356,7 @@ extension EPUBReaderView: NSOutlineViewDelegate {
             ?? Self.makeCell(identifier: identifier)
         cell.textField?.stringValue = node.chapter.title
         cell.textField?.textColor = theme.foreground.nsColor
+        cell.toolTip = node.chapter.title
         return cell
     }
 
@@ -395,16 +368,19 @@ extension EPUBReaderView: NSOutlineViewDelegate {
     private static func makeCell(identifier: NSUserInterfaceItemIdentifier) -> NSTableCellView {
         let cell = NSTableCellView()
         cell.identifier = identifier
-        let field = NSTextField(labelWithString: "")
+        let field = NSTextField(wrappingLabelWithString: "")
         field.font = Human.font(.body)
+        field.maximumNumberOfLines = 2
         field.lineBreakMode = .byTruncatingTail
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.translatesAutoresizingMaskIntoConstraints = false
         cell.addSubview(field)
         cell.textField = field
         NSLayoutConstraint.activate([
             field.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
             field.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
-            field.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+            field.topAnchor.constraint(equalTo: cell.topAnchor, constant: 4),
+            field.bottomAnchor.constraint(equalTo: cell.bottomAnchor, constant: -4)
         ])
         return cell
     }

@@ -92,14 +92,7 @@ final class MarkdownReaderView: ThemedBackgroundView {
         textView.textStorage?.setAttributedString(combined)
 
         scroll.documentView = textView
-        addSubview(scroll)
-
-        NSLayoutConstraint.activate([
-            scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scroll.topAnchor.constraint(equalTo: topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
+        MaterialBar.header(document.summary, theme: theme).install(over: scroll, in: self)
     }
 
     @available(*, unavailable)

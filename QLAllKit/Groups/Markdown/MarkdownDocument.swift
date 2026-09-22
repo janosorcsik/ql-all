@@ -111,4 +111,25 @@ public struct MarkdownDocument: Sendable {
         }
         return nil
     }
+
+    /// `Markdown · 2,400 words · 10 min read`. Word count is on the source,
+    /// so it includes link targets and code — close enough for a glance,
+    /// and it costs one pass over text we already hold.
+    public var summary: String {
+        let words = source.split(whereSeparator: \.isWhitespace).count
+        var parts = ["Markdown", Human.count(words, "word")]
+        let minutes = Int((Double(words) / 230).rounded(.up))
+        if words >= 230 { parts.append("\(minutes) min read") }
+        if encoding != .utf8 { parts.append(encodingName) }
+        return Human.fields(parts)
+    }
+
+    private var encodingName: String {
+        switch encoding {
+        case .utf16, .utf16LittleEndian, .utf16BigEndian: return "UTF-16"
+        case .windowsCP1252: return "Windows-1252"
+        case .isoLatin1: return "Latin-1"
+        default: return "CP437"
+        }
+    }
 }

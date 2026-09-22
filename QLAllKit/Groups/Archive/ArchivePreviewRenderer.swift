@@ -42,7 +42,7 @@ final class ArchiveListingView: ThemedBackgroundView {
         }()
         super.init(background: theme.background)
 
-        HeaderBar(text: document.summary, theme: theme).install(over: makeOutline(), in: self)
+        MaterialBar.header(document.summary, theme: theme).install(over: makeOutline(), in: self)
 
         outline.reloadData()
         expandTopLevel()

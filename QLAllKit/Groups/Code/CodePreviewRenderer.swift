@@ -145,7 +145,7 @@ final class CodeReaderView: ThemedBackgroundView {
         super.init(background: theme.background)
 
         configureTextView(document: document, highlight: highlight)
-        HeaderBar(text: Self.headerText(for: document), theme: theme).install(over: scroll, in: self)
+        MaterialBar.header(Self.headerText(for: document), theme: theme).install(over: scroll, in: self)
     }
 
     @available(*, unavailable)

@@ -44,21 +44,26 @@ final class TorrentListingView: ThemedBackgroundView {
         }()
         super.init(background: theme.background)
 
-        let header = makeHeader()
         let scroll = makeOutline()
-        addSubview(header)
-        addSubview(scroll)
 
-        NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: topAnchor, constant: 12),
-            header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+        let header = MaterialBar(theme: theme)
+        header.addTitle(document.metadata.name)
+        header.addSummary(document.summary)
+        header.install(over: scroll, in: self)
 
-            scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 10),
-            scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
+        // The facts people copy — hash, magnet link — and the provenance
+        // live in a footer, the way Finder keeps its status line: same
+        // material as the header, the tree scrolls between the two.
+        let footer = MaterialBar(theme: theme, edge: .bottom)
+        footer.addDetail("Info hash: \(document.metadata.infoHash)", monospaced: true, selectable: true)
+        footer.addDetail(document.magnetLink, monospaced: true, selectable: true,
+                         truncation: .byTruncatingMiddle)
+        let provenance = Human.fields([trackerSummary(), metadataSummary()])
+        if !provenance.isEmpty { footer.addDetail(provenance) }
+        if let comment = document.metadata.comment, !comment.isEmpty {
+            footer.addDetail("\u{201c}\(comment)\u{201d}")
+        }
+        footer.install(over: scroll, in: self)
 
         outline.reloadData()
         for root in document.roots {
@@ -70,59 +75,6 @@ final class TorrentListingView: ThemedBackgroundView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     // MARK: - Header
-
-    private func makeHeader() -> NSView {
-        let stack = NSStackView()
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 3
-
-        let title = NSTextField(labelWithString: document.metadata.name)
-        title.font = Human.font(.title3, weight: .semibold)
-        title.textColor = theme.foreground.nsColor
-        title.lineBreakMode = .byTruncatingTail
-        stack.addArrangedSubview(title)
-
-        stack.addArrangedSubview(infoLabel(document.summary, monospaced: false))
-
-        let hashLine = "Info hash: \(document.metadata.infoHash)"
-        stack.addArrangedSubview(infoLabel(hashLine, monospaced: true, selectable: true))
-
-        stack.addArrangedSubview(infoLabel(document.magnetLink, monospaced: true, selectable: true, truncating: true))
-
-        let trackerLine = trackerSummary()
-        if !trackerLine.isEmpty {
-            stack.addArrangedSubview(infoLabel(trackerLine, monospaced: false))
-        }
-
-        let metaLine = metadataSummary()
-        if !metaLine.isEmpty {
-            stack.addArrangedSubview(infoLabel(metaLine, monospaced: false))
-        }
-
-        if let comment = document.metadata.comment, !comment.isEmpty {
-            stack.addArrangedSubview(infoLabel("\u{201c}\(comment)\u{201d}", monospaced: false))
-        }
-
-        return stack
-    }
-
-    private func infoLabel(_ text: String, monospaced: Bool, selectable: Bool = false, truncating: Bool = false) -> NSTextField {
-        let field = selectable ? NSTextField(string: text) : NSTextField(labelWithString: text)
-        field.font = monospaced ? Human.mono(.subheadline) : Human.font(.subheadline)
-        field.textColor = theme.secondary.nsColor
-        if selectable {
-            field.isEditable = false
-            field.isBordered = false
-            field.drawsBackground = false
-            field.isSelectable = true
-        }
-        field.lineBreakMode = truncating ? .byTruncatingMiddle : .byTruncatingTail
-        field.translatesAutoresizingMaskIntoConstraints = false
-        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        return field
-    }
 
     private func trackerSummary() -> String {
         let trackers = document.metadata.trackers
