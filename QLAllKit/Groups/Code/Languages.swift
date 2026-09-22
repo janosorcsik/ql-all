@@ -425,6 +425,21 @@ public enum Languages {
         specialPrefixes: ["@"]
     )
 
+    /// Single-file components: JavaScript, plus `<!-- -->` so comments in the
+    /// `<template>` half are coloured too. The markup itself stays plain — a
+    /// lexical highlighter cannot switch grammars halfway down the file.
+    public static let component = LanguageSpec(
+        name: "Component",
+        keywords: javascript.keywords,
+        types: javascript.types,
+        literals: javascript.literals,
+        lineComments: javascript.lineComments,
+        blockComments: javascript.blockComments + [BlockCommentRule(open: "<!--", close: "-->")],
+        strings: javascript.strings,
+        identifierExtras: javascript.identifierExtras,
+        specialPrefixes: javascript.specialPrefixes
+    )
+
     public static let css = LanguageSpec(
         name: "CSS",
         keywords: [
@@ -577,9 +592,10 @@ public enum Languages {
         map(lua, ["lua", "luau", "rockspec"])
         map(latex, ["tex", "latex", "ltx", "sty", "cls", "bib"])
         map(perl, ["pl", "pm", "pod", "t", "psgi"])
-        map(javascript, ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "vue",
-                         "svelte", "astro", "es", "es6", "dart", "as", "haxe", "hx",
+        map(javascript, ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts",
+                         "es", "es6", "dart", "as", "haxe", "hx",
                          "sol", "zig", "nim", "v", "gs", "jsonnet", "libsonnet"])
+        map(component, ["vue", "svelte", "astro"])
         map(css, ["css", "scss", "sass", "less", "styl", "pcss", "postcss"])
         map(markup, ["xml", "html", "htm", "xhtml", "svg", "plist", "entitlements",
                      "storyboard", "xib", "xsd", "xsl", "xslt", "wsdl", "rss", "atom",
@@ -665,7 +681,7 @@ public enum Languages {
         "javascript": javascript, "typescript": javascript, "node": javascript,
         "jsx": javascript, "tsx": javascript, "ecmascript": javascript,
         "html": markup, "xhtml": markup, "svg": markup, "plist": markup,
-        "xml": markup, "vue": javascript, "svelte": javascript,
+        "xml": markup, "vue": component, "svelte": component,
         "kotlin": java, "scala": java, "groovy": java, "gradle": java,
         "postgres": sql, "postgresql": sql, "psql": sql, "mysql": sql,
         "sqlite": sql, "plsql": sql, "tsql": sql,
