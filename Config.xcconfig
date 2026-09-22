@@ -19,6 +19,10 @@ SWIFT_STRICT_CONCURRENCY = complete
 // it says @concurrent; nonisolated(nonsending) by default. Fewer accidental
 // hops and fewer Sendable errors for the most natural code.
 SWIFT_APPROACHABLE_CONCURRENCY = YES
+// Main-actor-by-default was tried and reverted: QLAllKit is half library —
+// documents, parsers, the whole thumbnail pipeline run off the main actor by
+// design — so the default would have to be undone with `nonisolated` on
+// most of the module. The renderers and views carry explicit @MainActor.
 SWIFT_EMIT_LOC_STRINGS = NO
 
 // QLAllKit imports the system libarchive through a hand-written clang module
