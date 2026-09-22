@@ -17,7 +17,12 @@ public struct ContactSheetPlan: Sendable, Equatable {
     /// glance, and ten seeks stay quick.
     public static let maximumSlots = 10
 
-    /// Chapters when the container has them, an even spread otherwise.
+    /// Chapters when the container has enough of them, an even spread otherwise.
+    ///
+    /// "Enough" means at least as many as the even spread would produce: a
+    /// two-hour film with three chapter marks would otherwise get three frames
+    /// where the spread gives ten. Chapters are a better *choice* of frames,
+    /// not a licence to show fewer of them.
     ///
     /// Chapter starts are nudged forward a little: the first frame of a
     /// chapter is routinely a black card or a title, and a few seconds in
@@ -25,7 +30,9 @@ public struct ContactSheetPlan: Sendable, Equatable {
     /// quarter of the chapter so short chapters are not skipped over.
     public static func make(duration: Double, chapters: [VideoChapter]) -> ContactSheetPlan {
         let usable = chapters.filter { duration <= 0 || $0.start < duration }
-        if usable.count >= 2 {
+        let count = evenCount(duration: duration)
+
+        if usable.count >= max(2, count) {
             let picked = thin(usable, to: maximumSlots)
             let slots = picked.map { chapter -> Slot in
                 let length = max(0, chapter.end - chapter.start)
@@ -35,11 +42,14 @@ public struct ContactSheetPlan: Sendable, Equatable {
             return ContactSheetPlan(slots: slots, fromChapters: true)
         }
 
-        let count = evenCount(duration: duration)
         let slots = (0..<count).map { index -> Slot in
             // Centre of each of `count` equal buckets: never frame 0, never the
             // credits, and the spread stays even as the count changes.
-            Slot(time: duration * (Double(index) + 0.5) / Double(count), title: nil)
+            let time = duration * (Double(index) + 0.5) / Double(count)
+            // The few chapters there are still name the frame that falls
+            // inside them; the view shows a title whenever a slot has one.
+            let chapter = usable.last { $0.start <= time }
+            return Slot(time: time, title: chapter?.title)
         }
         return ContactSheetPlan(slots: slots, fromChapters: false)
     }
