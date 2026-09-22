@@ -23,7 +23,7 @@ public final class SubtitlePreviewRenderer: PreviewRenderer {
 
 /// Header line plus the scrolling table.
 @MainActor
-final class SubtitleTableView: NSView {
+final class SubtitleTableView: ThemedBackgroundView {
     private let document: SubtitleDocument
     private let theme: Theme
     private let table = NSTableView()
@@ -31,13 +31,10 @@ final class SubtitleTableView: NSView {
     init(document: SubtitleDocument, theme: Theme) {
         self.document = document
         self.theme = theme
-        super.init(frame: .zero)
-
-        wantsLayer = true
-        layer?.backgroundColor = theme.background.cgColor
+        super.init(background: theme.background)
 
         let header = NSTextField(labelWithString: document.summary)
-        header.font = .systemFont(ofSize: 11, weight: .medium)
+        header.font = Human.font(.subheadline, weight: .medium)
         header.textColor = theme.secondary.nsColor
         header.translatesAutoresizingMaskIntoConstraints = false
 
@@ -107,9 +104,9 @@ final class SubtitleTableView: NSView {
 
     private func cell(_ string: String, monospaced: Bool, color: NSColor, alignment: NSTextAlignment) -> NSView {
         let field = NSTextField(labelWithString: string)
-        field.font = monospaced
-            ? .monospacedSystemFont(ofSize: 11, weight: .regular)
-            : .systemFont(ofSize: 12)
+        // Numbers and timecodes line up on monospaced digits without turning
+        // the column into code.
+        field.font = monospaced ? Human.digits(.body) : Human.font(.body)
         field.textColor = color
         field.alignment = alignment
         field.lineBreakMode = .byTruncatingTail

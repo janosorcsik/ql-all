@@ -15,6 +15,9 @@ import Foundation
 /// Token colours. Kept separate from `Theme` because only this group needs
 /// them, and a nine-field palette on the shared theme would be dead weight
 /// everywhere else.
+///
+/// Every colour is a light/dark pair resolved at draw time, so a panel that
+/// changes appearance re-colours itself without re-attributing the text.
 struct CodePalette {
     let keyword: NSColor
     let type: NSColor
@@ -24,30 +27,34 @@ struct CodePalette {
     let preprocessor: NSColor
     let special: NSColor
 
-    /// Roughly Xcode's default dark theme, which is what most of these files
-    /// were written in.
-    static let dark = CodePalette(
-        keyword: NSColor(srgbRed: 0.98, green: 0.42, blue: 0.64, alpha: 1),
-        type: NSColor(srgbRed: 0.53, green: 0.84, blue: 0.82, alpha: 1),
-        string: NSColor(srgbRed: 0.99, green: 0.42, blue: 0.35, alpha: 1),
-        number: NSColor(srgbRed: 0.84, green: 0.73, blue: 1.00, alpha: 1),
-        comment: NSColor(srgbRed: 0.42, green: 0.48, blue: 0.42, alpha: 1),
-        preprocessor: NSColor(srgbRed: 0.99, green: 0.66, blue: 0.44, alpha: 1),
-        special: NSColor(srgbRed: 0.40, green: 0.75, blue: 0.99, alpha: 1)
+    /// Roughly Xcode's default themes — dark for dark mode, light for light —
+    /// which is what most of these files were written in.
+    static let adaptive = CodePalette(
+        keyword: pair(light: 0x9B2393, dark: 0xFC6BA3),
+        type: pair(light: 0x3E8087, dark: 0x87D6D1),
+        string: pair(light: 0xC41A16, dark: 0xFC6A5D),
+        number: pair(light: 0x1C00CF, dark: 0xD6BAFF),
+        comment: pair(light: 0x5D6C79, dark: 0x6B7A6B),
+        preprocessor: pair(light: 0x643820, dark: 0xFCA870),
+        special: pair(light: 0x0F68A0, dark: 0x66BFFC)
     )
 
     /// Log timestamps: teal, distinct from every severity colour so the time
     /// column and the trouble column never blur together.
-    static let timestamp = NSColor(srgbRed: 0.35, green: 0.80, blue: 0.78, alpha: 1)
+    static let timestamp = pair(light: 0x0B7285, dark: 0x59CCC7)
 
     /// Log severities. Bright enough to find by scanning, not so bright the
     /// page becomes a christmas tree.
-    static let fatal = NSColor(srgbRed: 1.00, green: 0.30, blue: 0.35, alpha: 1)
-    static let error = NSColor(srgbRed: 1.00, green: 0.42, blue: 0.42, alpha: 1)
-    static let warning = NSColor(srgbRed: 0.98, green: 0.79, blue: 0.35, alpha: 1)
-    static let info = NSColor(srgbRed: 0.45, green: 0.75, blue: 0.99, alpha: 1)
-    static let debug = NSColor(srgbRed: 0.60, green: 0.62, blue: 0.65, alpha: 1)
-    static let trace = NSColor(srgbRed: 0.48, green: 0.50, blue: 0.53, alpha: 1)
+    static let fatal = pair(light: 0xC0392B, dark: 0xFF4D59)
+    static let error = pair(light: 0xD32F2F, dark: 0xFF6B6B)
+    static let warning = pair(light: 0xB26A00, dark: 0xFAC959)
+    static let info = pair(light: 0x1565C0, dark: 0x73BFFC)
+    static let debug = pair(light: 0x6E6E73, dark: 0x999EA6)
+    static let trace = pair(light: 0x8E8E93, dark: 0x7A8087)
+
+    private static func pair(light: UInt32, dark: UInt32) -> NSColor {
+        Theme.Color(light: light, dark: dark).nsColor
+    }
 
     func color(for kind: TokenKind) -> NSColor? {
         switch kind {
@@ -115,17 +122,14 @@ public final class CodePreviewRenderer: PreviewRenderer {
 // MARK: - View
 
 @MainActor
-final class CodeReaderView: NSView {
+final class CodeReaderView: ThemedBackgroundView {
     private let theme: Theme
     private let textView = NSTextView()
     private let scroll = NSScrollView()
 
     init(document: CodeDocument, highlight: CodeHighlight, theme: Theme) {
         self.theme = theme
-        super.init(frame: .zero)
-
-        wantsLayer = true
-        layer?.backgroundColor = theme.background.cgColor
+        super.init(background: theme.background)
 
         let header = makeHeader(for: document)
         addSubview(header)
@@ -148,18 +152,19 @@ final class CodeReaderView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     private func makeHeader(for document: CodeDocument) -> NSView {
-        var parts = [document.languageName, "\(document.lineCount) lines"]
+        var parts = [document.languageName, Human.count(document.lineCount, "line")]
         if document.encoding != .utf8 {
             parts.append(Self.encodingName(document.encoding))
         }
         if document.isTruncated {
             // Say which end was kept, because for a log it is the tail and for
             // source it is the head, and that changes how the reader reads it.
-            parts.append(document.isLogMode ? "showing tail" : "truncated")
+            let window = Human.bytes(CodeDocument.windowBytes)
+            parts.append(document.isLogMode ? "showing the last \(window)" : "showing the first \(window)")
         }
 
-        let label = NSTextField(labelWithString: parts.joined(separator: "  ·  "))
-        label.font = .systemFont(ofSize: 11, weight: .medium)
+        let label = NSTextField(labelWithString: Human.fields(parts))
+        label.font = Human.font(.subheadline, weight: .medium)
         label.textColor = theme.secondary.nsColor
         label.translatesAutoresizingMaskIntoConstraints = false
 
@@ -226,8 +231,7 @@ final class CodeReaderView: NSView {
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true
-        scroll.scrollerKnobStyle = .light
-        scroll.drawsBackground = true
+                scroll.drawsBackground = true
         scroll.backgroundColor = theme.background.nsColor
         scroll.documentView = textView
 
@@ -333,7 +337,7 @@ final class LineNumberGutter: NSRulerView {
 
         let attributes: [NSAttributedString.Key: Any] = [
             .font: font,
-            .foregroundColor: theme.secondary.nsColor.withAlphaComponent(0.55)
+            .foregroundColor: theme.secondary.withAlpha(0.55).nsColor
         ]
 
         // Walk only the glyphs actually on screen. On a 20k line file this is

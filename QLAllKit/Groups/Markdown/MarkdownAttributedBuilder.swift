@@ -135,7 +135,7 @@ public enum MarkdownAttributedBuilder {
                     .font: NSFont.systemFont(ofSize: 2),
                     .paragraphStyle: ruleParagraph,
                     .underlineStyle: NSUnderlineStyle.single.rawValue,
-                    .underlineColor: theme.secondary.nsColor.withAlphaComponent(0.35),
+                    .underlineColor: theme.secondary.withAlpha(0.35).nsColor,
                 ], range: NSRange(location: 0, length: rule.length))
                 output.append(rule)
             }
@@ -243,7 +243,7 @@ public enum MarkdownAttributedBuilder {
             guard let language, !language.isEmpty,
                   let spec = Languages.spec(forLanguageName: language) else { return }
 
-            let palette = CodePalette.dark
+            let palette = CodePalette.adaptive
             let limit = block.length
             for token in SyntaxHighlighter.tokenize(code, spec: spec) {
                 guard let colour = palette.color(for: token.kind) else { continue }
@@ -522,7 +522,7 @@ public enum MarkdownAttributedBuilder {
                 .font: NSFont.systemFont(ofSize: 3),
                 .paragraphStyle: paragraph,
                 .underlineStyle: NSUnderlineStyle.single.rawValue,
-                .underlineColor: theme.secondary.nsColor.withAlphaComponent(0.4),
+                .underlineColor: theme.secondary.withAlpha(0.4).nsColor,
             ], range: NSRange(location: 0, length: rule.length))
             output.append(rule)
         }
@@ -622,7 +622,7 @@ public enum MarkdownAttributedBuilder {
         }
 
         private var codeBackground: NSColor {
-            theme.foreground.nsColor.withAlphaComponent(0.07)
+            theme.foreground.withAlpha(0.07).nsColor
         }
 
         private func monospace(size: CGFloat) -> NSFont {
@@ -712,14 +712,20 @@ public enum MarkdownAttributedBuilder {
             // obviously — MermaidKit draws edge labels on a `canvas`-coloured
             // chip that masks the line running underneath, so a canvas that
             // does not match the page shows those chips as rectangles.
+            // The diagram is rasterised once, so it cannot follow a later
+            // appearance change the way dynamic text colours do. Resolve
+            // everything against the appearance in force right now.
+            let appearance = NSApp?.effectiveAppearance ?? NSAppearance.currentDrawing()
+            let resolve = { (colour: Theme.Color) in appearance.resolving(colour.nsColor) }
+            let canvas = resolve(theme.background)
             let diagram = DiagramTheme(
-                ink: theme.foreground.nsColor,
-                secondaryTextColor: theme.secondary.nsColor,
-                tertiaryTextColor: theme.secondary.nsColor,
-                canvas: theme.background.nsColor,
-                accent: theme.accent.nsColor,
-                hairline: theme.secondary.nsColor.withAlphaComponent(0.35),
-                prefersDark: true
+                ink: resolve(theme.foreground),
+                secondaryTextColor: resolve(theme.secondary),
+                tertiaryTextColor: resolve(theme.secondary),
+                canvas: canvas,
+                accent: resolve(theme.accent),
+                hairline: resolve(theme.secondary.withAlpha(0.35)),
+                prefersDark: appearance.isDark
             )
 
             guard let rendered = MermaidRenderer.image(source: Self.normalise(source),
@@ -727,7 +733,7 @@ public enum MarkdownAttributedBuilder {
                   let cg = rendered.cgImage(forProposedRect: nil, context: nil, hints: nil),
                   // The raster backend leaves the canvas transparent — only the
                   // PDF and Linux paths fill it — so paint it in ourselves.
-                  let opaque = Self.flatten(cg, over: theme.background.nsColor)
+                  let opaque = Self.flatten(cg, over: canvas)
             else { return nil }
 
             let pointSize = rendered.size

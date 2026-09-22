@@ -55,7 +55,7 @@ public enum CodeAttributedBuilder {
         )
 
         switch highlight {
-        case .tokens(let tokens): apply(tokens, to: result, palette: .dark)
+        case .tokens(let tokens): apply(tokens, to: result, palette: .adaptive)
         case .log(let spans): applyLog(spans, to: result)
         case .none: break
         }

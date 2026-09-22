@@ -133,8 +133,8 @@ public struct EPUBDocument: Sendable {
         if !authors.isEmpty { parts.append(authors.joined(separator: ", ")) }
         if let publisher { parts.append(publisher) }
         if let published { parts.append(String(published.prefix(4))) }
-        parts.append("\(spine.count) section\(spine.count == 1 ? "" : "s")")
-        return parts.joined(separator: " · ")
+        parts.append(Human.count(spine.count, "section"))
+        return Human.fields(parts)
     }
 }
 

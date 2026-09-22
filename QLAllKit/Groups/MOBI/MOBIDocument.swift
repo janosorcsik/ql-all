@@ -244,8 +244,8 @@ public struct MOBIDocument: Sendable {
         var parts: [String] = []
         if !authors.isEmpty { parts.append(authors.joined(separator: ", ")) }
         if let publisher, !publisher.isEmpty { parts.append(publisher) }
-        if !isReadable { parts.append("content not readable") }
-        return parts.joined(separator: "  ·  ")
+        if !isReadable { parts.append("text couldn't be extracted") }
+        return Human.fields(parts)
     }
 
     // MARK: PalmDOC LZ77

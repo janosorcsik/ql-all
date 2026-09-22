@@ -1,4 +1,5 @@
 import AppKit
+import QLAllKit
 
 /// The video preview: header, a vertical strip of frames on the left, the
 /// selected frame large on the right. QuickLookVideo's arrangement.
@@ -71,7 +72,7 @@ public final class ContactSheetView: NSView {
 
     private func buildHeader() {
         titleLabel.stringValue = header.document.url.lastPathComponent
-        titleLabel.font = .systemFont(ofSize: 14, weight: .semibold)
+        titleLabel.font = Human.font(.title3, weight: .semibold)
         titleLabel.textColor = .white
         titleLabel.lineBreakMode = .byTruncatingMiddle
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -79,9 +80,9 @@ public final class ContactSheetView: NSView {
         var parts = header.document.videoSummaryFields
         let audio = header.document.audioSummaryFields
         if !audio.isEmpty { parts.append(audio.joined(separator: " · ")) }
-        if header.plan.fromChapters { parts.append("\(header.plan.slots.count) chapters") }
-        summaryLabel.stringValue = parts.joined(separator: "  ·  ")
-        summaryLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        if header.plan.fromChapters { parts.append(Human.count(header.plan.slots.count, "chapter")) }
+        summaryLabel.stringValue = Human.fields(parts)
+        summaryLabel.font = Human.digits(.subheadline)
         summaryLabel.textColor = NSColor.white.withAlphaComponent(0.6)
         summaryLabel.lineBreakMode = .byTruncatingTail
         summaryLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -260,7 +261,7 @@ private final class Tile: NSCollectionViewItem {
         picture.layer?.masksToBounds = true
         picture.translatesAutoresizingMaskIntoConstraints = false
 
-        caption.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+        caption.font = Human.digits(.caption1)
         caption.textColor = NSColor.white.withAlphaComponent(0.7)
         caption.lineBreakMode = .byTruncatingTail
         caption.translatesAutoresizingMaskIntoConstraints = false

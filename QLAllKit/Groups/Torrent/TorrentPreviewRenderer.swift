@@ -27,7 +27,7 @@ public final class TorrentPreviewRenderer: PreviewRenderer {
 }
 
 @MainActor
-final class TorrentListingView: NSView {
+final class TorrentListingView: ThemedBackgroundView {
     private let document: TorrentDocument
     private let theme: Theme
     private let outline = NSOutlineView()
@@ -42,10 +42,7 @@ final class TorrentListingView: NSView {
             formatter.timeStyle = .short
             return formatter
         }()
-        super.init(frame: .zero)
-
-        wantsLayer = true
-        layer?.backgroundColor = theme.background.cgColor
+        super.init(background: theme.background)
 
         let header = makeHeader()
         let scroll = makeOutline()
@@ -82,7 +79,7 @@ final class TorrentListingView: NSView {
         stack.spacing = 3
 
         let title = NSTextField(labelWithString: document.metadata.name)
-        title.font = .systemFont(ofSize: 15, weight: .semibold)
+        title.font = Human.font(.title3, weight: .semibold)
         title.textColor = theme.foreground.nsColor
         title.lineBreakMode = .byTruncatingTail
         stack.addArrangedSubview(title)
@@ -113,9 +110,7 @@ final class TorrentListingView: NSView {
 
     private func infoLabel(_ text: String, monospaced: Bool, selectable: Bool = false, truncating: Bool = false) -> NSTextField {
         let field = selectable ? NSTextField(string: text) : NSTextField(labelWithString: text)
-        field.font = monospaced
-            ? NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
-            : NSFont.systemFont(ofSize: 11.5)
+        field.font = monospaced ? Human.mono(.subheadline) : Human.font(.subheadline)
         field.textColor = theme.secondary.nsColor
         if selectable {
             field.isEditable = false
@@ -135,18 +130,18 @@ final class TorrentListingView: NSView {
         if trackers.count == 1 {
             return "Tracker: \(trackers[0])"
         }
-        return "\(trackers.count) trackers: \(trackers[0]) + \(trackers.count - 1) more"
+        return "\(Human.count(trackers.count, "tracker")): \(trackers[0]) and \(Human.count(trackers.count - 1, "more", plural: "more"))"
     }
 
     private func metadataSummary() -> String {
-        var parts: [String] = []
-        if let createdBy = document.metadata.createdBy, !createdBy.isEmpty {
-            parts.append("created by \(createdBy)")
+        let creator = document.metadata.createdBy.flatMap { $0.isEmpty ? nil : $0 }
+        let date = document.metadata.creationDate.map { dateFormatter.string(from: $0) }
+        switch (creator, date) {
+        case let (creator?, date?): return "Created with \(creator) on \(date)"
+        case let (creator?, nil): return "Created with \(creator)"
+        case let (nil, date?): return "Created on \(date)"
+        case (nil, nil): return ""
         }
-        if let date = document.metadata.creationDate {
-            parts.append("on \(dateFormatter.string(from: date))")
-        }
-        return parts.joined(separator: "  ")
     }
 
     // MARK: - Outline
@@ -154,7 +149,7 @@ final class TorrentListingView: NSView {
     private func makeOutline() -> NSScrollView {
         outline.translatesAutoresizingMaskIntoConstraints = false
         outline.style = .plain
-        outline.rowHeight = 20
+        outline.rowHeight = 22
         outline.indentationPerLevel = 14
         outline.usesAlternatingRowBackgroundColors = true
         outline.gridStyleMask = []
@@ -191,9 +186,7 @@ final class TorrentListingView: NSView {
     private func cell(_ text: String, monospaced: Bool, colour: NSColor,
                       alignment: NSTextAlignment = .left) -> NSView {
         let field = NSTextField(labelWithString: text)
-        field.font = monospaced
-            ? NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
-            : NSFont.systemFont(ofSize: 12)
+        field.font = monospaced ? Human.digits(.body) : Human.font(.body)
         field.textColor = colour
         field.alignment = alignment
         field.lineBreakMode = .byTruncatingTail
@@ -215,7 +208,7 @@ final class TorrentListingView: NSView {
         image.imageScaling = .scaleProportionallyUpOrDown
 
         let field = NSTextField(labelWithString: text)
-        field.font = NSFont.systemFont(ofSize: 12)
+        field.font = Human.font(.body)
         field.textColor = colour
         field.lineBreakMode = .byTruncatingTail
         field.translatesAutoresizingMaskIntoConstraints = false

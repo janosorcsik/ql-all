@@ -16,7 +16,7 @@ import AppKit
 /// `CodePreviewRenderer` — CSV/TSV routing lives there, not in its own
 /// extension.
 @MainActor
-final class TabularTableView: NSView {
+final class TabularTableView: ThemedBackgroundView {
     private let document: TabularDocument
     private let theme: Theme
     private let table = NSTableView()
@@ -24,13 +24,10 @@ final class TabularTableView: NSView {
     init(document: TabularDocument, theme: Theme) {
         self.document = document
         self.theme = theme
-        super.init(frame: .zero)
-
-        wantsLayer = true
-        layer?.backgroundColor = theme.background.cgColor
+        super.init(background: theme.background)
 
         let header = NSTextField(labelWithString: document.summary)
-        header.font = .systemFont(ofSize: 11, weight: .medium)
+        header.font = Human.font(.subheadline, weight: .medium)
         header.textColor = theme.secondary.nsColor
         header.translatesAutoresizingMaskIntoConstraints = false
 
@@ -102,13 +99,13 @@ final class TabularTableView: NSView {
         for row in document.rows.prefix(sampleCount) where index < row.cells.count {
             longest = max(longest, row.cells[index].count)
         }
-        let width = CGFloat(longest) * 7 + 24
+        let width = CGFloat(longest) * 7.5 + 24
         return min(max(width, 70), 320)
     }
 
     private func cell(_ text: String, alignment: NSTextAlignment) -> NSView {
         let field = NSTextField(labelWithString: text)
-        field.font = .systemFont(ofSize: 12)
+        field.font = Human.font(.body)
         field.textColor = theme.foreground.nsColor
         field.alignment = alignment
         field.lineBreakMode = .byTruncatingTail

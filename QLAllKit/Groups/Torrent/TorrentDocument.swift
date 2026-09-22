@@ -130,16 +130,15 @@ public extension TorrentDocument {
     /// "3 files · 4.2 GB · 1 MiB pieces · private"
     var summary: String {
         var parts: [String] = []
-        let fileCount = metadata.files.count
-        parts.append(fileCount == 1 ? "1 file" : "\(fileCount) files")
+        parts.append(Human.count(metadata.files.count, "file"))
         parts.append(Self.bytes(metadata.totalSize))
         if let pieceLength = metadata.pieceLength {
             parts.append("\(Self.bytes(pieceLength)) pieces")
         }
         if metadata.isPrivate {
-            parts.append("private")
+            parts.append("private tracker")
         }
-        return parts.joined(separator: "  \u{00b7}  ")
+        return Human.fields(parts)
     }
 
     static func bytes(_ count: Int64) -> String {

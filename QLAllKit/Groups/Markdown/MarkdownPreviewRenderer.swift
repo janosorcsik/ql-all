@@ -28,13 +28,10 @@ public final class MarkdownPreviewRenderer: PreviewRenderer {
 // MARK: - Reader view
 
 @MainActor
-final class MarkdownReaderView: NSView {
+final class MarkdownReaderView: ThemedBackgroundView {
 
     init(document: MarkdownDocument, theme: Theme, baseURL: URL?) {
-        super.init(frame: .zero)
-
-        wantsLayer = true
-        layer?.backgroundColor = theme.background.cgColor
+        super.init(background: theme.background)
 
         let scroll = NSScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -42,8 +39,7 @@ final class MarkdownReaderView: NSView {
         scroll.hasHorizontalScroller = false
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
-        scroll.scrollerKnobStyle = .light
-
+        
         // Built around an explicit TextKit 1 stack rather than `NSTextView()`,
         // which would opt into TextKit 2 and never consult the layout manager.
         // `BlockBackgroundLayoutManager` is what turns the fenced-code tint into
@@ -127,7 +123,7 @@ final class MarkdownReaderView: NSView {
             .font: NSFont(name: theme.monospaceName, size: 11)
                 ?? .monospacedSystemFont(ofSize: 11, weight: .regular),
             .foregroundColor: theme.secondary.nsColor,
-            .backgroundColor: theme.foreground.nsColor.withAlphaComponent(0.05),
+            .backgroundColor: theme.foreground.withAlpha(0.05).nsColor,
             .qlBlockBackground: true,
             .paragraphStyle: paragraph,
         ])

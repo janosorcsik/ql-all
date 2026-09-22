@@ -33,7 +33,7 @@ public final class EPUBPreviewRenderer: PreviewRenderer {
 // MARK: - The reader
 
 @MainActor
-final class EPUBReaderView: NSView {
+final class EPUBReaderView: ThemedBackgroundView {
     /// A chapter plus its children, rebuilt from the flat depth-tagged list the
     /// parser produces. `NSOutlineView` wants a tree and identity, so this is a
     /// class rather than a struct.
@@ -59,10 +59,7 @@ final class EPUBReaderView: NSView {
         self.document = document
         self.theme = theme
         self.roots = Self.tree(from: document.chapters)
-        super.init(frame: .zero)
-
-        wantsLayer = true
-        layer?.backgroundColor = theme.background.cgColor
+        super.init(background: theme.background)
 
         let header = makeHeader()
         split.isVertical = true
@@ -117,13 +114,13 @@ final class EPUBReaderView: NSView {
         container.translatesAutoresizingMaskIntoConstraints = false
 
         let title = NSTextField(labelWithString: document.title)
-        title.font = .systemFont(ofSize: 14, weight: .semibold)
+        title.font = Human.font(.title3, weight: .semibold)
         title.textColor = theme.foreground.nsColor
         title.lineBreakMode = .byTruncatingTail
         title.translatesAutoresizingMaskIntoConstraints = false
 
         let subtitle = NSTextField(labelWithString: document.summary)
-        subtitle.font = .systemFont(ofSize: 11)
+        subtitle.font = Human.font(.subheadline)
         subtitle.textColor = theme.secondary.nsColor
         subtitle.lineBreakMode = .byTruncatingTail
         subtitle.translatesAutoresizingMaskIntoConstraints = false
@@ -267,7 +264,7 @@ final class EPUBReaderView: NSView {
             let text = rendered?.text ?? NSAttributedString(
                 string: "This section has no text.",
                 attributes: [
-                    .font: NSFont.systemFont(ofSize: 13),
+                    .font: Human.font(.body),
                     .foregroundColor: theme.secondary.nsColor
                 ]
             )
@@ -385,7 +382,7 @@ extension EPUBReaderView: NSOutlineViewDelegate {
         let cell = NSTableCellView()
         cell.identifier = identifier
         let field = NSTextField(labelWithString: "")
-        field.font = .systemFont(ofSize: 12)
+        field.font = Human.font(.body)
         field.lineBreakMode = .byTruncatingTail
         field.translatesAutoresizingMaskIntoConstraints = false
         cell.addSubview(field)

@@ -11,7 +11,7 @@ import Foundation
 /// thing specific to MOBI here is the header layout and the
 /// "content not readable" fallback for HUFF/CDIC/DRM books.
 @MainActor
-final class MOBIReaderView: NSView {
+final class MOBIReaderView: ThemedBackgroundView {
     private let document: MOBIDocument
     private let theme: Theme
     private let textView = CenteredColumnTextView()
@@ -20,10 +20,7 @@ final class MOBIReaderView: NSView {
     init(document: MOBIDocument, theme: Theme) {
         self.document = document
         self.theme = theme
-        super.init(frame: .zero)
-
-        wantsLayer = true
-        layer?.backgroundColor = theme.background.cgColor
+        super.init(background: theme.background)
 
         let header = makeHeader()
         let text = makeTextPane()
@@ -53,13 +50,13 @@ final class MOBIReaderView: NSView {
         container.translatesAutoresizingMaskIntoConstraints = false
 
         let title = NSTextField(labelWithString: document.title)
-        title.font = .systemFont(ofSize: 14, weight: .semibold)
+        title.font = Human.font(.title3, weight: .semibold)
         title.textColor = theme.foreground.nsColor
         title.lineBreakMode = .byTruncatingTail
         title.translatesAutoresizingMaskIntoConstraints = false
 
         let subtitle = NSTextField(labelWithString: document.summary)
-        subtitle.font = .systemFont(ofSize: 11)
+        subtitle.font = Human.font(.subheadline)
         subtitle.textColor = theme.secondary.nsColor
         subtitle.lineBreakMode = .byTruncatingTail
         subtitle.translatesAutoresizingMaskIntoConstraints = false
@@ -144,7 +141,7 @@ final class MOBIReaderView: NSView {
                 string: "This book's text is compressed or protected in a way "
                     + "this preview cannot read. Title and cover are still shown above.",
                 attributes: [
-                    .font: NSFont.systemFont(ofSize: 13),
+                    .font: Human.font(.body),
                     .foregroundColor: theme.secondary.nsColor
                 ]
             )

@@ -27,7 +27,7 @@ public struct SubtitleDocument: Sendable {
     }
 
     public let entries: [Entry]
-    /// Uppercased file extension, e.g. `SRT`. Shown in the header line.
+    /// Format name a person would use, e.g. `SubRip`. Shown in the header line.
     public let format: String
     public let encoding: String.Encoding
 
@@ -45,7 +45,7 @@ public struct SubtitleDocument: Sendable {
         self.encoding = encoding
 
         let ext = url.pathExtension.lowercased()
-        self.format = ext.uppercased()
+        self.format = Self.formatName(ext)
 
         let parsed: Subtitles
         do {
@@ -98,10 +98,25 @@ public extension SubtitleDocument {
             : String(format: "%d:%02d", m, s)
     }
 
-    /// `SRT · 842 cues · 1:47:22`
+    /// `SubRip · 842 cues · 1:47:22`
     var summary: String {
-        var fields = [format, entries.count == 1 ? "1 cue" : "\(entries.count) cues"]
+        var fields = [format, Human.count(entries.count, "cue")]
         if duration > 0 { fields.append(Self.timecode(duration)) }
-        return fields.joined(separator: " · ")
+        return Human.fields(fields)
+    }
+
+    /// The name people know the format by, rather than its extension in caps.
+    static func formatName(_ ext: String) -> String {
+        switch ext {
+        case "srt": return "SubRip"
+        case "vtt": return "WebVTT"
+        case "ass": return "Advanced SubStation"
+        case "ssa": return "SubStation Alpha"
+        case "sbv": return "YouTube SBV"
+        case "sub": return "MicroDVD"
+        case "lrc": return "Lyrics"
+        case "ttml", "dfxp", "xml": return "TTML"
+        default: return ext.uppercased()
+        }
     }
 }

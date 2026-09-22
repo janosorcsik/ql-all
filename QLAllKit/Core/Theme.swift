@@ -9,6 +9,13 @@ import Foundation
 /// and CoreGraphics on a background thread and must not touch AppKit's text stack.
 /// So every value is stored device-independently and exposed twice.
 ///
+/// Previews follow the system appearance. `nsColor` is a *dynamic* colour that
+/// resolves against whatever appearance is current when it is drawn, so a panel
+/// that flips from light to dark repaints correctly with no re-rendering on our
+/// side. `cgColor` is a fixed value for the thumbnail path, which has no
+/// appearance to follow — Finder's own thumbnails are white paper in dark mode
+/// too.
+///
 /// v1 has no settings UI: sharing preferences between the host app and its
 /// sandboxed extensions requires an App Group, which requires a paid developer
 /// account (see docs/01-PLATFORM-CONSTRAINTS.md). Defaults are compiled in.
@@ -16,15 +23,15 @@ public struct Theme: Sendable {
 
     // MARK: Colour
 
-    /// sRGB colour, safe to hand to CoreGraphics from any thread.
-    public struct Color: Sendable, Equatable {
+    /// A concrete sRGB value, safe to hand to CoreGraphics from any thread.
+    public struct RGBA: Sendable, Equatable {
         public let red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat
 
         public init(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat, _ alpha: CGFloat = 1) {
             self.red = red; self.green = green; self.blue = blue; self.alpha = alpha
         }
 
-        /// Convenience for 8-bit hex literals: `Color(0x1E1E1E)`.
+        /// Convenience for 8-bit hex literals: `RGBA(0x1E1E1E)`.
         public init(_ hex: UInt32, alpha: CGFloat = 1) {
             self.init(CGFloat((hex >> 16) & 0xFF) / 255,
                       CGFloat((hex >> 8) & 0xFF) / 255,
@@ -38,6 +45,113 @@ public struct Theme: Sendable {
 
         public var nsColor: NSColor {
             NSColor(srgbRed: red, green: green, blue: blue, alpha: alpha)
+        }
+
+        func withAlpha(_ alpha: CGFloat) -> RGBA { RGBA(red, green, blue, self.alpha * alpha) }
+    }
+
+    /// AppKit's own semantic colours, the ones that make a panel look like it
+    /// belongs on this Mac: the accent follows the user's accent setting, the
+    /// label greys are the exact ones Finder uses.
+    public enum Semantic: Sendable, Equatable {
+        case textBackground, label, secondaryLabel, tertiaryLabel, separator, accent, link
+
+        var nsColor: NSColor {
+            switch self {
+            case .textBackground: return .textBackgroundColor
+            case .label: return .labelColor
+            case .secondaryLabel: return .secondaryLabelColor
+            case .tertiaryLabel: return .tertiaryLabelColor
+            case .separator: return .separatorColor
+            case .accent: return .controlAccentColor
+            case .link: return .linkColor
+            }
+        }
+
+        /// What the colour resolves to in dark mode, for the CoreGraphics path.
+        var fallback: RGBA {
+            switch self {
+            case .textBackground: return RGBA(0x1E1E1E)
+            case .label: return RGBA(1, 1, 1, 0.85)
+            case .secondaryLabel: return RGBA(1, 1, 1, 0.55)
+            case .tertiaryLabel: return RGBA(1, 1, 1, 0.25)
+            case .separator: return RGBA(1, 1, 1, 0.10)
+            case .accent, .link: return RGBA(0x0A84FF)
+            }
+        }
+    }
+
+    /// One theme colour. Either fixed (the same in every appearance — the NFO
+    /// group's black canvas is the content's own look, like a photograph), a
+    /// light/dark pair, or a system semantic colour.
+    public struct Color: Sendable, Equatable {
+        enum Storage: Sendable, Equatable {
+            case fixed(RGBA)
+            case adaptive(light: RGBA, dark: RGBA)
+            case system(Semantic)
+        }
+
+        let storage: Storage
+        /// Multiplied into whatever the storage resolves to.
+        let alpha: CGFloat
+
+        init(_ storage: Storage, alpha: CGFloat = 1) {
+            self.storage = storage
+            self.alpha = alpha
+        }
+
+        /// The same value in both appearances.
+        public init(_ hex: UInt32, alpha: CGFloat = 1) {
+            self.init(.fixed(RGBA(hex, alpha: alpha)))
+        }
+
+        public init(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat, _ alpha: CGFloat = 1) {
+            self.init(.fixed(RGBA(red, green, blue, alpha)))
+        }
+
+        public init(light: UInt32, dark: UInt32) {
+            self.init(.adaptive(light: RGBA(light), dark: RGBA(dark)))
+        }
+
+        public static func system(_ semantic: Semantic) -> Color { Color(.system(semantic)) }
+
+        /// Same colour, scaled alpha. Stays dynamic — unlike calling
+        /// `withAlphaComponent` on the resolved `NSColor`, which freezes it to
+        /// whatever appearance happened to be current.
+        public func withAlpha(_ alpha: CGFloat) -> Color {
+            Color(storage, alpha: self.alpha * alpha)
+        }
+
+        /// Fixed value for CoreGraphics: the dark-appearance side.
+        public var rgba: RGBA {
+            switch storage {
+            case .fixed(let value): return value.withAlpha(alpha)
+            case .adaptive(_, let dark): return dark.withAlpha(alpha)
+            case .system(let semantic): return semantic.fallback.withAlpha(alpha)
+            }
+        }
+
+        public var cgColor: CGColor { rgba.cgColor }
+
+        /// Dynamic colour for AppKit. Resolved at draw time against the
+        /// current appearance, so views need no appearance-change handling.
+        /// Creating an `NSColor` is thread-safe; only drawing with one is not.
+        public var nsColor: NSColor {
+            switch storage {
+            case .fixed(let value):
+                return value.withAlpha(alpha).nsColor
+            case .adaptive(let light, let dark):
+                let alpha = self.alpha
+                return NSColor(name: nil) { appearance in
+                    (appearance.isDark ? dark : light).withAlpha(alpha).nsColor
+                }
+            case .system(let semantic):
+                guard alpha < 1 else { return semantic.nsColor }
+                let alpha = self.alpha
+                return NSColor(name: nil) { appearance in
+                    appearance.resolving(semantic.nsColor).withAlphaComponent(alpha)
+                }
+            }
         }
     }
 
@@ -91,7 +205,8 @@ public struct Theme: Sendable {
     // MARK: Presets
 
     /// The scene look: black canvas, warm off-white text. Used by the NFO group,
-    /// which is what these files were authored against.
+    /// which is what these files were authored against. Fixed in both
+    /// appearances on purpose — this is the artwork's own palette.
     public static let asciiArt = Theme(
         background: Color(0x000000),
         foreground: Color(0xD8D8D8),
@@ -102,12 +217,14 @@ public struct Theme: Sendable {
         lineHeightMultiple: 1.0
     )
 
-    /// General dark editor look, for the text-heavy groups.
+    /// General editor look, for the text-heavy groups. System colours, so the
+    /// panel is white paper in light mode and the familiar near-black in dark,
+    /// and the accent is whatever the user picked in System Settings.
     public static let editor = Theme(
-        background: Color(0x1E1E1E),
-        foreground: Color(0xD4D4D4),
-        secondary: Color(0x858585),
-        accent: Color(0x4FC1FF),
+        background: .system(.textBackground),
+        foreground: .system(.label),
+        secondary: .system(.secondaryLabel),
+        accent: .system(.accent),
         monospaceName: "Menlo-Regular",
         monospaceSize: 12,
         lineHeightMultiple: 1.2
@@ -122,12 +239,53 @@ public struct Theme: Sendable {
     /// spacebar on, so the colours are now `editor`'s and only the line height
     /// differs — that is the part that actually helps long-form reading.
     public static let reading = Theme(
-        background: Color(0x1E1E1E),
-        foreground: Color(0xD4D4D4),
-        secondary: Color(0x858585),
-        accent: Color(0x4FC1FF),
+        background: .system(.textBackground),
+        foreground: .system(.label),
+        secondary: .system(.secondaryLabel),
+        accent: .system(.accent),
         monospaceName: "Menlo-Regular",
         monospaceSize: 12,
         lineHeightMultiple: 1.35
     )
+}
+
+// MARK: - Appearance helpers
+
+public extension NSAppearance {
+    /// Whether this appearance is one of the dark family.
+    var isDark: Bool {
+        bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    }
+
+    /// `color` resolved to a concrete sRGB value under this appearance.
+    func resolving(_ color: NSColor) -> NSColor {
+        var resolved = color
+        performAsCurrentDrawingAppearance {
+            resolved = color.usingColorSpace(.sRGB) ?? color
+        }
+        return resolved
+    }
+}
+
+/// A plain view whose layer background is a theme colour and stays right
+/// across appearance changes. `layer.backgroundColor = nsColor.cgColor` set
+/// once in `init` freezes whichever appearance was current at that moment;
+/// doing it in `updateLayer()` lets AppKit re-run it with the new appearance.
+@MainActor
+open class ThemedBackgroundView: NSView {
+    public let background: Theme.Color
+
+    public init(background: Theme.Color) {
+        self.background = background
+        super.init(frame: .zero)
+        wantsLayer = true
+    }
+
+    public required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    open override var wantsUpdateLayer: Bool { true }
+
+    open override func updateLayer() {
+        layer?.backgroundColor = background.nsColor.cgColor
+    }
 }

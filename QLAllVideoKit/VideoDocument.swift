@@ -1,4 +1,5 @@
 import Foundation
+import QLAllKit
 
 /// Everything we want to *display* about a video, flattened into a `Sendable` value.
 ///
@@ -154,8 +155,8 @@ extension VideoDocument {
         if let audioSampleRate, audioSampleRate > 0 {
             fields.append(String(format: "%.3g kHz", Double(audioSampleRate) / 1000))
         }
-        if audioTrackCount > 1 { fields.append("\(audioTrackCount) audio") }
-        if subtitleTrackCount > 0 { fields.append("\(subtitleTrackCount) subtitle") }
+        if audioTrackCount > 1 { fields.append(Human.count(audioTrackCount, "audio track")) }
+        if subtitleTrackCount > 0 { fields.append(Human.count(subtitleTrackCount, "subtitle track")) }
         return fields
     }
 }

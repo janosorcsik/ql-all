@@ -87,10 +87,10 @@ public struct TabularDocument: Sendable {
         case ";": delimiterName = "CSV (;)"
         default: delimiterName = "CSV"
         }
-        var parts = [delimiterName, "\(self.rows.count) rows", "\(columnCount) columns"]
-        if !hasHeader { parts.append("no header") }
-        if truncated { parts.append("truncated") }
-        self.summary = parts.joined(separator: "  ·  ")
+        var parts = [delimiterName, Human.count(self.rows.count, "row"), Human.count(columnCount, "column")]
+        if !hasHeader { parts.append("no header row") }
+        if truncated { parts.append("showing the first \(Human.integer(self.rows.count)) rows") }
+        self.summary = Human.fields(parts)
     }
 
     // MARK: Delimiter

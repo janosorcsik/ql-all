@@ -186,13 +186,9 @@ public extension ArchiveDocument {
     var summary: String {
         var parts: [String] = [format]
 
-        var counts: [String] = ["\(fileCount) file\(fileCount == 1 ? "" : "s")"]
-        if directoryCount > 0 {
-            counts.append("\(directoryCount) folder\(directoryCount == 1 ? "" : "s")")
-        }
-        if symlinkCount > 0 {
-            counts.append("\(symlinkCount) link\(symlinkCount == 1 ? "" : "s")")
-        }
+        var counts: [String] = [Human.count(fileCount, "file")]
+        if directoryCount > 0 { counts.append(Human.count(directoryCount, "folder")) }
+        if symlinkCount > 0 { counts.append(Human.count(symlinkCount, "link")) }
         parts.append(counts.joined(separator: ", "))
 
         var sizes = "\(Self.bytes(compressedSize)) on disk"
@@ -208,17 +204,14 @@ public extension ArchiveDocument {
             let saved = 100 - Int((Double(compressedSize) / Double(uncompressedSize) * 100).rounded())
             if saved > 0 { parts.append("\(saved)% smaller") }
         }
-        if isTruncated { parts.append("first \(Self.entryLimit) entries") }
+        if isTruncated { parts.append("showing the first \(Human.integer(Self.entryLimit)) entries") }
 
-        return parts.joined(separator: " · ")
+        return Human.fields(parts)
     }
 
     static func bytes(_ value: Int64) -> String {
         guard value > 0 else { return "—" }
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        formatter.allowedUnits = [.useBytes, .useKB, .useMB, .useGB, .useTB]
-        return formatter.string(fromByteCount: value)
+        return Human.bytes(value)
     }
 
     /// `rwxr-xr-x`, or empty when the format did not record permissions.

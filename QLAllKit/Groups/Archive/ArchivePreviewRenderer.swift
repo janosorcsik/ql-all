@@ -25,7 +25,7 @@ public final class ArchivePreviewRenderer: PreviewRenderer {
 
 /// Header line plus a four-column outline: name, size, permissions, date.
 @MainActor
-final class ArchiveListingView: NSView {
+final class ArchiveListingView: ThemedBackgroundView {
     private let document: ArchiveDocument
     private let theme: Theme
     private let outline = NSOutlineView()
@@ -40,10 +40,7 @@ final class ArchiveListingView: NSView {
             formatter.timeStyle = .short
             return formatter
         }()
-        super.init(frame: .zero)
-
-        wantsLayer = true
-        layer?.backgroundColor = theme.background.cgColor
+        super.init(background: theme.background)
 
         let header = makeHeader()
         let scroll = makeOutline()
@@ -71,7 +68,7 @@ final class ArchiveListingView: NSView {
     private func makeHeader() -> NSView {
         let label = NSTextField(labelWithString: document.summary)
         label.translatesAutoresizingMaskIntoConstraints = false
-        label.font = .systemFont(ofSize: 11, weight: .medium)
+        label.font = Human.font(.subheadline, weight: .medium)
         label.textColor = theme.secondary.nsColor
         label.lineBreakMode = .byTruncatingTail
         return label
@@ -80,7 +77,7 @@ final class ArchiveListingView: NSView {
     private func makeOutline() -> NSScrollView {
         outline.translatesAutoresizingMaskIntoConstraints = false
         outline.style = .plain
-        outline.rowHeight = 20
+        outline.rowHeight = 22
         outline.indentationPerLevel = 14
         outline.usesAlternatingRowBackgroundColors = true
         outline.gridStyleMask = []
@@ -135,8 +132,8 @@ final class ArchiveListingView: NSView {
     // NSFont lookups go through the font cache but still cost a dictionary
     // walk plus a descriptor match per call; these run once per visible cell
     // on every scroll tick, so resolve them once.
-    private static let monoFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
-    private static let bodyFont = NSFont.systemFont(ofSize: 12)
+    private static let monoFont = Human.digits(.body)
+    private static let bodyFont = Human.font(.body)
 
     private func cell(_ text: String, monospaced: Bool, colour: NSColor,
                       alignment: NSTextAlignment = .left) -> NSView {
