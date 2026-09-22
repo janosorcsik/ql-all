@@ -15,6 +15,10 @@ ONLY_ACTIVE_ARCH = NO
 // --- Swift ----------------------------------------------------------------
 SWIFT_VERSION = 6.0
 SWIFT_STRICT_CONCURRENCY = complete
+// Swift 6.2 model: an async function runs where it was called from unless
+// it says @concurrent; nonisolated(nonsending) by default. Fewer accidental
+// hops and fewer Sendable errors for the most natural code.
+SWIFT_APPROACHABLE_CONCURRENCY = YES
 SWIFT_EMIT_LOC_STRINGS = NO
 
 // QLAllKit imports the system libarchive through a hand-written clang module
