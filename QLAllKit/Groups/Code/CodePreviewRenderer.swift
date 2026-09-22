@@ -154,7 +154,7 @@ final class CodeReaderView: ThemedBackgroundView {
     private static func headerText(for document: CodeDocument) -> String {
         var parts = [document.languageName, Human.count(document.lineCount, "line")]
         if document.encoding != .utf8 {
-            parts.append(Self.encodingName(document.encoding))
+            parts.append(Human.encodingName(document.encoding))
         }
         if document.isTruncated {
             // Say which end was kept, because for a log it is the tail and for
@@ -192,17 +192,20 @@ final class CodeReaderView: ThemedBackgroundView {
 
         // Code does not wrap: a wrapped line breaks the correspondence between
         // screen rows and line numbers, and misaligns everything that was laid
-        // out with spaces. Horizontal scrolling is the lesser evil.
-        textView.isHorizontallyResizable = true
+        // out with spaces. Horizontal scrolling is the lesser evil. Prose —
+        // a README with no extension, a `.txt` of paragraphs — is the
+        // opposite case: nobody wants to scroll sideways through a sentence.
+        let wraps = document.isPlainProse
+        textView.isHorizontallyResizable = !wraps
         textView.isVerticallyResizable = true
         textView.minSize = NSSize(width: 0, height: 0)
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude,
                                   height: CGFloat.greatestFiniteMagnitude)
-        textView.autoresizingMask = []
-        textView.textContainer?.widthTracksTextView = false
+        textView.autoresizingMask = wraps ? [.width] : []
+        textView.textContainer?.widthTracksTextView = wraps
         textView.textContainer?.lineFragmentPadding = 0
         textView.textContainer?.containerSize = NSSize(
-            width: CGFloat.greatestFiniteMagnitude,
+            width: wraps ? 0 : CGFloat.greatestFiniteMagnitude,
             height: CGFloat.greatestFiniteMagnitude
         )
         textView.layoutManager?.allowsNonContiguousLayout = true
@@ -213,9 +216,9 @@ final class CodeReaderView: ThemedBackgroundView {
 
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.hasVerticalScroller = true
-        scroll.hasHorizontalScroller = true
+        scroll.hasHorizontalScroller = !wraps
         scroll.autohidesScrollers = true
-                scroll.drawsBackground = true
+        scroll.drawsBackground = true
         scroll.backgroundColor = theme.background.nsColor
         scroll.documentView = textView
 
@@ -227,22 +230,18 @@ final class CodeReaderView: ThemedBackgroundView {
         scroll.hasVerticalRuler = true
         scroll.rulersVisible = true
     }
-
-    private static func encodingName(_ encoding: String.Encoding) -> String {
-        switch encoding {
-        case .utf8: return "UTF-8"
-        case .utf16, .utf16LittleEndian, .utf16BigEndian: return "UTF-16"
-        case .windowsCP1252: return "Windows-1252"
-        case .isoLatin1: return "Latin-1"
-        case .ascii: return "ASCII"
-        default: return "CP437"
-        }
-    }
 }
 
-private extension CodeDocument {
+extension CodeDocument {
     var isLogMode: Bool {
         if case .log = mode { return true }
+        return false
+    }
+
+    /// Text we recognise no grammar for and that is not a log: paragraphs,
+    /// which should wrap like paragraphs.
+    var isPlainProse: Bool {
+        if case .plain = mode { return true }
         return false
     }
 }

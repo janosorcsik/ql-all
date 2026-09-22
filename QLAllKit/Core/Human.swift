@@ -32,6 +32,24 @@ public enum Human {
 
     public static func bytes(_ value: Int) -> String { bytes(Int64(value)) }
 
+    /// `UTF-8`, `Windows-1252`, `Japanese (Shift JIS)` — the short form for
+    /// the Unicode encodings everybody knows, the system's own name for the
+    /// rest.
+    public static func encodingName(_ encoding: String.Encoding) -> String {
+        switch encoding {
+        case .utf8: return "UTF-8"
+        case .utf16, .utf16LittleEndian, .utf16BigEndian: return "UTF-16"
+        case .windowsCP1252: return "Windows-1252"
+        case .windowsCP1250: return "Windows-1250"
+        case .windowsCP1251: return "Windows-1251"
+        case .isoLatin1: return "Latin-1"
+        case .isoLatin2: return "Latin-2"
+        case .ascii: return "ASCII"
+        case TextFileReader.cp437: return "CP437"
+        default: return String.localizedName(of: encoding)
+        }
+    }
+
     /// Joins header fields with the suite's separator.
     public static func fields(_ parts: [String]) -> String {
         parts.filter { !$0.isEmpty }.joined(separator: "  ·  ")

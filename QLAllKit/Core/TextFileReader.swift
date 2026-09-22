@@ -134,6 +134,14 @@ public enum TextFileReader {
         if let utf8 = String(data: data, encoding: .utf8) {
             return (utf8, .utf8)
         }
+        // Not UTF-8. A single-byte codepage "decodes" any bytes at all, so
+        // trying the group's legacy codepage next would never fail — and a
+        // Shift-JIS subtitle or a KOI8-R readme would come out as mojibake
+        // every time. Let Foundation's detector weigh the real candidates
+        // first; the group's codepage is still the tie-breaker it prefers.
+        if legacy != cp437, let guess = detect(data, preferring: legacy) {
+            return guess
+        }
         if let text = String(data: data, encoding: legacy) {
             return (text, legacy)
         }
@@ -141,6 +149,43 @@ public enum TextFileReader {
             return (text, .windowsCP1252)
         }
         throw QLAllError.notText
+    }
+
+    /// Foundation's encoding detector over the codepages text files in the
+    /// wild actually use, in the order they should win ties. CP437 art is
+    /// excluded on purpose: box-drawing bytes look like every East Asian
+    /// encoding to a statistical detector.
+    private static func detect(_ data: Data,
+                               preferring legacy: String.Encoding) -> (String, String.Encoding)? {
+        var candidates: [String.Encoding] = [
+            legacy, .windowsCP1252, .isoLatin1, .isoLatin2, .windowsCP1250,
+            .shiftJIS, .japaneseEUC, .iso2022JP,
+            .windowsCP1251, .macOSRoman
+        ]
+        for extra in [cfEncoding(.GB_18030_2000), cfEncoding(.big5), cfEncoding(.EUC_KR), cfEncoding(.KOI8_R)] {
+            candidates.append(extra)
+        }
+        var seen = Set<UInt>()
+        candidates = candidates.filter { seen.insert($0.rawValue).inserted }
+
+        var converted: NSString?
+        var lossy: ObjCBool = false
+        let raw = NSString.stringEncoding(
+            for: data,
+            encodingOptions: [
+                .suggestedEncodingsKey: candidates.map { NSNumber(value: $0.rawValue) },
+                .useOnlySuggestedEncodingsKey: true,
+                .allowLossyKey: false
+            ],
+            convertedString: &converted,
+            usedLossyConversion: &lossy
+        )
+        guard raw != 0, !lossy.boolValue, let text = converted else { return nil }
+        return (text as String, String.Encoding(rawValue: raw))
+    }
+
+    private static func cfEncoding(_ encoding: CFStringEncodings) -> String.Encoding {
+        String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(encoding.rawValue)))
     }
 
     /// Honours a UTF-8 / UTF-16 byte order mark if present.

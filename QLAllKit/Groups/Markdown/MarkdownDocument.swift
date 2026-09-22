@@ -120,16 +120,7 @@ public struct MarkdownDocument: Sendable {
         var parts = ["Markdown", Human.count(words, "word")]
         let minutes = Int((Double(words) / 230).rounded(.up))
         if words >= 230 { parts.append("\(minutes) min read") }
-        if encoding != .utf8 { parts.append(encodingName) }
+        if encoding != .utf8 { parts.append(Human.encodingName(encoding)) }
         return Human.fields(parts)
-    }
-
-    private var encodingName: String {
-        switch encoding {
-        case .utf16, .utf16LittleEndian, .utf16BigEndian: return "UTF-16"
-        case .windowsCP1252: return "Windows-1252"
-        case .isoLatin1: return "Latin-1"
-        default: return "CP437"
-        }
     }
 }
