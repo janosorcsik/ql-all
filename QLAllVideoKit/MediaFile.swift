@@ -50,7 +50,7 @@ public struct VideoChapter: Sendable, Equatable {
 /// (a few milliseconds); the decoder is only created on the first `frame(at:)`.
 ///
 /// Not thread-safe: drive one instance from one task, sequentially.
-public final class MediaFile: @unchecked Sendable {
+public final class MediaFile {
 
     public let url: URL
     public let info: VideoInfo
