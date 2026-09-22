@@ -39,6 +39,8 @@ public struct CodeDocument: Sendable {
     public static let sizeLimit = 64 * 1024 * 1024
     /// How much of a large file to actually render.
     public static let windowBytes = 512 * 1024
+    /// `bplist00`
+    private static let binaryPlistMagic: [UInt8] = [0x62, 0x70, 0x6C, 0x69, 0x73, 0x74, 0x30, 0x30]
 
     public init(url: URL) throws {
         let name = url.lastPathComponent
@@ -75,6 +77,15 @@ public struct CodeDocument: Sendable {
                     try Self.head(of: url, count: Self.windowBytes))
         } else {
             data = try TextFileReader.data(at: url, limit: Self.sizeLimit)
+        }
+
+        // A binary property list is text that happens to be stored packed.
+        // Xcode's own Quick Look shows the XML; so do we, rather than
+        // failing the sniff below and handing the file back.
+        if data.starts(with: Self.binaryPlistMagic),
+           let object = try? PropertyListSerialization.propertyList(from: data, format: nil),
+           let xml = try? PropertyListSerialization.data(fromPropertyList: object, format: .xml, options: 0) {
+            data = xml
         }
 
         // Binary sniff. Throwing hands the file back to the system, which is
