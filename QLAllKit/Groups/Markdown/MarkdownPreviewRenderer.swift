@@ -21,7 +21,7 @@ public final class MarkdownPreviewRenderer: PreviewRenderer {
         // The file's own URL is the base for relative links, so `[docs](docs/x.md)`
         // in a README resolves to the neighbouring file and can be clicked.
         let view = MarkdownReaderView(document: document, theme: theme, baseURL: url)
-        return PreviewContent(view: view, preferredSize: CGSize(width: 820, height: 620))
+        return PreviewContent(view: view, preferredSize: PreviewContent.documentSize)
     }
 }
 

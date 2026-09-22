@@ -39,7 +39,7 @@ open class PreviewHostController: NSViewController, QLPreviewingController {
     }
 
     /// Fallback size used before the renderer has an opinion.
-    open class var defaultSize: CGSize { CGSize(width: 800, height: 600) }
+    open class var defaultSize: CGSize { PreviewContent.documentSize }
 
     // MARK: Lifecycle
 
@@ -90,8 +90,10 @@ open class PreviewHostController: NSViewController, QLPreviewingController {
             // Where the system's fallback is only the generic icon, a sentence
             // about what went wrong is the better preview.
             guard Self.group.explainsFailures, !Task.isCancelled else { throw error }
+            // Same room, different message: a file that fails should not open
+            // a smaller window than one that succeeds.
             install(PreviewProblemView(group: Self.group, error: error))
-            preferredContentSize = CGSize(width: 520, height: 320)
+            preferredContentSize = PreviewContent.documentSize
         }
     }
 

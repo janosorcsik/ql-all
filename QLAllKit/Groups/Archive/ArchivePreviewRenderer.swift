@@ -19,7 +19,7 @@ public final class ArchivePreviewRenderer: PreviewRenderer {
     public func prepare(url: URL) async throws -> PreviewContent {
         let document = try ArchiveDocument(url: url)
         let view = ArchiveListingView(document: document, theme: theme)
-        return PreviewContent(view: view, preferredSize: CGSize(width: 880, height: 600))
+        return PreviewContent(view: view, preferredSize: PreviewContent.documentSize)
     }
 }
 

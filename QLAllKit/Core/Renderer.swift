@@ -18,6 +18,16 @@ public struct PreviewContent {
         self.view = view
         self.preferredSize = preferredSize
     }
+
+    /// The one size every document-shaped group asks for.
+    ///
+    /// Arrowing through a folder in Finder previews one file after another,
+    /// and each group used to have its own idea of a good panel — 720×560,
+    /// 820×600, 880×600, 900×640 — so the window resized on every keystroke.
+    /// Content that has a natural size of its own (an NFO's art, a video's
+    /// frame) still sizes to fit; everything that is a page of text or a list
+    /// gets this.
+    public static let documentSize = CGSize(width: 900, height: 640)
 }
 
 /// Renders a file into an AppKit view for the Quick Look panel.

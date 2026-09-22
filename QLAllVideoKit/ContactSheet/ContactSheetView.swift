@@ -176,7 +176,15 @@ public final class ContactSheetView: NSView {
         let index = slot + slotOffset
         guard items.indices.contains(index) else { return }
         items[index].image = image
-        strip.reloadItems(at: [IndexPath(item: index, section: 0)])
+        // A tile that is on screen fades the frame in over its placeholder;
+        // one that is scrolled away just gets the model update and shows the
+        // frame the moment it appears — it was never a placeholder to the eye.
+        let path = IndexPath(item: index, section: 0)
+        if let tile = strip.item(at: path) as? Tile {
+            tile.reveal(image)
+        } else {
+            strip.reloadItems(at: [path])
+        }
         // First real frame becomes the stage picture unless the user (or the
         // cover) already picked one.
         if !hasSelection { select(index) }
@@ -287,6 +295,7 @@ private final class Tile: NSCollectionViewItem {
 
     func configure(image: CGImage?, caption text: String) {
         caption.stringValue = text
+        picture.alphaValue = 1
         if let image {
             picture.image = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
             picture.layer?.backgroundColor = NSColor.black.cgColor
@@ -295,6 +304,29 @@ private final class Tile: NSCollectionViewItem {
             picture.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.06).cgColor
         }
         applySelection()
+    }
+
+    /// A decoded frame landing in a visible tile. The hard cut from grey
+    /// placeholder to picture was a small jolt, ten times per video, so the
+    /// frame fades in — 200 ms, strong ease-out — unless the user has asked
+    /// for reduced motion, in which case it simply appears.
+    func reveal(_ image: CGImage) {
+        let picture = self.picture
+        let nsImage = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            picture.image = nsImage
+            picture.layer?.backgroundColor = NSColor.black.cgColor
+            return
+        }
+        picture.alphaValue = 0
+        picture.image = nsImage
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.2
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1, 0.32, 1)
+            picture.animator().alphaValue = 1
+        }, completionHandler: {
+            picture.layer?.backgroundColor = NSColor.black.cgColor
+        })
     }
 
     override var isSelected: Bool {

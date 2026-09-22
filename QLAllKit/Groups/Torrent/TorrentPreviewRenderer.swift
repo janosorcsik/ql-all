@@ -22,7 +22,7 @@ public final class TorrentPreviewRenderer: PreviewRenderer {
     public func prepare(url: URL) async throws -> PreviewContent {
         let document = try TorrentDocument(url: url)
         let view = TorrentListingView(document: document, theme: theme)
-        return PreviewContent(view: view, preferredSize: CGSize(width: 900, height: 640))
+        return PreviewContent(view: view, preferredSize: PreviewContent.documentSize)
     }
 }
 

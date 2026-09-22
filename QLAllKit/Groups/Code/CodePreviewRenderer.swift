@@ -109,12 +109,12 @@ public final class CodePreviewRenderer: PreviewRenderer {
         switch parsed {
         case .table(let tabular):
             let view = TabularTableView(document: tabular, theme: theme)
-            return PreviewContent(view: view, preferredSize: CGSize(width: 820, height: 600))
+            return PreviewContent(view: view, preferredSize: PreviewContent.documentSize)
         case .code(let document, let highlight):
             let build = signposter.beginInterval("build view")
             let view = CodeReaderView(document: document, highlight: highlight, theme: theme)
             signposter.endInterval("build view", build)
-            return PreviewContent(view: view, preferredSize: CGSize(width: 900, height: 640))
+            return PreviewContent(view: view, preferredSize: PreviewContent.documentSize)
         }
     }
 }

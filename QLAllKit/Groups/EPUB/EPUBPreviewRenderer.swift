@@ -21,12 +21,12 @@ public final class EPUBPreviewRenderer: PreviewRenderer {
         if ["mobi", "azw", "azw3", "prc"].contains(ext) {
             let document = try MOBIDocument(url: url)
             let view = MOBIReaderView(document: document, theme: theme)
-            return PreviewContent(view: view, preferredSize: CGSize(width: 900, height: 640))
+            return PreviewContent(view: view, preferredSize: PreviewContent.documentSize)
         }
 
         let document = try EPUBDocument(url: url)
         let view = EPUBReaderView(document: document, theme: theme)
-        return PreviewContent(view: view, preferredSize: CGSize(width: 900, height: 640))
+        return PreviewContent(view: view, preferredSize: PreviewContent.documentSize)
     }
 }
 
