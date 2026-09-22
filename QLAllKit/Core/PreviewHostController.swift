@@ -87,7 +87,11 @@ open class PreviewHostController: NSViewController, QLPreviewingController {
                 failed \(url.lastPathComponent, privacy: .public): \
                 \(error.localizedDescription, privacy: .public)
                 """)
-            throw error
+            // Where the system's fallback is only the generic icon, a sentence
+            // about what went wrong is the better preview.
+            guard Self.group.explainsFailures, !Task.isCancelled else { throw error }
+            install(PreviewProblemView(group: Self.group, error: error))
+            preferredContentSize = CGSize(width: 520, height: 320)
         }
     }
 

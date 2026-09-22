@@ -49,18 +49,31 @@ public enum QLAllError: LocalizedError, Sendable {
     /// Parsing failed.
     case malformed(String)
 
+    /// Written for the person looking at the panel, since for some groups
+    /// this is exactly what they will see (see `PreviewGroup.explainsFailures`).
     public var errorDescription: String? {
         switch self {
         case let .fileTooLarge(actual, limit):
-            return "File is too large to preview (\(actual) bytes, limit \(limit))."
+            return "This file is \(Human.bytes(actual)); previews stop at \(Human.bytes(limit))."
         case .notText:
-            return "File does not appear to contain text."
+            return "This doesn't look like a text file."
         case .empty:
-            return "File is empty."
+            return "There's nothing in this file to show."
         case let .unsupported(what):
-            return "Unsupported: \(what)."
+            return "This kind of file isn't supported yet (\(what))."
         case let .malformed(why):
-            return "Malformed file: \(why)."
+            return "The file seems to be damaged (\(Self.tidy(why)))."
         }
+    }
+
+    /// Parser messages arrive with a library prefix and their own full stop;
+    /// neither belongs inside our sentence.
+    private static func tidy(_ reason: String) -> String {
+        var text = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["libarchive: ", "SwiftSubtitles: "] where text.hasPrefix(prefix) {
+            text = String(text.dropFirst(prefix.count))
+        }
+        while text.hasSuffix(".") { text.removeLast() }
+        return text.isEmpty ? "unreadable" : text
     }
 }

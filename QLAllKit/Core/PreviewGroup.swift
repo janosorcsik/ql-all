@@ -36,4 +36,34 @@ public enum PreviewGroup: String, Sendable, CaseIterable {
         case .torrent:  return "Torrent"
         }
     }
+
+    /// What to call one file of this kind in a sentence: "Couldn't read this
+    /// torrent file."
+    public var fileNoun: String {
+        switch self {
+        case .nfo:      return "NFO file"
+        case .video:    return "video"
+        case .subtitle: return "subtitle file"
+        case .epub:     return "book"
+        case .markdown: return "document"
+        case .code:     return "file"
+        case .archive:  return "archive"
+        case .torrent:  return "torrent file"
+        }
+    }
+
+    /// Whether a failed parse should be *explained* in the panel rather than
+    /// thrown back to Quick Look.
+    ///
+    /// Throwing lets the system try its next generator, which is the right
+    /// call when that generator is useful: a malformed `.srt` or `.md` still
+    /// reads fine as plain text, an `.mp4` we cannot decode may still play.
+    /// For the types here the fallback is the generic document icon, and a
+    /// sentence saying what went wrong is more use than that.
+    public var explainsFailures: Bool {
+        switch self {
+        case .torrent, .epub, .archive: return true
+        case .nfo, .video, .subtitle, .markdown, .code: return false
+        }
+    }
 }
