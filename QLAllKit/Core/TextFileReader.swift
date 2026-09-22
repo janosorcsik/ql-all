@@ -47,6 +47,71 @@ public enum TextFileReader {
         return try handle.readToEnd() ?? Data()
     }
 
+    // MARK: Window edges
+
+    /// Cuts a head read back to the last complete line.
+    ///
+    /// Must run on the bytes, **before** decoding. A window boundary that lands
+    /// inside a multi-byte UTF-8 sequence makes the UTF-8 decode fail outright,
+    /// and `decode` then falls through to the legacy codepage — turning every
+    /// accented character in the file into mojibake, not just the split one.
+    /// Trimming at the string level, as this used to, was already too late.
+    ///
+    /// With no newline in the window at all (a minified bundle, say) only the
+    /// partial trailing sequence is dropped.
+    public static func droppingRaggedLastLine(_ data: Data) -> Data {
+        if let bom = unicodeBOM(data), bom.encoding != .utf8 {
+            return droppingRaggedLastLineUTF16(data, bomLength: bom.length,
+                                               littleEndian: bom.encoding == .utf16LittleEndian)
+        }
+        if let newline = data.lastIndex(of: 0x0A) {
+            return data.prefix(upTo: newline)
+        }
+        var end = data.endIndex
+        var continuation = 0
+        while continuation < 3, end > data.startIndex, data[end - 1] & 0xC0 == 0x80 {
+            end -= 1
+            continuation += 1
+        }
+        guard end > data.startIndex else { return data }
+        let lead = data[end - 1]
+        let expected = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1
+        return expected > continuation + 1 ? data.prefix(upTo: end - 1) : data
+    }
+
+    /// Cuts a tail read forward to the first complete line. See
+    /// `droppingRaggedLastLine` for why this happens on bytes.
+    ///
+    /// UTF-16 is not handled: a tail has no BOM to recognise it by, and its
+    /// NULs fail the binary sniff anyway.
+    public static func droppingRaggedFirstLine(_ data: Data) -> Data {
+        if let newline = data.firstIndex(of: 0x0A) {
+            return data.suffix(from: newline + 1)
+        }
+        var start = data.startIndex
+        var dropped = 0
+        while dropped < 3, start < data.endIndex, data[start] & 0xC0 == 0x80 {
+            start += 1
+            dropped += 1
+        }
+        return data.suffix(from: start)
+    }
+
+    /// UTF-16 code units are two bytes, so the cut must stay on an even offset
+    /// and a newline is `0A 00` (LE) or `00 0A` (BE) at one.
+    private static func droppingRaggedLastLineUTF16(_ data: Data, bomLength: Int,
+                                                    littleEndian: Bool) -> Data {
+        var length = data.count - data.count % 2
+        while length > bomLength + 2 {
+            let a = data[data.startIndex + length - 2]
+            let b = data[data.startIndex + length - 1]
+            let isNewline = littleEndian ? (a == 0x0A && b == 0) : (a == 0 && b == 0x0A)
+            if isNewline { return data.prefix(length - 2) }
+            length -= 2
+        }
+        return data.prefix(length)
+    }
+
     /// Decodes `data` as text, preferring UTF-8 and falling back to `legacy`.
     ///
     /// The heuristic: if any byte has the high bit set **and** the whole buffer is
@@ -79,19 +144,30 @@ public enum TextFileReader {
     }
 
     /// Honours a UTF-8 / UTF-16 byte order mark if present.
+    ///
+    /// The mark is dropped before decoding in every case. The explicit-endian
+    /// UTF-16 encodings do *not* consume it themselves — they hand back a
+    /// leading U+FEFF, an invisible character that then sits in front of the
+    /// first line and defeats any start-of-line rule (`#include`, `<?xml`).
     private static func decodeUnicodeBOM(_ data: Data) -> (String, String.Encoding)? {
+        guard let bom = unicodeBOM(data) else { return nil }
+        guard let text = String(data: data.dropFirst(bom.length), encoding: bom.encoding) else {
+            return nil
+        }
+        return (text, bom.encoding)
+    }
+
+    /// The byte order mark at the start of `data`, if any.
+    static func unicodeBOM(_ data: Data) -> (encoding: String.Encoding, length: Int)? {
         let bytes = [UInt8](data.prefix(3))
-        if bytes.count >= 3, bytes[0] == 0xEF, bytes[1] == 0xBB, bytes[2] == 0xBF,
-           let text = String(data: data.dropFirst(3), encoding: .utf8) {
-            return (text, .utf8)
+        if bytes.count >= 3, bytes[0] == 0xEF, bytes[1] == 0xBB, bytes[2] == 0xBF {
+            return (.utf8, 3)
         }
-        if bytes.count >= 2, bytes[0] == 0xFF, bytes[1] == 0xFE,
-           let text = String(data: data, encoding: .utf16LittleEndian) {
-            return (text, .utf16LittleEndian)
+        if bytes.count >= 2, bytes[0] == 0xFF, bytes[1] == 0xFE {
+            return (.utf16LittleEndian, 2)
         }
-        if bytes.count >= 2, bytes[0] == 0xFE, bytes[1] == 0xFF,
-           let text = String(data: data, encoding: .utf16BigEndian) {
-            return (text, .utf16BigEndian)
+        if bytes.count >= 2, bytes[0] == 0xFE, bytes[1] == 0xFF {
+            return (.utf16BigEndian, 2)
         }
         return nil
     }

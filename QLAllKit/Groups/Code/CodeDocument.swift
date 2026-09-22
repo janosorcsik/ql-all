@@ -60,13 +60,19 @@ public struct CodeDocument: Sendable {
         // Logs are read from the end: the last thing that happened is what the
         // reader wants, and the interesting part of a crash is always at the
         // bottom. Source files are read from the top for the opposite reason.
+        // A tail read almost always starts mid-line; a head read almost always
+        // ends mid-line. Trim the ragged edge on the bytes, before decoding —
+        // half a token is ugly, but half a UTF-8 sequence poisons the whole
+        // decode (see `TextFileReader.droppingRaggedLastLine`).
         var data: Data
         var truncated = false
         if size > Self.windowBytes {
             truncated = true
             data = isLog
-                ? try TextFileReader.tail(of: url, count: Self.windowBytes)
-                : try Self.head(of: url, count: Self.windowBytes)
+                ? TextFileReader.droppingRaggedFirstLine(
+                    try TextFileReader.tail(of: url, count: Self.windowBytes))
+                : TextFileReader.droppingRaggedLastLine(
+                    try Self.head(of: url, count: Self.windowBytes))
         } else {
             data = try TextFileReader.data(at: url, limit: Self.sizeLimit)
         }
@@ -77,19 +83,7 @@ public struct CodeDocument: Sendable {
         guard Self.looksTextual(data) else { throw QLAllError.notText }
 
         let decoded = try TextFileReader.decode(data, legacy: .windowsCP1252)
-        var body = decoded.text
-
-        // A tail read almost always starts mid-line; a head read almost always
-        // ends mid-line. Trim the ragged edge rather than showing half a token.
-        if truncated {
-            if isLog {
-                if let newline = body.firstIndex(where: \.isNewline) {
-                    body = String(body[body.index(after: newline)...])
-                }
-            } else if let newline = body.lastIndex(where: \.isNewline) {
-                body = String(body[..<newline])
-            }
-        }
+        let body = decoded.text
 
         guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw QLAllError.empty
