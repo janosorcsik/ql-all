@@ -34,7 +34,7 @@
       "location" : "https://github.com/swiftlang/swift-cmark.git",
       "state" : {
         "branch" : "gfm",
-        "revision" : "7898f1b3e4befeecee56cb4a3bc8eebd2cb63219"
+        "revision" : "0c8947bbd58c491c54aae114aca40621cddc8357"
       }
     },
     {
@@ -42,7 +42,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/swiftlang/swift-markdown",
       "state" : {
-        "revision" : "27b7fc1a19068bcea3d2072db0ce86360d1400ed"
+        "revision" : "75e3df1d7b664ef3c96595de36c243b98599b3bc"
       }
     },
     {

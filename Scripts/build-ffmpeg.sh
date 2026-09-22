@@ -12,8 +12,8 @@
 #
 set -euo pipefail
 
-FFMPEG_VERSION="8.0.1"
-DAV1D_VERSION="1.5.3"
+FFMPEG_VERSION="8.1.3"
+DAV1D_VERSION="1.5.4"
 MACOS_MIN_VERSION="26.0"
 ARCH="arm64"
 
@@ -115,7 +115,10 @@ make -j"$JOBS"
 make install
 
 # --- output ----------------------------------------------------------------
-rm -rf "$OUTPUT_DIR" && mkdir -p "$OUTPUT_DIR/lib" "$OUTPUT_DIR/include"
+# Only the two gitignored directories: module.modulemap and shim.h next to
+# them are tracked, and wiping the whole folder took them along.
+rm -rf "$OUTPUT_DIR/lib" "$OUTPUT_DIR/include"
+mkdir -p "$OUTPUT_DIR/lib" "$OUTPUT_DIR/include"
 cp -R "$INSTALL_DIR/include/"* "$OUTPUT_DIR/include/"
 for lib in libavcodec libavformat libavutil libswscale libdav1d; do
     cp "$INSTALL_DIR/lib/$lib.a" "$OUTPUT_DIR/lib/"

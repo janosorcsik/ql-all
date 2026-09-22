@@ -83,7 +83,7 @@ A headerek `-isystem $(PROJECT_DIR)/Frameworks/FFmpeg/include`-on jönnek be
 Verziók a `Scripts/build-ffmpeg.sh`-ban:
 
 ```
-FFMPEG_VERSION="8.0.1"      DAV1D_VERSION="1.5.3"
+FFMPEG_VERSION="8.1.3"      DAV1D_VERSION="1.5.4"
 FREETYPE_VERSION="2.14.1"   FRIBIDI_VERSION="1.0.16"
 HARFBUZZ_VERSION="12.3.2"   LIBASS_VERSION="0.17.4"
 OUTPUT_DIR="$ROOT_DIR/Frameworks/FFmpeg"
