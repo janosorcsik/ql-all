@@ -67,6 +67,7 @@ final class EPUBReaderView: ThemedBackgroundView {
 
         split.isVertical = true
         split.dividerStyle = .thin
+        split.delegate = self
         split.translatesAutoresizingMaskIntoConstraints = false
         split.addArrangedSubview(makeSidebar())
         split.addArrangedSubview(makeTextPane())
@@ -100,7 +101,8 @@ final class EPUBReaderView: ThemedBackgroundView {
         // Place the divider once, the first time there is real width to divide.
         if !didPlaceDivider, split.bounds.width > 400 {
             didPlaceDivider = true
-            split.setPosition(min(240, split.bounds.width * 0.3), ofDividerAt: 0)
+            PaneMemory.restore(split, key: "epub.contents", range: 160...360,
+                               fallback: min(240, split.bounds.width * 0.3))
         }
     }
 
@@ -109,6 +111,8 @@ final class EPUBReaderView: ThemedBackgroundView {
     private func makeSidebar() -> NSView {
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("title"))
         column.width = 220
+        column.resizingMask = .autoresizingMask
+        outline.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         outline.addTableColumn(column)
         outline.outlineTableColumn = column
         outline.headerView = nil
@@ -356,6 +360,10 @@ extension EPUBReaderView: NSOutlineViewDelegate {
             ?? Self.makeCell(identifier: identifier)
         cell.textField?.stringValue = node.chapter.title
         cell.textField?.textColor = theme.foreground.nsColor
+        // A wrapping label only wraps in its intrinsic size once it knows how
+        // wide it may be; the column width minus this row's indentation.
+        let indent = CGFloat(outlineView.level(forItem: item) + 1) * outlineView.indentationPerLevel
+        cell.textField?.preferredMaxLayoutWidth = max(60, outlineView.bounds.width - indent - 24)
         cell.toolTip = node.chapter.title
         return cell
     }
@@ -371,7 +379,10 @@ extension EPUBReaderView: NSOutlineViewDelegate {
         let field = NSTextField(wrappingLabelWithString: "")
         field.font = Human.font(.body)
         field.maximumNumberOfLines = 2
-        field.lineBreakMode = .byTruncatingTail
+        // Any truncating line-break mode silently turns the field single-line;
+        // wrap, and let the *cell* truncate the second line instead.
+        field.lineBreakMode = .byWordWrapping
+        field.cell?.truncatesLastVisibleLine = true
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.translatesAutoresizingMaskIntoConstraints = false
         cell.addSubview(field)
@@ -383,5 +394,15 @@ extension EPUBReaderView: NSOutlineViewDelegate {
             field.bottomAnchor.constraint(equalTo: cell.bottomAnchor, constant: -4)
         ])
         return cell
+    }
+}
+
+extension EPUBReaderView: NSSplitViewDelegate {
+    func splitViewDidResizeSubviews(_ notification: Notification) {
+        guard didPlaceDivider, let sidebar = split.arrangedSubviews.first else { return }
+        PaneMemory.remember(sidebar.bounds.width, for: "epub.contents")
+        // Row heights depend on the width the titles may wrap into.
+        outline.tableColumns.first?.width = max(60, outline.bounds.width)
+        outline.noteHeightOfRows(withIndexesChanged: IndexSet(0..<outline.numberOfRows))
     }
 }

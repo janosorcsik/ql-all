@@ -13,19 +13,25 @@ public final class ContactSheetView: NSView {
 
     private let header: ContactSheetLoader.Header
     private var items: [Item]
-    private let titleLabel = NSTextField(labelWithString: "")
-    private let summaryLabel = NSTextField(labelWithString: "")
     private let strip = NSCollectionView()
     private let stripScroll = NSScrollView()
+    private let stripLayout = NSCollectionViewFlowLayout()
     private let stage = NSImageView()
+    private let split = NSSplitView()
+    private var summaryLabel: NSTextField?
+    private var barHeight: CGFloat = 0
+    private var didPlaceDivider = false
     private var loadTask: Task<Void, Never>?
     private var hasSelection = false
 
-    // Layout constants, in points. Strip width and item size are
-    // QuickLookVideo's: 170 pt tiles, 160 pt image plus a 10 pt gutter.
+    // Layout constants, in points. The default strip width is
+    // QuickLookVideo's: 170 pt tiles, 160 pt image plus a 10 pt gutter. The
+    // strip is a split-view pane, so the user can drag it wider or narrower
+    // and the tiles follow.
     private static let headerHeight: CGFloat = 58
     private static let stripWidth: CGFloat = 190
-    private static let tileImageWidth: CGFloat = 160
+    private static let stripRange: ClosedRange<CGFloat> = 120...420
+    private static let stripInset: CGFloat = 15
     private static let captionHeight: CGFloat = 16
 
     private struct Item {
@@ -47,9 +53,9 @@ public final class ContactSheetView: NSView {
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
 
-        buildHeader()
         buildStrip()
         buildStage()
+        buildSplitAndHeader()
         if header.coverArt != nil { select(0) }
         startLoading(url: url)
     }
@@ -70,52 +76,49 @@ public final class ContactSheetView: NSView {
 
     // MARK: Construction
 
-    private func buildHeader() {
-        titleLabel.stringValue = header.document.url.lastPathComponent
-        titleLabel.font = Human.font(.title3, weight: .semibold)
-        titleLabel.textColor = .white
-        titleLabel.lineBreakMode = .byTruncatingMiddle
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+    private func buildSplitAndHeader() {
+        split.isVertical = true
+        split.dividerStyle = .thin
+        split.delegate = self
+        split.addArrangedSubview(stripScroll)
+        split.addArrangedSubview(stagePane)
+        split.setHoldingPriority(NSLayoutConstraint.Priority(rawValue: 260), forSubviewAt: 0)
+        split.setHoldingPriority(NSLayoutConstraint.Priority(rawValue: 240), forSubviewAt: 1)
 
+        // The same bar every other group has, pinned to the dark appearance
+        // because the sheet is black in every appearance — a video is viewed
+        // on black the way a photo is viewed on white.
         var parts = header.document.videoSummaryFields
         let audio = header.document.audioSummaryFields
         if !audio.isEmpty { parts.append(audio.joined(separator: " · ")) }
         if header.plan.fromChapters { parts.append(Human.count(header.plan.slots.count, "chapter")) }
-        summaryLabel.stringValue = Human.fields(parts)
-        summaryLabel.font = Human.digits(.subheadline)
-        summaryLabel.textColor = NSColor.white.withAlphaComponent(0.6)
-        summaryLabel.lineBreakMode = .byTruncatingTail
-        summaryLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        addSubview(titleLabel)
-        addSubview(summaryLabel)
-        NSLayoutConstraint.activate([
-            titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 14),
-            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -16),
-            summaryLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 3),
-            summaryLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            summaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -16),
-        ])
+        let bar = MaterialBar(theme: .asciiArt)
+        bar.appearance = NSAppearance(named: .darkAqua)
+        bar.addTitle(header.document.url.lastPathComponent).lineBreakMode = .byTruncatingMiddle
+        let summary = bar.addSummary(Human.fields(parts))
+        summary.font = Human.digits(.subheadline, weight: .medium)
+        summaryLabel = summary
+        bar.install(over: [stripScroll], content: split, in: self)
+        barHeight = bar.barHeight
+        stageTop.constant = barHeight + 8
+    }
+
+    public override func layout() {
+        super.layout()
+        if !didPlaceDivider, split.bounds.width > 400 {
+            didPlaceDivider = true
+            PaneMemory.restore(split, key: "video.strip", range: Self.stripRange, fallback: Self.stripWidth)
+        }
     }
 
     private func buildStrip() {
-        let layout = NSCollectionViewFlowLayout()
-        layout.scrollDirection = .vertical
-        layout.minimumLineSpacing = 8
-        layout.sectionInset = NSEdgeInsets(top: 8, left: 15, bottom: 8, right: 15)
-        // Landscape video: fixed width, height from the aspect. Portrait (phone
-        // clips) the other way round, so a tall frame does not eat the strip.
-        if header.aspectRatio >= 4.0 / 3.0 {
-            layout.itemSize = NSSize(width: Self.tileImageWidth,
-                                     height: (Self.tileImageWidth / header.aspectRatio).rounded() + Self.captionHeight)
-        } else {
-            let imageHeight: CGFloat = 120
-            layout.itemSize = NSSize(width: (imageHeight * header.aspectRatio).rounded(),
-                                     height: imageHeight + Self.captionHeight)
-        }
+        stripLayout.scrollDirection = .vertical
+        stripLayout.minimumLineSpacing = 8
+        stripLayout.sectionInset = NSEdgeInsets(top: 8, left: Self.stripInset, bottom: 8, right: Self.stripInset)
+        fitTiles(toStripWidth: Self.stripWidth)
 
-        strip.collectionViewLayout = layout
+        strip.collectionViewLayout = stripLayout
         strip.dataSource = self
         strip.delegate = self
         strip.isSelectable = true
@@ -130,25 +133,45 @@ public final class ContactSheetView: NSView {
         stripScroll.autohidesScrollers = true
         stripScroll.drawsBackground = false
         stripScroll.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stripScroll)
         NSLayoutConstraint.activate([
-            stripScroll.topAnchor.constraint(equalTo: topAnchor, constant: Self.headerHeight),
-            stripScroll.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stripScroll.bottomAnchor.constraint(equalTo: bottomAnchor),
-            stripScroll.widthAnchor.constraint(equalToConstant: Self.stripWidth),
+            stripScroll.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.stripRange.lowerBound),
+            stripScroll.widthAnchor.constraint(lessThanOrEqualToConstant: Self.stripRange.upperBound)
         ])
     }
+
+    /// Tiles fill the strip's width. Landscape video: width from the strip,
+    /// height from the aspect. Portrait (phone clips) the other way round,
+    /// so a tall frame does not eat the strip.
+    private func fitTiles(toStripWidth width: CGFloat) {
+        let imageWidth = max(60, width - 2 * Self.stripInset)
+        let size: NSSize
+        if header.aspectRatio >= 4.0 / 3.0 {
+            size = NSSize(width: imageWidth,
+                          height: (imageWidth / header.aspectRatio).rounded() + Self.captionHeight)
+        } else {
+            let imageHeight = min(160, (imageWidth / header.aspectRatio).rounded())
+            size = NSSize(width: (imageHeight * header.aspectRatio).rounded(),
+                          height: imageHeight + Self.captionHeight)
+        }
+        guard size != stripLayout.itemSize else { return }
+        stripLayout.itemSize = size
+        stripLayout.invalidateLayout()
+    }
+
+    private let stagePane = NSView()
+    private lazy var stageTop = stage.topAnchor.constraint(equalTo: stagePane.topAnchor, constant: Self.headerHeight + 8)
 
     private func buildStage() {
         stage.imageScaling = .scaleProportionallyUpOrDown
         stage.imageAlignment = .alignCenter
         stage.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stage)
+        stagePane.translatesAutoresizingMaskIntoConstraints = false
+        stagePane.addSubview(stage)
         NSLayoutConstraint.activate([
-            stage.topAnchor.constraint(equalTo: topAnchor, constant: Self.headerHeight + 8),
-            stage.leadingAnchor.constraint(equalTo: stripScroll.trailingAnchor),
-            stage.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-            stage.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -16),
+            stageTop,
+            stage.leadingAnchor.constraint(equalTo: stagePane.leadingAnchor, constant: 8),
+            stage.trailingAnchor.constraint(equalTo: stagePane.trailingAnchor, constant: -16),
+            stage.bottomAnchor.constraint(equalTo: stagePane.bottomAnchor, constant: -16),
         ])
     }
 
@@ -167,7 +190,7 @@ public final class ContactSheetView: NSView {
             if delivered == 0, self.header.coverArt == nil {
                 // Every seek failed: a broken index or a codec this build does
                 // not carry. Say so instead of leaving ten grey boxes.
-                self.summaryLabel.stringValue += "  ·  no decodable frames"
+                self.summaryLabel?.stringValue += "  ·  no decodable frames"
             }
         }
     }
@@ -219,6 +242,16 @@ public final class ContactSheetView: NSView {
         if let title = slot.title, !title.isEmpty { return "\(time)  \(title)" }
         if plan.fromChapters { return "\(time)  Chapter \(index + 1)" }
         return time
+    }
+}
+
+// MARK: - Split view
+
+extension ContactSheetView: NSSplitViewDelegate {
+    public func splitViewDidResizeSubviews(_ notification: Notification) {
+        let width = stripScroll.bounds.width
+        fitTiles(toStripWidth: width)
+        if didPlaceDivider { PaneMemory.remember(width, for: "video.strip") }
     }
 }
 
