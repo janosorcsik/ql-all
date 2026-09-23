@@ -79,9 +79,7 @@ public struct EPUBDocument: Sendable {
         // Hrefs inside the OPF are relative to the OPF's own directory.
         let base = (opfPath as NSString).deletingLastPathComponent
         func resolve(_ href: String) -> String {
-            let decoded = href.removingPercentEncoding ?? href
-            let joined = base.isEmpty ? decoded : (base as NSString).appendingPathComponent(decoded)
-            return (joined as NSString).standardizingPath
+            Self.archivePath(href.removingPercentEncoding ?? href, relativeTo: base)
         }
 
         let spinePaths = package.spine.compactMap { package.manifest[$0]?.href }.map(resolve)
@@ -131,6 +129,27 @@ public struct EPUBDocument: Sendable {
         self.coverImage = coverPath.flatMap { payload[$0] }
         let spineSet = Set(spinePaths)
         self.documents = payload.filter { spineSet.contains($0.key) }
+    }
+
+    /// Joins `href` onto `base` and resolves `.` and `..`, the way a browser
+    /// resolves a relative URL.
+    ///
+    /// Not `NSString.standardizingPath`: it only resolves `..` in absolute
+    /// paths, so `OEBPS/nav/../Text/ch1.xhtml` came back unchanged, matched
+    /// no spine entry, and every table-of-contents link written with `../`
+    /// opened an empty chapter. It also expands a leading `~`. A `..` that
+    /// would climb above the archive root is dropped.
+    static func archivePath(_ href: String, relativeTo base: String) -> String {
+        var components: [Substring] = []
+        let joined = href.hasPrefix("/") || base.isEmpty ? href : base + "/" + href
+        for component in joined.split(separator: "/", omittingEmptySubsequences: true) {
+            switch component {
+            case ".": continue
+            case "..": if !components.isEmpty { components.removeLast() }
+            default: components.append(component)
+            }
+        }
+        return components.joined(separator: "/")
     }
 
     /// One-line description for the preview header.
@@ -329,8 +348,7 @@ private enum NavigationParser {
         let parts = decoded.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
         let file = String(parts.first ?? "")
         let fragment = parts.count > 1 ? String(parts[1]) : nil
-        let joined = base.isEmpty ? file : (base as NSString).appendingPathComponent(file)
-        return ((joined as NSString).standardizingPath, fragment)
+        return (EPUBDocument.archivePath(file, relativeTo: base), fragment)
     }
 
     /// EPUB 3: `<nav epub:type="toc"><ol><li><a href="...">Title</a>…`

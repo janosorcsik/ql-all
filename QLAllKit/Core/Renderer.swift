@@ -112,7 +112,8 @@ public struct ThumbnailPlan: Sendable {
 
 /// Renders a file into a bitmap for Finder icons and Gallery view.
 ///
-/// This runs inside `thumbnaild`'s sandboxed XPC service with a **much** tighter
+/// This runs inside a sandboxed extension process driven by
+/// `com.apple.quicklook.ThumbnailsAgent`, with a **much** tighter
 /// time budget than a preview, and off the main thread. Two hard rules follow:
 ///
 /// 1. **No WKWebView.** Offscreen web snapshots are unreliable here — this is

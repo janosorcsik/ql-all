@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The host application exists for three reasons, none of which is being an app:
 ///
-/// 1. It is the bundle LaunchServices reads `UTImportedTypeDeclarations` from.
+/// 1. It is the bundle LaunchServices reads `UTExportedTypeDeclarations` from.
 /// 2. It carries the Quick Look extensions in `Contents/PlugIns`.
 /// 3. Launching it once registers those extensions with `pluginkit`.
 ///
@@ -32,10 +32,13 @@ private struct StatusView: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 8) {
+                // A list of what is bundled, not a status: a sandboxed app
+                // cannot ask pluginkit which extensions are enabled, and a
+                // green tick for a disabled one would be a lie.
                 ForEach(PreviewGroup.allCases, id: \.self) { group in
                     HStack(spacing: 8) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
+                        Image(systemName: "doc.viewfinder")
+                            .foregroundStyle(.secondary)
                             .frame(width: 16)
                         Text(group.displayName)
                     }

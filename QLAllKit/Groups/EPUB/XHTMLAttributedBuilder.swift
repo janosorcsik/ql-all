@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+internal import libxml2
 
 /// Turns an EPUB chapter's XHTML into an `NSAttributedString`.
 ///
@@ -11,8 +12,10 @@ import Foundation
 /// extension has no business making network requests.
 ///
 /// EPUB content documents are required to be well-formed XHTML, so `XMLParser`
-/// is the right tool: strict, streaming, no network, no main-thread rule.
-/// Books that ship malformed markup fall back to plain text (see `build`).
+/// is tried first: strict, streaming, no network, no main-thread rule.
+/// Markup it rejects — Mobipocket's HTML always, and EPUBs that use `&nbsp;`
+/// or leave a tag open — goes through libxml2's forgiving HTML parser, with
+/// networking disabled. Plain text is the last resort (see `build`).
 @MainActor
 public enum XHTMLAttributedBuilder {
     /// Elements whose entire subtree is thrown away.
@@ -44,14 +47,20 @@ public enum XHTMLAttributedBuilder {
             return Rendered(text: result, anchors: delegate.anchors)
         }
 
-        // Malformed markup: strip the tags and show the words. A reader would
-        // rather see unstyled prose than an error.
+        let html = Delegate(theme: theme)
+        if HTMLTreeWalker.walk(data, into: html) {
+            let text = html.finish()
+            if text.length > 0 { return Rendered(text: text, anchors: html.anchors) }
+        }
+
+        // Nothing parsed at all: strip the tags and show the words. A reader
+        // would rather see unstyled prose than an error.
         let text = TextFallback.strip(data)
         return Rendered(
             text: NSAttributedString(
                 string: text,
                 attributes: [
-                    .font: monoFont(theme, 14),
+                    .font: NSFont.systemFont(ofSize: 16),
                     .foregroundColor: theme.foreground.nsColor
                 ]
             ),
@@ -61,7 +70,7 @@ public enum XHTMLAttributedBuilder {
 
     // MARK: Parsing
 
-    private final class Delegate: NSObject, XMLParserDelegate {
+    final class Delegate: NSObject, XMLParserDelegate {
         private let theme: Theme
         private let output = NSMutableAttributedString()
         private var stack: [String] = []
@@ -94,6 +103,28 @@ public enum XHTMLAttributedBuilder {
             qualifiedName: String?,
             attributes: [String: String]
         ) {
+            start(elementName, attributes: attributes)
+        }
+
+        func parser(_ parser: XMLParser, foundCharacters string: String) {
+            characters(string)
+        }
+
+        func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
+            guard let text = String(data: CDATABlock, encoding: .utf8) else { return }
+            characters(text)
+        }
+
+        func parser(
+            _ parser: XMLParser,
+            didEndElement elementName: String,
+            namespaceURI: String?,
+            qualifiedName: String?
+        ) {
+            end(elementName)
+        }
+
+        func start(_ elementName: String, attributes: [String: String]) {
             let tag = elementName.lowercased()
             if ignoreDepth > 0 || ignored.contains(tag) {
                 ignoreDepth += 1
@@ -146,22 +177,12 @@ public enum XHTMLAttributedBuilder {
             }
         }
 
-        func parser(_ parser: XMLParser, foundCharacters string: String) {
+        func characters(_ string: String) {
             guard ignoreDepth == 0 else { return }
             pendingText += string
         }
 
-        func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
-            guard ignoreDepth == 0, let text = String(data: CDATABlock, encoding: .utf8) else { return }
-            pendingText += text
-        }
-
-        func parser(
-            _ parser: XMLParser,
-            didEndElement elementName: String,
-            namespaceURI: String?,
-            qualifiedName: String?
-        ) {
+        func end(_ elementName: String) {
             let tag = elementName.lowercased()
             if ignoreDepth > 0 {
                 ignoreDepth -= 1
@@ -313,6 +334,68 @@ public enum XHTMLAttributedBuilder {
             breakLine()
             append("\n", attributes: inlineAttributes())
         }
+    }
+}
+
+/// Replays an HTML document parsed by libxml2 into the same delegate the
+/// XHTML path uses, so both produce identical styling.
+///
+/// libxml2's HTML parser recovers the way browsers do: unclosed `<p>`, bare
+/// `<br>`, HTML named entities and unbound prefixes like `mbp:` are all
+/// accepted. `HTML_PARSE_NONET` keeps it off the network.
+private enum HTMLTreeWalker {
+    static func walk(_ data: Data, into delegate: XHTMLAttributedBuilder.Delegate) -> Bool {
+        guard !data.isEmpty, data.count < Int(Int32.max) else { return false }
+        let options = Int32(HTML_PARSE_RECOVER.rawValue | HTML_PARSE_NONET.rawValue
+            | HTML_PARSE_NOERROR.rawValue | HTML_PARSE_NOWARNING.rawValue)
+        // Mobipocket text is normalised to UTF-8 before it gets here, and
+        // EPUB is UTF-8 by rule; only fall back to sniffing when it is not.
+        let encoding: String? = String(data: data, encoding: .utf8) != nil ? "utf-8" : nil
+        let document = data.withUnsafeBytes { raw -> htmlDocPtr? in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: CChar.self) else { return nil }
+            return htmlReadMemory(base, Int32(raw.count), nil, encoding, options)
+        }
+        guard let document else { return false }
+        defer { xmlFreeDoc(document) }
+        guard let root = xmlDocGetRootElement(document) else { return false }
+        visit(root, into: delegate, depth: 0)
+        return true
+    }
+
+    private static func visit(_ first: xmlNodePtr, into delegate: XHTMLAttributedBuilder.Delegate, depth: Int) {
+        var node: xmlNodePtr? = first
+        while let current = node {
+            switch current.pointee.type {
+            case XML_ELEMENT_NODE:
+                let name = current.pointee.name.map { String(cString: $0) } ?? ""
+                delegate.start(name, attributes: attributes(of: current))
+                // libxml2 already caps nesting at 256; this is belt and braces.
+                if depth < 512, let children = current.pointee.children {
+                    visit(children, into: delegate, depth: depth + 1)
+                }
+                delegate.end(name)
+            case XML_TEXT_NODE, XML_CDATA_SECTION_NODE:
+                if let content = current.pointee.content {
+                    delegate.characters(String(cString: content))
+                }
+            default:
+                break
+            }
+            node = current.pointee.next
+        }
+    }
+
+    private static func attributes(of node: xmlNodePtr) -> [String: String] {
+        var result: [String: String] = [:]
+        var attribute = node.pointee.properties
+        while let current = attribute {
+            if let name = current.pointee.name,
+               let content = current.pointee.children?.pointee.content {
+                result[String(cString: name)] = String(cString: content)
+            }
+            attribute = current.pointee.next
+        }
+        return result
     }
 }
 

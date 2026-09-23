@@ -16,10 +16,18 @@ VERSION     := $(shell awk -F'= *' '/^MARKETING_VERSION/ {print $$2; exit}' Conf
 
 LSREGISTER  := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
-SIGN_ARGS := CODE_SIGN_IDENTITY="-" CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="" SKIP_INSTALL=NO
+## No SKIP_INSTALL=NO here: a command-line setting applies to every target,
+## so it overrode the frameworks' and appexes' SKIP_INSTALL=YES and put them
+## into the archive as top-level products. The app already defaults to NO.
+SIGN_ARGS := CODE_SIGN_IDENTITY="-" CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=""
+
+## Other apps' Quick Look extensions that claim the same types as ours.
+## Disabled (not uninstalled) by `make enable`, so which preview wins is not
+## left to chance. Transmission's claims org.bittorrent.torrent.
+COMPETING_EXTENSIONS := org.m0k.transmission.QuickLookExtension
 
 .DEFAULT_GOAL := help
-.PHONY: help bootstrap generate build dist install uninstall reload status logs enable disable clean distclean preview finder-test icon
+.PHONY: help bootstrap generate resolve build dist install uninstall reload status logs enable disable clean distclean preview finder-test icon
 
 help: ## Show this help
 	@echo "ql-all $(VERSION)"
@@ -33,17 +41,21 @@ icon: ## Regenerate App/Assets.xcassets/AppIcon.appiconset (docs/08 §9.11)
 ## Package.resolved is the only record of what the `from:` ranges in
 ## project.yml actually resolved to, but Xcode keeps it inside the generated
 ## (gitignored) .xcodeproj. So it is mirrored at the repo root: `generate`
-## seeds the project with the committed copy, `build` writes back whatever
-## Xcode resolved. Commit the root copy.
+## seeds the project with the committed copy, `build` refuses to deviate
+## from it, and `resolve` writes back a fresh resolution. Commit the root copy.
 RESOLVED_IN_PROJ := $(XCODEPROJ)/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 
 ## FFmpeg is built from source once per machine (~5 min, arm64, video-only):
 ## Scripts/build-ffmpeg.sh -> Vendor/FFmpeg/{include,lib}, both gitignored.
 ## Prereqs: brew install nasm meson ninja pkg-config
 FFMPEG_LIBS := Vendor/FFmpeg/lib
+## The versions build-ffmpeg.sh pins; bootstrap rebuilds when the stamp the
+## last build left behind names different ones.
+FFMPEG_WANT := $(shell awk -F'"' '/^FFMPEG_VERSION=/ {f=$$2} /^DAV1D_VERSION=/ {d=$$2} END {print "ffmpeg-" f " dav1d-" d}' Scripts/build-ffmpeg.sh)
 
-bootstrap: ## Build the project's FFmpeg (once per machine)
-	@if [ -f "$(FFMPEG_LIBS)/libavcodec.a" ]; then echo "==> FFmpeg already built ($(FFMPEG_LIBS))"; else ./Scripts/build-ffmpeg.sh; fi
+bootstrap: ## Build the project's FFmpeg (once per machine, again after a version bump)
+	@if [ -f "$(FFMPEG_LIBS)/libavcodec.a" ] && [ "$$(cat "$(FFMPEG_LIBS)/VERSION" 2>/dev/null)" = "$(FFMPEG_WANT)" ]; then \
+	  echo "==> FFmpeg already built ($(FFMPEG_WANT))"; else ./Scripts/build-ffmpeg.sh; fi
 
 generate: ## Regenerate the Xcode project from project.yml
 	@test -f "$(FFMPEG_LIBS)/libavcodec.a" || { echo "FFmpeg not built. Run: make bootstrap"; exit 1; }
@@ -52,6 +64,13 @@ generate: ## Regenerate the Xcode project from project.yml
 	@if [ -f Package.resolved ]; then \
 	  mkdir -p "$(dir $(RESOLVED_IN_PROJ))"; cp Package.resolved "$(RESOLVED_IN_PROJ)"; fi
 
+## After changing a package in project.yml: re-resolve and record the result.
+resolve: generate ## Re-resolve Swift packages and update the committed Package.resolved
+	xcodebuild -resolvePackageDependencies -project "$(XCODEPROJ)" -scheme "$(SCHEME)"
+	cp "$(RESOLVED_IN_PROJ)" Package.resolved
+
+## Builds only ever use the committed Package.resolved: two builds a week
+## apart must compile the same dependency code. `make resolve` changes it.
 build: generate ## Build + archive (Release, ad-hoc signed)
 	@rm -rf "$(ARCHIVE)"
 	xcodebuild archive \
@@ -60,8 +79,8 @@ build: generate ## Build + archive (Release, ad-hoc signed)
 	  -configuration $(CONFIG) \
 	  -archivePath "$(ARCHIVE)" \
 	  -destination 'generic/platform=macOS' \
+	  -onlyUsePackageVersionsFromResolvedFile \
 	  $(SIGN_ARGS)
-	@cp "$(RESOLVED_IN_PROJ)" Package.resolved 2>/dev/null || true
 	@echo ""
 	@echo "==> $(APP_IN_ARCH)"
 	@ls -1 "$(APP_IN_ARCH)/Contents/PlugIns" 2>/dev/null || echo "!! no PlugIns embedded"
@@ -69,7 +88,8 @@ build: generate ## Build + archive (Release, ad-hoc signed)
 ## A zip you can carry to another Apple Silicon Mac: the app plus an
 ## install.sh that does what `make install` does, without Xcode. Ad-hoc
 ## signed, so the installer strips the quarantine flag instead of relying on
-## notarization. Build first: `make build dist`.
+## notarization. Build first: `make build dist`. `dist` consumes the
+## archive, so to also install locally run `make install` before `dist`.
 DIST_DIR  := $(BUILD_DIR)/dist
 DIST_NAME := $(PROJECT)-$(VERSION)-arm64
 dist: ## Package build output as build/dist/QLAll-<version>-arm64.zip (+ sha256)
@@ -139,13 +159,15 @@ install: ## Install to /Applications, purge stale registrations, enable extensio
 	@echo "==> installed $(INSTALLED)"
 	@codesign -dv "$(INSTALLED)" 2>&1 | head -3 || true
 
+## Order matters: unregister and stop the extension processes while the
+## bundle still exists, then delete it.
 uninstall: ## Remove the installed app and unregister its extensions
-	@for p in "$(INSTALLED)"/Contents/PlugIns/*.appex; do \
-	  [ -d "$$p" ] || continue; pluginkit -r "$$p" 2>/dev/null; \
+	-@for p in "$(INSTALLED)"/Contents/PlugIns/*.appex; do \
+	  [ -d "$$p" ] || continue; pluginkit -r "$$p" 2>/dev/null || true; \
 	done
+	-@$(LSREGISTER) -u "$(INSTALLED)" 2>/dev/null || true
+	-@$(MAKE) --no-print-directory reload
 	rm -rf "$(INSTALLED)"
-	@$(LSREGISTER) -u "$(INSTALLED)" 2>/dev/null; true
-	@$(MAKE) --no-print-directory reload
 
 ## NOTE: the thumbnail daemon is `com.apple.quicklook.ThumbnailsAgent`, NOT
 ## `thumbnaild` (that name does not exist on macOS 26). It also survives
@@ -189,12 +211,15 @@ enable: ## Force-enable all qlall extensions
 	  id=$$(plutil -extract CFBundleIdentifier raw -o - "$$p/Contents/Info.plist" 2>/dev/null); \
 	  [ -n "$$id" ] && pluginkit -e use -i "$$id" || true; \
 	done
+	-@for id in $(COMPETING_EXTENSIONS); do \
+	  pluginkit -m -i "$$id" 2>/dev/null | grep -q . && pluginkit -e ignore -i "$$id" || true; \
+	done
 
 disable: ## Force-disable all qlall extensions
-	@for p in "$(INSTALLED)"/Contents/PlugIns/*.appex; do \
+	-@for p in "$(INSTALLED)"/Contents/PlugIns/*.appex; do \
 	  [ -d "$$p" ] || continue; \
 	  id=$$(plutil -extract CFBundleIdentifier raw -o - "$$p/Contents/Info.plist" 2>/dev/null); \
-	  [ -n "$$id" ] && pluginkit -e ignore -i "$$id"; \
+	  [ -n "$$id" ] && pluginkit -e ignore -i "$$id" || true; \
 	done
 
 logs: ## Stream our own + the thumbnail agent's logs (Ctrl-C to stop)
@@ -212,9 +237,12 @@ preview: ## Preview a file through Quick Look:  make preview F=path/to/file
 finder-test: ## Exercise the thumbnail extension via Finder icon view: make finder-test F=<file>
 	@test -n "$(F)" || { echo "usage: make finder-test F=<file>"; exit 1; }
 	@test -f "$(F)" || { echo "no such file: $(F)"; exit 1; }
+	@mkdir -p "$(BUILD_DIR)"
+	@rm -rf "$$HOME"/Desktop/qlt-[0-9]*
 	@stamp=$$(date +%s); dir="$$HOME/Desktop/qlt-$$stamp"; mkdir -p "$$dir"; \
-	 ext="$${F##*.}"; cp "$(F)" "$$dir/probe-$$stamp.$$ext"; \
-	 i=0; while [ $$i -lt $$(( stamp % 13 + 1 )) ]; do printf "\n" >> "$$dir/probe-$$stamp.$$ext"; i=$$((i+1)); done; \
+	 base="$$(basename "$(F)")"; case "$$base" in *.*) suffix=".$${base##*.}";; *) suffix="";; esac; \
+	 probe="$$dir/probe-$$stamp$$suffix"; cp "$(F)" "$$probe"; \
+	 i=0; while [ $$i -lt $$(( stamp % 13 + 1 )) ]; do printf "\n" >> "$$probe"; i=$$((i+1)); done; \
 	 qlmanage -r >/dev/null 2>&1; qlmanage -r cache >/dev/null 2>&1; \
 	 pkill -9 -f ThumbnailsAgent 2>/dev/null; pkill -9 -f QuickLookSatellite 2>/dev/null; \
 	 killall -q Finder 2>/dev/null; sleep 3; \
@@ -227,9 +255,9 @@ finder-test: ## Exercise the thumbnail extension via Finder icon view: make find
 	   -e 'set icon size of icon view options of w to 128' -e 'end tell' >/dev/null; \
 	 sleep 14; kill $$wpid 2>/dev/null; \
 	 echo "==> $$dir"; echo "--- our log ---"; \
-	 grep -iE 'dev\.local\.qlall' "$(BUILD_DIR)/finder-test.log" | cut -c1-180 || echo "  (nothing — extension never ran)"; \
+	 grep -iE 'dev\.local\.qlall' "$(BUILD_DIR)/finder-test.log" | cut -c1-180 | grep . || echo "  (nothing — extension never ran)"; \
 	 echo "--- launch failures ---"; \
-	 grep -iE 'Launch failed' "$(BUILD_DIR)/finder-test.log" | cut -c1-180 || echo "  (none)"
+	 grep -iE 'Launch failed' "$(BUILD_DIR)/finder-test.log" | cut -c1-180 | grep . || echo "  (none)"
 
 clean: ## Remove build products
 	rm -rf $(BUILD_DIR)

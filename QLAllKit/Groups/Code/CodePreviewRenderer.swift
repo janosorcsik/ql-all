@@ -267,7 +267,15 @@ final class LineNumberGutter: NSRulerView {
                                                 weight: .regular)
         super.init(scrollView: scrollView, orientation: .verticalRuler)
         clientView = scrollView.documentView
-        ruleThickness = 48
+        // Wide enough for the last line number: a fixed 48 pt clipped six
+        // digits. The text is installed before the gutter is created.
+        var thickness: CGFloat = 48
+        if let text = (clientView as? NSTextView)?.textStorage?.mutableString {
+            ensureLineIndex(text)
+            let widest = String(repeating: "8", count: String(lineStarts.count).count) as NSString
+            thickness = max(thickness, (widest.size(withAttributes: [.font: font]).width + 20).rounded(.up))
+        }
+        ruleThickness = thickness
     }
 
     private func ensureLineIndex(_ text: NSString) {
@@ -313,7 +321,9 @@ final class LineNumberGutter: NSRulerView {
         theme.background.nsColor.setFill()
         rect.intersection(bounds).fill()
 
-        let text = textView.string as NSString
+        // The storage's own string, not `textView.string`, which bridges a
+        // copy of the whole document on every scroll tick.
+        guard let text = textView.textStorage?.mutableString else { return }
         let inset = textView.textContainerInset.height
         let relativePoint = convert(NSPoint.zero, from: textView)
         let visible = scrollView?.contentView.bounds ?? .zero
@@ -337,11 +347,12 @@ final class LineNumberGutter: NSRulerView {
 
         while index < end || (index == end && index == characterRange.location) {
             let lineRange = text.lineRange(for: NSRange(location: index, length: 0))
+            // At the very end of the text the glyph index equals the glyph
+            // count, and asking for its line fragment raises.
+            let glyph = layoutManager.glyphIndexForCharacter(at: lineRange.location)
+            guard glyph < layoutManager.numberOfGlyphs else { break }
             var effective = NSRange()
-            let fragment = layoutManager.lineFragmentRect(
-                forGlyphAt: layoutManager.glyphIndexForCharacter(at: lineRange.location),
-                effectiveRange: &effective
-            )
+            let fragment = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &effective)
 
             let label = "\(lineNumber)" as NSString
             let size = label.size(withAttributes: attributes)

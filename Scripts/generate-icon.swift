@@ -16,9 +16,11 @@
 import AppKit
 import CoreGraphics
 
-let backgroundHex = (0x1E, 0x1E, 0x1E)      // Theme.editor.background
-let accentHex = (0x4F, 0xC1, 0xFF)          // Theme.editor.accent
-let foregroundHex = (0xD4, 0xD4, 0xD4)      // Theme.editor.foreground
+// Fixed dark-editor colours. Theme.editor now follows the system appearance,
+// but an app icon has to pick one look.
+let backgroundHex = (0x1E, 0x1E, 0x1E)
+let accentHex = (0x4F, 0xC1, 0xFF)
+let foregroundHex = (0xD4, 0xD4, 0xD4)
 
 func color(_ rgb: (Int, Int, Int), alpha: CGFloat = 1) -> CGColor {
     CGColor(red: CGFloat(rgb.0) / 255, green: CGFloat(rgb.1) / 255, blue: CGFloat(rgb.2) / 255, alpha: alpha)

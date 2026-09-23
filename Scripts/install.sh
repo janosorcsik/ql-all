@@ -23,11 +23,11 @@ echo "==> removing previous registrations"
 # a build folder, a stale zip — not just $DEST. An entry pointing at a path
 # that no longer exists makes ExtensionKit refuse to launch the new one
 # ("not found in LS database"), and it silently wins over a valid entry.
-for id in $(pluginkit -m -v 2>/dev/null | awk '/dev\.local\.qlall\./ {print $NF}'); do
-    [ -d "$id" ] && pluginkit -r "$id" >/dev/null 2>&1 || true
-done
-for id in $(pluginkit -m -v 2>/dev/null | awk '/dev\.local\.qlall\./ {print $2}' | sed 's/(.*//'); do
-    pluginkit -r -i "$id" >/dev/null 2>&1 || true
+# `pluginkit -m -v` ends each line with a tab and the bundle path; split on
+# tabs and read line by line so a path with spaces survives. (`pluginkit -r`
+# only takes paths — there is no remove-by-identifier.)
+pluginkit -m -v 2>/dev/null | awk -F'\t' '/dev\.local\.qlall\./ {print $NF}' | while IFS= read -r path; do
+    [ -d "$path" ] && pluginkit -r "$path" >/dev/null 2>&1 || true
 done
 if [ -d "$DEST" ]; then
     "$LSREGISTER" -u "$DEST" >/dev/null 2>&1 || true
@@ -48,6 +48,11 @@ for pass in 1 2; do
         [ -n "$id" ] && pluginkit -e use -i "$id" >/dev/null 2>&1 || true
     done
     [ "$pass" = 1 ] && sleep 1
+done
+# Transmission's preview claims .torrent too; disable it (the app stays)
+# so which preview wins is not left to chance.
+for id in org.m0k.transmission.QuickLookExtension; do
+    pluginkit -m -i "$id" 2>/dev/null | grep -q . && pluginkit -e ignore -i "$id" >/dev/null 2>&1 || true
 done
 
 echo "==> reloading Quick Look"

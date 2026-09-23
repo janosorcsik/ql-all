@@ -373,7 +373,7 @@ targets:
       groups: [appex]
       base:
         PRODUCT_NAME: QLAllMOBIThumbnail
-        PRODUCT_BUNDLE_IDENTIFIER: dev.local.qlall.epub.thumbnail
+        PRODUCT_BUNDLE_IDENTIFIER: dev.local.qlall.mobi.thumbnail
         INFOPLIST_FILE: Extensions/Thumbnail/MOBIThumbnail/Info.plist
         CODE_SIGN_ENTITLEMENTS: Extensions/Thumbnail/MOBIThumbnail/MOBIThumbnail.entitlements
     dependencies:

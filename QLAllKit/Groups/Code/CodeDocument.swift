@@ -118,9 +118,7 @@ public struct CodeDocument: Sendable {
         self.text = body
         self.encoding = decoded.encoding
         self.isTruncated = truncated
-        self.lineCount = body.reduce(into: 1) { count, character in
-            if character == "\n" { count += 1 }
-        }
+        self.lineCount = Self.countLines(body)
 
         if isLog {
             self.mode = .log
@@ -133,6 +131,29 @@ public struct CodeDocument: Sendable {
             let ext = url.pathExtension.uppercased()
             self.languageName = ext.isEmpty ? "Text" : ext
         }
+    }
+
+    /// Lines in `text`, counting LF, CRLF and a lone CR as one break each.
+    ///
+    /// Counted on UTF-8 bytes, not `Character`s: Swift treats `\r\n` as one
+    /// grapheme that is not equal to `"\n"`, so every Windows file used to
+    /// report a single line.
+    static func countLines(_ text: String) -> Int {
+        var count = 1
+        var previousWasCR = false
+        for byte in text.utf8 {
+            switch byte {
+            case 0x0A:
+                if !previousWasCR { count += 1 }
+                previousWasCR = false
+            case 0x0D:
+                count += 1
+                previousWasCR = true
+            default:
+                previousWasCR = false
+            }
+        }
+        return count
     }
 
     /// How many nodes `plist` has once every shared reference is spelled

@@ -1,18 +1,15 @@
 import Foundation
 
-/// The eight independently installable / disableable Quick Look groups.
+/// The eight independently disableable Quick Look groups.
 ///
-/// Each group ships **two** app extensions (one `com.apple.quicklook.preview`,
-/// one `com.apple.quicklook.thumbnail`) so that the user can toggle them one by
-/// one in System Settings, and so that macOS' UTI-specificity resolution can
-/// pick the right renderer. See docs/06-ARCHITECTURE-PLAN.md §2.
+/// Every group has a preview extension; NFO, Video and the MOBI side of
+/// `epub` also have a thumbnail extension. Separate extensions let the user
+/// toggle each one in System Settings. See docs/06-ARCHITECTURE-PLAN.md §2.
 ///
-/// `torrent` has its own dedicated preview extension (no thumbnail extension).
 /// Transmission ships a competing `org.bittorrent.torrent` preview extension
-/// (`org.m0k.transmission.QuickLookExtension`), but per docs/08-CONTINUATION-PLAN.md
-/// §9.8 it is disabled via `pluginkit -e ignore` during `make install` so our own
-/// extension — with a directory tree, magnet link, tracker list and full
-/// metadata header — wins deterministically instead.
+/// (`org.m0k.transmission.QuickLookExtension`). `make enable` (run by
+/// `make install`) and `install.sh` disable it with `pluginkit -e ignore`, so
+/// ours wins deterministically.
 public enum PreviewGroup: String, Sendable, CaseIterable {
     case nfo
     case video
@@ -29,7 +26,7 @@ public enum PreviewGroup: String, Sendable, CaseIterable {
         case .nfo:      return "NFO"
         case .video:    return "Video"
         case .subtitle: return "Subtitles"
-        case .epub:     return "EPUB"
+        case .epub:     return "Books (EPUB, MOBI)"
         case .markdown: return "Markdown"
         case .code:     return "Source Code"
         case .archive:  return "Archive"

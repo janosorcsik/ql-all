@@ -129,9 +129,10 @@
 		  ⚠️ `.ts` is deliberately NOT here. macOS maps it to
 		  public.mpeg-2-transport-stream, and it is far more often TypeScript
 		  than a recording. Claiming it would hand every source file in a
-		  project to the video group. The preview/thumbnail extensions still
-		  see genuine .ts via public.mpeg-2-transport-stream and sniff the
-		  188-byte sync pattern (TransportStreamGuard).
+		  project to the video group. The preview extension still sees
+		  genuine .ts via public.mpeg-2-transport-stream and sniffs the
+		  188-byte sync pattern (TransportStreamGuard); the thumbnail
+		  extension deliberately does not claim that type (see its plist).
 		  ===================================================================
 		-->
 		<dict>

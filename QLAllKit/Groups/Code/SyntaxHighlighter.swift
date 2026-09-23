@@ -53,8 +53,7 @@ public enum SyntaxHighlighter {
 
             // Preprocessor directives own the whole line.
             if atLineStart, !spec.preprocessorPrefixes.isEmpty {
-                if let prefix = spec.preprocessorPrefixes.first(where: { matches($0, in: scalars, at: i) }) {
-                    _ = prefix
+                if spec.preprocessorPrefixes.contains(where: { matches($0, in: scalars, at: i) }) {
                     let end = endOfLine(scalars, from: i)
                     tokens.append(Token(location: i, length: end - i, kind: .preprocessor))
                     i = end
@@ -63,18 +62,20 @@ public enum SyntaxHighlighter {
             }
             atLineStart = false
 
-            // Line comments.
-            if let marker = spec.lineComments.first(where: { matches($0, in: scalars, at: i) }) {
-                _ = marker
-                let end = endOfLine(scalars, from: i)
+            // Block comments before line comments: Lua's `--[[` starts with
+            // its `--` line marker, and checking the line marker first meant
+            // a block comment was never recognised.
+            if let rule = spec.blockComments.first(where: { matches($0.open, in: scalars, at: i) }) {
+                let end = endOfBlockComment(scalars, from: i, rule: rule)
                 tokens.append(Token(location: i, length: end - i, kind: .comment))
                 i = end
                 continue
             }
 
-            // Block comments.
-            if let rule = spec.blockComments.first(where: { matches($0.open, in: scalars, at: i) }) {
-                let end = endOfBlockComment(scalars, from: i, rule: rule)
+            // Line comments.
+            if spec.lineComments.contains(where: { matches($0, in: scalars, at: i) }),
+               !isHashNotComment(scalars, at: i, spec: spec) {
+                let end = endOfLine(scalars, from: i)
                 tokens.append(Token(location: i, length: end - i, kind: .comment))
                 i = end
                 continue
@@ -132,6 +133,22 @@ public enum SyntaxHighlighter {
     }
 
     // MARK: Scanners
+
+    /// A `#` that is a line-comment marker but, here, is not a comment:
+    ///
+    /// * shell and Perl `$#` and `${#name}` — length and last-index forms;
+    /// * a language that also lists `#` as a sigil (SQL's `#temp` tables)
+    ///   when an identifier follows directly.
+    private static func isHashNotComment(_ scalars: [UInt16], at index: Int, spec: LanguageSpec) -> Bool {
+        guard scalars[index] == 0x23 else { return false }
+        if index > 0, scalars[index - 1] == 0x24 { return true }
+        if index > 1, scalars[index - 1] == 0x7B, scalars[index - 2] == 0x24 { return true }
+        if spec.specialPrefixUnits.contains(0x23), index + 1 < scalars.count,
+           isIdentifierBody(scalars[index + 1], spec: spec) {
+            return true
+        }
+        return false
+    }
 
     /// Allocation-free prefix test. This runs for every non-blank character
     /// times every marker in the spec, so the old `Array(needle.utf16)` here

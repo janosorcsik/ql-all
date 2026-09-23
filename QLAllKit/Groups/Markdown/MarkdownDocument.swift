@@ -10,7 +10,8 @@ import Markdown
 /// throws away the info string on a fenced code block, which is exactly the
 /// piece we need to label a code block with its language.
 public struct MarkdownDocument: Sendable {
-    /// The parsed tree. Not `Sendable` itself, so it stays behind `body`.
+    /// The Markdown source, minus any front matter. The tree is built from it
+    /// on demand by `parsed()`.
     public let source: String
 
     /// YAML front matter, verbatim and unparsed, if the file opened with a
@@ -18,10 +19,6 @@ public struct MarkdownDocument: Sendable {
     /// it as an opaque block beats letting the parser render it as a heading
     /// followed by garbage.
     public let frontMatter: String?
-
-    /// Title used for the header line: the first level-1 heading, falling back
-    /// to a `title:` line in the front matter, falling back to the file name.
-    public let title: String
 
     public let encoding: String.Encoding
 
@@ -36,16 +33,16 @@ public struct MarkdownDocument: Sendable {
         let (matter, body) = Self.splitFrontMatter(text)
         frontMatter = matter
         source = body
-
-        title = Self.firstHeading(in: body)
-            ?? Self.frontMatterTitle(matter)
-            ?? url.deletingPathExtension().lastPathComponent
     }
 
     /// Builds the syntax tree. Kept as a method rather than a stored property
     /// because `Document` is not `Sendable` and this type crosses actors.
+    ///
+    /// No `.parseBlockDirectives`: that is DocC syntax, GitHub does not
+    /// render it, and it would turn an ordinary line starting with `@name`
+    /// into a directive whose text the builder never shows.
     public func parsed() -> Document {
-        Document(parsing: source, options: [.parseBlockDirectives])
+        Document(parsing: source)
     }
 
     // MARK: Front matter
@@ -55,61 +52,24 @@ public struct MarkdownDocument: Sendable {
     /// Only a fence on the very first line counts; a `---` further down is a
     /// thematic break and belongs to the document.
     static func splitFrontMatter(_ text: String) -> (matter: String?, body: String) {
-        var lines = text.components(separatedBy: "\n")
+        // Indexed, not `removeFirst()` in a loop: a `---` thematic break on
+        // line one with no closing fence made that quadratic in the line
+        // count. Shared line splitting also handles CRLF, which left every
+        // fence as `---\r` and never matched.
+        let lines = TextFileReader.lines(text)
         guard let first = lines.first, first.trimmingCharacters(in: .whitespaces) == "---" else {
             return (nil, text)
         }
-        lines.removeFirst()
-        var matter: [String] = []
-        while !lines.isEmpty {
-            let line = lines.removeFirst()
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
+        for index in lines.indices.dropFirst() {
+            let trimmed = lines[index].trimmingCharacters(in: .whitespaces)
             if trimmed == "---" || trimmed == "..." {
-                return (matter.joined(separator: "\n"), lines.joined(separator: "\n"))
+                let matter = lines[1..<index].joined(separator: "\n")
+                let body = lines[(index + 1)...].joined(separator: "\n")
+                return (matter, body)
             }
-            matter.append(line)
         }
         // Unterminated fence: it was a thematic break after all.
         return (nil, text)
-    }
-
-    static func frontMatterTitle(_ matter: String?) -> String? {
-        guard let matter else { return nil }
-        for line in matter.components(separatedBy: "\n") {
-            let parts = line.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-            guard parts.count == 2, parts[0].trimmingCharacters(in: .whitespaces) == "title" else { continue }
-            let value = parts[1].trimmingCharacters(in: .whitespaces)
-            let unquoted = value.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-            return unquoted.isEmpty ? nil : unquoted
-        }
-        return nil
-    }
-
-    /// First ATX or setext level-1 heading, scanned textually so we do not have
-    /// to build the whole tree just to fill in a header label.
-    static func firstHeading(in body: String) -> String? {
-        var inFence = false
-        var previous: String?
-        for raw in body.components(separatedBy: "\n") {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("```") || line.hasPrefix("~~~") {
-                inFence.toggle()
-                previous = nil
-                continue
-            }
-            if inFence { continue }
-            if line.hasPrefix("# ") {
-                let title = String(line.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-                if !title.isEmpty { return title }
-            }
-            // Setext: a run of `=` directly under a non-empty line.
-            if let previous, !previous.isEmpty, !line.isEmpty,
-               line.allSatisfy({ $0 == "=" }) {
-                return previous
-            }
-            previous = line
-        }
-        return nil
     }
 
     /// `Markdown · 2,400 words · 10 min read`. Word count is on the source,
