@@ -1,5 +1,9 @@
 # Kulcs-dependenciák: VidCore, torrent-preview, QLArchives
 
+> **Történeti dokumentum.** A kutatás/tervezés idején készült, és egyes részei
+> azóta megváltozott terveket írnak le (pl. Spotlight importer, VidCore/AVPlayer-es
+> videó, 13 appex). A jelenlegi állapotot a gyökérben lévő `README.md` írja le.
+
 Ez a három a legjobban újrahasznosítható, aktív projekt a mappában.
 
 ---

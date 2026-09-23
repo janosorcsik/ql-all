@@ -10,4 +10,3 @@
 // Macros Swift cannot import.
 static const int64_t QLALL_AV_NOPTS_VALUE = (int64_t)0x8000000000000000ULL;
 static inline int qlall_averror_eagain(void) { return AVERROR(EAGAIN); }
-static inline int qlall_averror_eof(void) { return AVERROR_EOF; }

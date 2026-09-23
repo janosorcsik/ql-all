@@ -1,5 +1,9 @@
 # 08 — Folytatási terv (2026-07-27)
 
+> **Történeti dokumentum.** A kutatás/tervezés idején készült, és egyes részei
+> azóta megváltozott terveket írnak le (pl. Spotlight importer, VidCore/AVPlayer-es
+> videó, 13 appex). A jelenlegi állapotot a gyökérben lévő `README.md` írja le.
+
 Ez a dokumentum az **újraindítás utáni** munkamenet belépési pontja. Minden mérés
 és döntés, ami a tervhez kellett, itt van — nem kell újra kikutatni.
 

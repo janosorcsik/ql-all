@@ -1,5 +1,9 @@
 # A letöltött QuickLook plugin projektek felmérése
 
+> **Történeti dokumentum.** A kutatás/tervezés idején készült, és egyes részei
+> azóta megváltozott terveket írnak le (pl. Spotlight importer, VidCore/AVPlayer-es
+> videó, 13 appex). A jelenlegi állapotot a gyökérben lévő `README.md` írja le.
+
 `/Users/janosorcsik/Developer/quicklook/` alkönyvtárai. Minden repo tiszta working tree-vel.
 Felmérés dátuma: 2026-07-26.
 

@@ -1,5 +1,9 @@
 # 06 — Architektúra és megvalósítási terv
 
+> **Történeti dokumentum.** A kutatás/tervezés idején készült, és egyes részei
+> azóta megváltozott terveket írnak le (pl. Spotlight importer, VidCore/AVPlayer-es
+> videó, 13 appex). A jelenlegi állapotot a gyökérben lévő `README.md` írja le.
+
 ## 0. A felhasználó által megadott korlátok (ezek nem tárgyalhatók)
 
 1. **Első és legfontosabb: a thumbnail és a preview.** Minden más másodlagos.

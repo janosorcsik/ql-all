@@ -1,7 +1,11 @@
 # ql-all — Áttekintés és célok
 
-> Ez a mappa (`/Users/janosorcsik/Developer/quicklook/ql-all`) lesz a "mindent tudó"
-> QuickLook plugin csomag. A `docs/` alatt a kutatás eredménye van referenciaként.
+> **A jelenlegi állapotot a gyökérben lévő [`README.md`](../README.md) írja le.**
+> Ez a fájl a projekt indulásakor készült; az alábbi szakaszokat 2026-09-23-án
+> a kódhoz igazítottuk (Spotlight importer, extension-szám, Mermaid, útvonalak).
+>
+> A repó: `/Users/janosorcsik/Developer/ql-all` (önálló git repo). A `docs/` alatt
+> a kutatás eredménye van referenciaként.
 
 ## Cél
 
@@ -28,10 +32,9 @@ Egy saját, modern macOS QuickLook csomag, ami:
 | 6 | **Archive** | zip, 7z, rar, tar.*, gz, bz2, xz, iso, pkg, deb, rpm, apk, whl, cbz, cbr | ✅ | ❌ |
 | 7 | **EPUB** | epub | ✅ | ❌ (az Apple Books már a borítót rajzolja) |
 
-**Plusz a Video csoportra egy Spotlight metadata importer** (`.mdimporter`), ami a
-`kMDItemDurationSeconds`/`PixelWidth`/`Codecs`/… kulcsokat publikálja → így az `.mkv`
-is megkapja a Finder „Show View Options → Show item info" alatti hossz-kijelzést,
-ugyanúgy, mint egy `.mp4`.
+> ~~Plusz a Video csoportra egy Spotlight metadata importer (`.mdimporter`).~~
+> **Nincs a projektben.** A terv (P8) szerepel a 06/08-as doksiban, de a jelenlegi
+> `project.yml`-ben nincs ilyen target, és a telepített appban sincs `.mdimporter`.
 
 > **A thumbnail-politika indoklása** a `06-ARCHITECTURE-PLAN.md §0.2`-ben.
 > Röviden: a felhasználó döntése — *„videónál ugye mutatsz egy képet belőle, nfonál a
@@ -41,17 +44,16 @@ ugyanúgy, mint egy `.mp4`.
 
 ### ✅ Állapot: KÉSZ (2026-07-27)
 
-Mind a nyolc fázis (P1 NFO → P2 Video → P8 Spotlight → P3 Subtitle → P4 EPUB →
-P5 Markdown → P6 Code → P7 Archive) leszállítva. **10 app extension + 1 `.mdimporter`**
-telepítve és engedélyezve:
+A jelenlegi állapot (2026-09-23): **8 csoport, 11 app extension** (8 preview + 3
+thumbnail), Spotlight importer nélkül:
 
 ```
 + dev.local.qlall.archive.preview     + dev.local.qlall.code.preview
 + dev.local.qlall.epub.preview        + dev.local.qlall.markdown.preview
 + dev.local.qlall.nfo.preview         + dev.local.qlall.nfo.thumbnail
-+ dev.local.qlall.subtitle.preview    + dev.local.qlall.video.preview
-+ dev.local.qlall.video.spotlight     + dev.local.qlall.video.thumbnail
-      QLAllVideoMetadata.mdimporter  (Contents/Library/Spotlight/)
++ dev.local.qlall.subtitle.preview    + dev.local.qlall.torrent.preview
++ dev.local.qlall.video.preview       + dev.local.qlall.video.thumbnail
++ dev.local.qlall.mobi.thumbnail
 ```
 
 ### 🔄 Folytatás — a scope bővült (2026-07-27)
@@ -65,26 +67,29 @@ azok a UTI-k, amiket eddig más appok birtokoltak, és négy új munkafázis ind
 | **Torrent** csoport | ⤴️ **Visszakerült a scope-ba.** Bencode parser + fájlfa `NSOutlineView`-ban, mint az Archive-nál. A Transmission extensionjét letiltjuk (`pluginkit -e ignore`), az appot nem töröljük. |
 | **Tabular** (CSV/TSV) | Táblázat-nézet automatikus fejléc-detektálással, a Code csoporton belül (nem kell új appex). |
 | **MOBI / AZW / AZW3** | Saját minimál Swift parser (PDB + MOBI header + EXTH + PalmDOC LZ77). Preview **és** thumbnail (borító). |
-| **Mermaid** | `BeautifulMermaidSwift` (natív, MIT) — csak a Markdown ` ```mermaid ` blokkokban, `NSTextAttachment`-ként. |
+| **Mermaid** | `MermaidKit` 1.0.0 (natív; a `BeautifulMermaidSwift`-et lecseréltük, lásd `project.yml`) — csak a Markdown ` ```mermaid ` blokkokban, `NSTextAttachment`-ként. |
 
 Plusz négy bugfix (Code preview attribútum-vesztés, Archive ikonok, EPUB olvashatóság,
 Log highlight egyszerűsítése).
 
-> **➡️ A teljes, lépésről lépésre terv: [`08-CONTINUATION-PLAN.md`](08-CONTINUATION-PLAN.md)**
+> A lépésről lépésre terv (azóta lezárva): [`08-CONTINUATION-PLAN.md`](08-CONTINUATION-PLAN.md)
 >
-> Az alábbi „KÉSZ" állapot a bővítés *előtti* pillanatot rögzíti.
-> Végállapot a bővítés után: **9 csoport, 13 appex**.
+> A tervezett végállapot „9 csoport, 13 appex" volt; ténylegesen **8 csoport,
+> 11 appex** lett (a MOBI az EPUB-appexben kapott preview-t, EPUB-thumbnail és
+> Spotlight importer nincs).
 
 ## Vezérelvek
 
 - ❌ **Nincs webview / Chrome az appban.** Swift + natív AppKit/TextKit/CoreText mindenhol.
   → Ez nem kompromisszum: az Unfold pontosan azért nem tud thumbnailt, mert `WKWebView`-vel renderel.
 - ✅ **Ahol lehet, beépített macOS API vagy kész Swift library** — ne írjunk újra semmit.
-- ✅ **Csoportokra osztva**: 7 preview + 7 thumbnail appex, egyesével fejleszthető,
-  tesztelhető és ki-bekapcsolható.
+- ✅ **Csoportokra osztva**: 8 preview + 3 thumbnail appex, egyesével
+  ki-bekapcsolható.
 - ❌ **Nincs Spotlight / metadata importer** — csak QuickLook.
-- ✅ **Telepített appokat nem távolítunk el** (Unfold, VidPreview) — a plugin ki-be kapcsolható.
-- ✅ **VidPreview a kiindulási alap** a videó csoporthoz.
+- ✅ A többi QuickLook appot a felhasználó végül letörölte; a Transmission maradt,
+  csak a QuickLook extensionje van letiltva (`make enable`).
+- ✅ A videó csoport saját, statikusan linkelt FFmpeg-et használ (nem VidPreview/VidCore),
+  és contact sheetet mutat, nem lejátszót.
 
 ## Környezet (megerősítve)
 
@@ -93,8 +98,8 @@ Log highlight egyszerűsítése).
 | OS | macOS **26.5.2** (build 25F84), arm64 |
 | Xcode | **26.6** (build 17F113) |
 | Swift | **6.3.3** (swiftlang-6.3.3.1.3), target `arm64-apple-macosx26.0` |
-| Munkakönyvtár | `/Users/janosorcsik/Developer/quicklook` |
-| Git repo? | a gyökér **nem** git repo; az alkönyvtárak külön klónok |
+| Munkakönyvtár | `/Users/janosorcsik/Developer/ql-all` |
+| Git repo? | igen, önálló repo (`github.com/janosorcsik/ql-all`) |
 
 ## Terjesztési modell (felhasználói döntés)
 
@@ -124,7 +129,7 @@ Következmények:
 | `05-UTI-CATALOG.md` | **kimért** UTI-táblák, `dyn.*` mechanika, `.ts` csapda, catch-all stratégia. ⭐ **A §0 a projekt legfontosabb szabálya** |
 | `06-ARCHITECTURE-PLAN.md` | **a megvalósítási terv** — projektstruktúra, technológiai döntések, csoportonkénti render-terv, fázisok |
 | `07-GLANCE-ANALYSIS.md` | a Glance (WKWebView-alapú) elemzése, mit érdemes átvenni |
-| `08-CONTINUATION-PLAN.md` | ⭐ **AKTÍV MUNKATERV (2026-07-27)** — bugfixek, UTI-visszahódítás, Torrent / Tabular / MOBI / Mermaid csoportok. Újraindítás után innen folytatjuk |
+| `08-CONTINUATION-PLAN.md` | a 2026-07-27-i munkaterv (lezárva, történeti) — bugfixek, UTI-visszahódítás, Torrent / Tabular / MOBI / Mermaid csoportok |
 | `99-KNOWN-ISSUES.md` | ⭐ **a 8 platform-akadály és a megoldásuk** + eszköz-tanulságok + újrahasználható eljárások |
 
 ## Gyorsindulás
@@ -132,13 +137,15 @@ Következmények:
 ```bash
 cd ql-all
 
+make bootstrap      # a projekt saját FFmpeg-je (egyszer)
+make test           # parser unit tesztek
 make build          # xcodegen + xcodebuild archive (ad-hoc signing)
 make install        # a stale LS-regisztrációk kivezetésével együtt — ez KÖTELEZŐ lépés
 make status         # melyik appex van engedélyezve (+ / -)
 make logs           # log stream a mi subsystemünkre + a ThumbnailsAgentre
 
-make preview F=TestFiles/sample.md          # qlmanage -p — a preview appexet hívja
-make finder-test F=TestFiles/sample.nfo     # az EGYETLEN érvényes thumbnail-teszt
+make preview F=path/to/sample.md            # qlmanage -p — a preview appexet hívja
+make finder-test F=path/to/sample.nfo       # az EGYETLEN érvényes thumbnail-teszt
 ```
 
 ⚠️ **Amit NE használj:** `qlmanage -t` és a `QLThumbnailGenerator` saját CLI-ből —

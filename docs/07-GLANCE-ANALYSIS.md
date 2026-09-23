@@ -1,5 +1,9 @@
 # 07 — Glance forráskód elemzés
 
+> **Történeti dokumentum.** A kutatás/tervezés idején készült, és egyes részei
+> azóta megváltozott terveket írnak le (pl. Spotlight importer, VidCore/AVPlayer-es
+> videó, 13 appex). A jelenlegi állapotot a gyökérben lévő `README.md` írja le.
+
 Glance forrása: `/Users/janosorcsik/Developer/quicklook/glance`  
 Licenc: MIT  
 Elemzés dátuma: 2026-07-26

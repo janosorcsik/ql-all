@@ -1,5 +1,9 @@
 # Unfold.app 2.7.3 — teljes visszafejtés
 
+> **Történeti dokumentum.** A kutatás/tervezés idején készült, és egyes részei
+> azóta megváltozott terveket írnak le (pl. Spotlight importer, VidCore/AVPlayer-es
+> videó, 13 appex). A jelenlegi állapotot a gyökérben lévő `README.md` írja le.
+
 `/Applications/Unfold.app` — a felhasználó szerint *„ez amúgy tetszik, ahogy működik,
 de pár dolog nincsen benne, mint a többiben"*. Ez a **referencia-architektúra**.
 
