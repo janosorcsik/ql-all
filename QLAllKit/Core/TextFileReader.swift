@@ -25,13 +25,40 @@ public enum TextFileReader {
     /// Uses `mappedIfSafe` so large files cost virtual address space rather than
     /// resident memory; the extension's footprint stays small.
     public static func data(at url: URL, limit: Int) throws -> Data {
-        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-        let size = (attributes[.size] as? Int) ?? 0
+        let size = try fileSize(of: url)
         guard size <= limit else {
             throw QLAllError.fileTooLarge(actual: size, limit: limit)
         }
         guard size > 0 else { throw QLAllError.empty }
-        return try Data(contentsOf: url, options: [.mappedIfSafe])
+        let data = try Data(contentsOf: url, options: [.mappedIfSafe])
+        // The file can grow between the size check and the read.
+        guard data.count <= limit else {
+            throw QLAllError.fileTooLarge(actual: data.count, limit: limit)
+        }
+        return data
+    }
+
+    /// Size of the file `url` points at, in bytes.
+    ///
+    /// `stat`, not `FileManager.attributesOfItem`: the latter is `lstat`, so
+    /// for a symlink it reports the link's own few bytes and every size limit
+    /// passes — then the read loads the target, however large it is.
+    public static func fileSize(of url: URL) throws -> Int {
+        var info = stat()
+        let result = url.withUnsafeFileSystemRepresentation { path in
+            path.map { stat($0, &info) } ?? -1
+        }
+        guard result == 0 else {
+            throw CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: url.path])
+        }
+        return Int(info.st_size)
+    }
+
+    /// Reads at most the first `count` bytes of a file.
+    public static func head(of url: URL, count: Int) throws -> Data {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        return (try handle.read(upToCount: count)) ?? Data()
     }
 
     /// Reads the trailing `count` bytes of a file without loading the whole thing.
@@ -44,7 +71,8 @@ public enum TextFileReader {
         let end = try handle.seekToEnd()
         let start = end > UInt64(count) ? end - UInt64(count) : 0
         try handle.seek(toOffset: start)
-        return try handle.readToEnd() ?? Data()
+        // Bounded: a log still being written keeps growing past `end`.
+        return try handle.read(upToCount: count) ?? Data()
     }
 
     // MARK: Window edges

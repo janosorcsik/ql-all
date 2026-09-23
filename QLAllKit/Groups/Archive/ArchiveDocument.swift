@@ -55,16 +55,37 @@ public struct ArchiveDocument: Sendable {
     /// outline view stops being useful and the walk stops being cheap, so the
     /// listing is cut short and the header says so.
     public static let entryLimit = 20_000
+    /// Wall-clock budget for the header walk. Stream formats decompress every
+    /// body they skip, so a huge `.tar.xz` would otherwise take minutes.
+    static let listingBudget: Duration = .seconds(4)
+    /// Deepest path the tree builds and the longest path kept. Real archives
+    /// are a few dozen levels at most; a crafted one can nest thousands deep,
+    /// and the tree keeps a string per directory.
+    static let maxDepth = 64
+    static let maxPathBytes = 1024
+
     public private(set) var isTruncated: Bool
+    /// A damaged header ended the listing early.
+    public let isDamaged: Bool
 
     public init(url: URL) throws {
-        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
-        compressedSize = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
+        compressedSize = Int64((try? TextFileReader.fileSize(of: url)) ?? 0)
 
-        var entries = try LibArchive.list(at: url)
-        isTruncated = entries.count > Self.entryLimit
-        if isTruncated { entries = Array(entries.prefix(Self.entryLimit)) }
+        let singleFile = Self.isSingleCompressedFile(url)
+        let listing = try LibArchive.list(at: url, limit: Self.entryLimit,
+                                          deadline: .now + Self.listingBudget,
+                                          allowRaw: singleFile)
+        var entries = listing.entries
+        isTruncated = listing.isTruncated
+        isDamaged = listing.isDamaged
         guard !entries.isEmpty else { throw QLAllError.empty }
+        // A lone compressed file lists as one entry called "data"; show the
+        // name it will have once decompressed.
+        if singleFile, entries.count == 1, let only = entries.first, only.path == "data" {
+            entries = [LibArchive.Entry(path: url.deletingPathExtension().lastPathComponent,
+                                        size: only.size, isDirectory: false, isSymlink: false,
+                                        mode: only.mode, modified: only.modified, symlinkTarget: nil)]
+        }
 
         var files = 0
         var directories = 0
@@ -76,7 +97,7 @@ public struct ArchiveDocument: Sendable {
                 directories += 1
             } else {
                 files += 1
-                if entry.size > 0 { bytes += entry.size }
+                if entry.size > 0 { bytes = bytes.saturatingAdd(entry.size) }
             }
         }
         fileCount = files
@@ -110,7 +131,7 @@ public struct ArchiveDocument: Sendable {
 
         for entry in entries {
             // Archives write `./foo` and trailing slashes inconsistently.
-            var path = entry.path
+            var path = Self.bounded(entry.path)
             while path.hasPrefix("./") { path.removeFirst(2) }
             while path.hasSuffix("/") { path.removeLast() }
             guard !path.isEmpty, path != "." else { continue }
@@ -139,7 +160,7 @@ public struct ArchiveDocument: Sendable {
     private static func accumulate(_ node: Node) -> Int64 {
         guard node.isDirectory else { return node.totalSize }
         var sum: Int64 = 0
-        for child in node.children { sum += accumulate(child) }
+        for child in node.children { sum = sum.saturatingAdd(accumulate(child)) }
         node.totalSize = sum
         return sum
     }
@@ -151,6 +172,26 @@ public struct ArchiveDocument: Sendable {
             return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
         }
         for child in node.children where child.isDirectory { sort(child) }
+    }
+
+    /// Cuts a path to `maxDepth` components and `maxPathBytes`, and drops
+    /// empty components so `a//b` does not invent an unnamed folder.
+    private static func bounded(_ path: String) -> String {
+        var components = path.split(separator: "/", omittingEmptySubsequences: true)
+        if components.count > maxDepth { components = Array(components.suffix(maxDepth)) }
+        var joined = components.joined(separator: "/")
+        if path.hasSuffix("/") { joined += "/" }
+        guard joined.utf8.count > maxPathBytes else { return joined }
+        // Keep the tail: the file name is the part worth reading.
+        return String(decoding: joined.utf8.suffix(maxPathBytes), as: UTF8.self)
+    }
+
+    /// `notes.txt.gz`, not `backup.tar.gz`: a single compressed stream with
+    /// no archive inside.
+    static func isSingleCompressedFile(_ url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        guard ["gz", "bz2", "xz", "lz", "lzma", "z", "zst"].contains(ext) else { return false }
+        return url.deletingPathExtension().pathExtension.lowercased() != "tar"
     }
 
     private static func formatName(for url: URL) -> String {
@@ -204,7 +245,11 @@ public extension ArchiveDocument {
             let saved = 100 - Int((Double(compressedSize) / Double(uncompressedSize) * 100).rounded())
             if saved > 0 { parts.append("\(saved)% smaller") }
         }
-        if isTruncated { parts.append("showing the first \(Human.integer(Self.entryLimit)) entries") }
+        if isDamaged {
+            parts.append("damaged after \(Human.count(fileCount + directoryCount, "entry", plural: "entries"))")
+        } else if isTruncated {
+            parts.append("showing the first \(Human.count(fileCount + directoryCount, "entry", plural: "entries"))")
+        }
 
         return Human.fields(parts)
     }

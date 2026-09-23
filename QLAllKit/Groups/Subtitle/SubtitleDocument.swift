@@ -37,7 +37,7 @@ public struct SubtitleDocument: Sendable {
 
     /// End timestamp of the last cue - a decent proxy for the runtime of the
     /// media the file belongs to.
-    public var duration: Double { entries.last?.end ?? 0 }
+    public var duration: Double { entries.lazy.map(\.end).max() ?? 0 }
 
     public init(url: URL) throws {
         let data = try TextFileReader.data(at: url, limit: Self.sizeLimit)
@@ -90,7 +90,7 @@ public struct SubtitleDocument: Sendable {
 public extension SubtitleDocument {
     /// `1:47:22` / `4:31`, matching the transport bar in the video group.
     static func timecode(_ seconds: Double) -> String {
-        guard seconds.isFinite, seconds >= 0 else { return "0:00" }
+        guard let seconds = seconds.plausibleSeconds else { return "0:00" }
         let total = Int(seconds.rounded())
         let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60)
         return h > 0

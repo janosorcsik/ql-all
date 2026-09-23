@@ -1,4 +1,5 @@
 import Foundation
+import QLAllKit
 
 /// Which frames a contact sheet shows, decided before any decoding happens.
 public struct ContactSheetPlan: Sendable, Equatable {
@@ -29,7 +30,12 @@ public struct ContactSheetPlan: Sendable, Equatable {
     /// shows what the chapter is actually about. The nudge is capped at a
     /// quarter of the chapter so short chapters are not skipped over.
     public static func make(duration: Double, chapters: [VideoChapter]) -> ContactSheetPlan {
-        let usable = chapters.filter { duration <= 0 || $0.start < duration }
+        // A chapter start is a header value; one that is negative, NaN or
+        // centuries long is a broken file, not a chapter.
+        let usable = chapters.filter { chapter in
+            guard chapter.start.plausibleSeconds != nil else { return false }
+            return duration <= 0 || chapter.start < duration
+        }
         let count = evenCount(duration: duration)
 
         if usable.count >= max(2, count) {

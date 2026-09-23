@@ -38,6 +38,7 @@ public struct TorrentDocument: Sendable {
     public init(url: URL) throws {
         let data = try TextFileReader.data(at: url, limit: Self.sizeLimit)
         guard !data.isEmpty else { throw QLAllError.empty }
+        try Task.checkCancellation()
 
         let parsed: TorrentMetadata
         do {
@@ -82,7 +83,7 @@ public struct TorrentDocument: Sendable {
 
         func accumulate(_ node: Node) -> Int64 {
             guard node.isDirectory else { return node.size }
-            let sum = node.children.reduce(Int64(0)) { $0 + accumulate($1) }
+            let sum = node.children.reduce(Int64(0)) { $0.saturatingAdd(accumulate($1)) }
             node.totalSize = sum
             return sum
         }

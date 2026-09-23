@@ -38,29 +38,72 @@ public enum LibArchive {
         public let symlinkTarget: String?
     }
 
-    /// Everything the archive declares, without reading any file bodies.
-    public static func list(at url: URL) throws -> [Entry] {
+    /// What `list` found, and why it stopped if it stopped early.
+    public struct Listing: Sendable {
+        public let entries: [Entry]
+        /// More entries exist than `limit`, or the deadline passed.
+        public let isTruncated: Bool
+        /// A damaged header ended the walk after some entries were read.
+        public let isDamaged: Bool
+    }
+
+    /// Headers the archive declares, without reading any file bodies.
+    ///
+    /// Stops after `limit` entries or at `deadline`, whichever comes first:
+    /// for stream formats (`.tar.xz`, `.deb`) skipping a body means
+    /// decompressing it, so walking a 50 GB tarball to the end is not an
+    /// option. A damaged header after the first entry returns what was read
+    /// rather than nothing — a truncated download still lists its start.
+    ///
+    /// `allowRaw` also accepts a single compressed file (`notes.txt.gz`),
+    /// which libarchive reports as one entry named `data`.
+    public static func list(at url: URL, limit: Int, deadline: ContinuousClock.Instant,
+                            allowRaw: Bool = false) throws -> Listing {
         var entries: [Entry] = []
-        try walk(url) { entry, _ in
-            entries.append(entry)
-            return .skip
+        var truncated = false
+        do {
+            try walk(url, allowRaw: allowRaw) { entry, _ in
+                if entries.count >= limit || ContinuousClock.now >= deadline {
+                    truncated = true
+                    return .stop
+                }
+                if entries.count % 256 == 0 { try Task.checkCancellation() }
+                entries.append(entry)
+                return .skip
+            }
+        } catch is QLAllError where !entries.isEmpty {
+            return Listing(entries: entries, isTruncated: truncated, isDamaged: true)
         }
-        return entries
+        return Listing(entries: entries, isTruncated: truncated, isDamaged: false)
     }
 
     /// Pull a known set of paths out in a single pass.
     ///
-    /// Returns only the paths that were actually found, so the caller can tell
-    /// a missing file from an empty one.
-    public static func extract(at url: URL, paths: Set<String>) throws -> [String: Data] {
+    /// Returns only the paths that were actually found and read, so the
+    /// caller can tell a missing file from an empty one. An entry that fails
+    /// to decompress (a CRC error, an unsupported method) or inflates past
+    /// `maxEntryBytes` is treated as missing instead of failing the whole
+    /// pass. `maxTotalBytes` bounds everything held at once: a small archive
+    /// can decompress to gigabytes.
+    public static func extract(at url: URL, paths: Set<String>,
+                               maxEntryBytes: Int = 64 * 1024 * 1024,
+                               maxTotalBytes: Int = 512 * 1024 * 1024) throws -> [String: Data] {
         guard !paths.isEmpty else { return [:] }
         var found: [String: Data] = [:]
+        var attempted = 0
+        var total = 0
         try walk(url) { entry, read in
             guard paths.contains(entry.path) else { return .skip }
-            found[entry.path] = try read()
+            attempted += 1
+            let budget = min(maxEntryBytes, maxTotalBytes - total)
+            if budget > 0, let data = try? read(budget) {
+                found[entry.path] = data
+                total += data.count
+            }
+            try Task.checkCancellation()
             // Stop as soon as the last wanted path is in hand rather than
             // dragging the reader through the rest of the archive.
-            return found.count == paths.count ? .stop : .skip
+            return attempted == paths.count || total >= maxTotalBytes ? .stop : .skip
         }
         return found
     }
@@ -78,7 +121,8 @@ public enum LibArchive {
     /// reader, the data blocks are skipped without being decompressed.
     private static func walk(
         _ url: URL,
-        body: (Entry, () throws -> Data) throws -> Step
+        allowRaw: Bool = false,
+        body: (Entry, (_ maxBytes: Int) throws -> Data) throws -> Step
     ) throws {
         guard let handle = archive_read_new() else {
             throw QLAllError.malformed("libarchive: could not allocate a reader")
@@ -87,6 +131,9 @@ public enum LibArchive {
 
         archive_read_support_filter_all(handle)
         archive_read_support_format_all(handle)
+        // `format_all` leaves out "raw" on purpose: with it, anything that is
+        // not an archive would list as one entry instead of failing.
+        if allowRaw { archive_read_support_format_raw(handle) }
 
         let opened = url.path.withCString { path in
             archive_read_open_filename(handle, path, blockSize)
@@ -106,9 +153,9 @@ public enum LibArchive {
 
             let entry = makeEntry(raw)
             var consumed = false
-            let step = try body(entry) {
+            let step = try body(entry) { maxBytes in
                 consumed = true
-                return try readData(handle, expecting: entry.size)
+                return try readData(handle, expecting: entry.size, maxBytes: maxBytes)
             }
             if !consumed {
                 archive_read_data_skip(handle)
@@ -155,10 +202,13 @@ public enum LibArchive {
         )
     }
 
-    private static func readData(_ handle: OpaquePointer, expecting size: Int64) throws -> Data {
+    private static func readData(_ handle: OpaquePointer, expecting size: Int64, maxBytes: Int) throws -> Data {
+        if size > maxBytes {
+            throw QLAllError.fileTooLarge(actual: Int(clamping: size), limit: maxBytes)
+        }
         var data = Data()
         if size > 0 {
-            data.reserveCapacity(Int(min(size, 64 * 1024 * 1024)))
+            data.reserveCapacity(Int(size))
         }
         var buffer = [UInt8](repeating: 0, count: blockSize)
         while true {
@@ -168,6 +218,10 @@ public enum LibArchive {
             if read == 0 { break }
             if read < 0 {
                 throw QLAllError.malformed(errorText(handle) ?? "libarchive: read failed")
+            }
+            // The declared size is only a claim; count what actually arrives.
+            guard read <= maxBytes - data.count else {
+                throw QLAllError.fileTooLarge(actual: data.count + read, limit: maxBytes)
             }
             data.append(contentsOf: buffer[0..<read])
         }

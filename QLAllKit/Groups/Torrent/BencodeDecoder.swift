@@ -141,7 +141,8 @@ struct BencodeDecoder {
         guard let lengthText = String(bytes: lengthBytes, encoding: .ascii), let length = Int(lengthText), length >= 0 else {
             throw BencodeError.malformedStringLength
         }
-        guard cursor + length <= bytes.count else { throw BencodeError.truncated }
+        // Subtract rather than add: a length near Int.max would overflow.
+        guard length <= bytes.count - cursor else { throw BencodeError.truncated }
         let stringBytes = bytes[cursor..<(cursor + length)]
         cursor += length
         return Data(stringBytes)

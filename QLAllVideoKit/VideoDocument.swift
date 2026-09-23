@@ -70,8 +70,7 @@ public struct VideoDocument: Sendable {
     /// else claims the type.
     public static func metadata(for url: URL) throws -> (document: VideoDocument, file: MediaFile) {
         let file = try MediaFile(url: url)
-        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
-        let size = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
+        let size = Int64((try? TextFileReader.fileSize(of: url)) ?? 0)
         return (VideoDocument(url: url, info: file.info, fileSize: size), file)
     }
 }
@@ -83,7 +82,7 @@ extension VideoDocument {
     /// `1:47:22` / `4:31` — the QuickTime convention: hours only when present,
     /// minutes never zero-padded at the front.
     public static func timecode(_ seconds: Double) -> String {
-        guard seconds.isFinite, seconds >= 0 else { return "--:--" }
+        guard let seconds = seconds.plausibleSeconds else { return "--:--" }
         let total = Int(seconds.rounded())
         let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60)
         return h > 0

@@ -79,7 +79,7 @@ public enum XHTMLAttributedBuilder {
         func finish() -> NSAttributedString {
             flushText()
             // Collapse the run of blank lines that block elements leave behind.
-            while output.string.hasSuffix("\n\n") {
+            while endsWithNewlines(2) {
                 output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1))
             }
             return output
@@ -198,7 +198,7 @@ public enum XHTMLAttributedBuilder {
             guard !text.isEmpty else { return }
             // A collapsed run that is nothing but a space is only meaningful
             // between two words, never at the start of a block.
-            if text == " ", output.string.isEmpty || output.string.hasSuffix("\n") { return }
+            if text == " ", output.length == 0 || endsWithNewlines(1) { return }
 
             append(text, attributes: inlineAttributes())
         }
@@ -280,10 +280,9 @@ public enum XHTMLAttributedBuilder {
         }
 
         private func bullet() -> String {
-            guard var counter = listCounters.last else { return "• " }
+            guard let counter = listCounters.last else { return "• " }
             if counter == 0 { return "• " }
             listCounters[listCounters.count - 1] = counter + 1
-            defer { counter += 1 }
             return "\(counter). "
         }
 
@@ -293,14 +292,24 @@ public enum XHTMLAttributedBuilder {
             output.append(NSAttributedString(string: string, attributes: attributes))
         }
 
+        /// Whether the output ends in `count` newlines. Reads UTF-16 units off
+        /// the end: `output.string` bridges the whole buffer to a Swift
+        /// String, and doing that per element made a long chapter quadratic.
+        private func endsWithNewlines(_ count: Int) -> Bool {
+            let length = output.length
+            guard length >= count else { return false }
+            let text = output.mutableString
+            return (length - count..<length).allSatisfy { text.character(at: $0) == 0x0A }
+        }
+
         private func breakLine() {
-            guard !output.string.isEmpty, !output.string.hasSuffix("\n") else { return }
+            guard output.length > 0, !endsWithNewlines(1) else { return }
             append("\n", attributes: inlineAttributes())
         }
 
         private func breakParagraph() {
-            guard !output.string.isEmpty else { return }
-            if output.string.hasSuffix("\n\n") { return }
+            guard output.length > 0 else { return }
+            if endsWithNewlines(2) { return }
             breakLine()
             append("\n", attributes: inlineAttributes())
         }

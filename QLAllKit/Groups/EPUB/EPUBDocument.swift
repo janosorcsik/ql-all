@@ -49,7 +49,7 @@ public struct EPUBDocument: Sendable {
     public static let sizeLimit = 256 * 1024 * 1024
 
     public init(url: URL) throws {
-        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)??.intValue ?? 0
+        let size = try TextFileReader.fileSize(of: url)
         if size > Self.sizeLimit {
             throw QLAllError.fileTooLarge(actual: size, limit: Self.sizeLimit)
         }
@@ -57,7 +57,8 @@ public struct EPUBDocument: Sendable {
         // Pass 1 — the container tells us where the package document lives.
         guard let containerData = try LibArchive.extract(
             at: url,
-            paths: ["META-INF/container.xml"]
+            paths: ["META-INF/container.xml"],
+            maxEntryBytes: 1024 * 1024
         )["META-INF/container.xml"] else {
             throw QLAllError.malformed("EPUB: META-INF/container.xml is missing")
         }
@@ -66,7 +67,8 @@ public struct EPUBDocument: Sendable {
         }
 
         // Pass 2 — the package document.
-        guard let opfData = try LibArchive.extract(at: url, paths: [opfPath])[opfPath] else {
+        guard let opfData = try LibArchive.extract(at: url, paths: [opfPath],
+                                                   maxEntryBytes: 16 * 1024 * 1024)[opfPath] else {
             throw QLAllError.malformed("EPUB: \(opfPath) is missing")
         }
         let package = PackageParser.parse(opfData)
@@ -90,7 +92,10 @@ public struct EPUBDocument: Sendable {
         var wanted = Set(spinePaths)
         if let navPath { wanted.insert(navPath) }
         if let coverPath { wanted.insert(coverPath) }
-        let payload = try LibArchive.extract(at: url, paths: wanted)
+        try Task.checkCancellation()
+        let payload = try LibArchive.extract(at: url, paths: wanted,
+                                             maxEntryBytes: 32 * 1024 * 1024,
+                                             maxTotalBytes: 256 * 1024 * 1024)
 
         var chapters: [Chapter] = []
         if let navPath, let navData = payload[navPath] {
@@ -124,7 +129,8 @@ public struct EPUBDocument: Sendable {
         self.chapters = chapters
         self.spine = spinePaths
         self.coverImage = coverPath.flatMap { payload[$0] }
-        self.documents = payload.filter { spinePaths.contains($0.key) }
+        let spineSet = Set(spinePaths)
+        self.documents = payload.filter { spineSet.contains($0.key) }
     }
 
     /// One-line description for the preview header.

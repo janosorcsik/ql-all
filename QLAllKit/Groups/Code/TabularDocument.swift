@@ -35,16 +35,38 @@ public struct TabularDocument: Sendable {
     /// Past this many data rows a table view stops being useful and starts
     /// being a scrollbar exercise.
     public static let rowLimit = 50_000
+    /// Only the head of a bigger file is read; 50,000 rows rarely need more.
+    static let windowBytes = 16 * 1024 * 1024
+    /// One malformed row with a hundred thousand delimiters would otherwise
+    /// widen every row — and the table — to match.
+    static let columnLimit = 512
+    /// A single cell is shown on one line; past this it is a blob, not data.
+    static let cellLimit = 2_000
 
     public init(url: URL) throws {
-        let data = try TextFileReader.data(at: url, limit: Self.sizeLimit)
+        let size = try TextFileReader.fileSize(of: url)
+        guard size > 0 else { throw QLAllError.empty }
+        guard size <= Self.sizeLimit else {
+            throw QLAllError.fileTooLarge(actual: size, limit: Self.sizeLimit)
+        }
+        var windowed = false
+        let data: Data
+        if size > Self.windowBytes {
+            windowed = true
+            data = TextFileReader.droppingRaggedLastLine(
+                try TextFileReader.head(of: url, count: Self.windowBytes))
+        } else {
+            data = try TextFileReader.data(at: url, limit: Self.sizeLimit)
+        }
         guard CodeDocument.looksTextual(data) else { throw QLAllError.notText }
         let decoded = try TextFileReader.decode(data, legacy: .windowsCP1252)
 
         let ext = url.pathExtension.lowercased()
         let delimiter: Character = ext == "tsv" ? "\t" : Self.detectDelimiter(in: decoded.text)
 
-        var parsed = Self.parse(decoded.text, delimiter: delimiter)
+        // Header plus rowLimit data rows, plus one to know there were more.
+        let parse = try Self.parse(decoded.text, delimiter: delimiter, maxRows: Self.rowLimit + 2)
+        var parsed = parse.rows
         // Trailing blank line from a final newline parses as one empty
         // single-cell row; it is not data.
         if let last = parsed.last, last.count == 1, last[0].isEmpty {
@@ -57,7 +79,7 @@ public struct TabularDocument: Sendable {
         // better than a table with a single, pointless column.
         guard columnCount > 1 else { throw QLAllError.unsupported(url.lastPathComponent) }
 
-        var truncated = false
+        var truncated = windowed || parse.stoppedEarly
         if parsed.count > Self.rowLimit {
             truncated = true
             parsed = Array(parsed.prefix(Self.rowLimit))
@@ -76,7 +98,9 @@ public struct TabularDocument: Sendable {
         }
 
         self.columns = columns
-        self.rows = dataRows.map { Row(cells: Self.padded($0, to: columnCount)) }
+        // Not padded: short rows cost nothing, and the table shows a missing
+        // cell as an empty one.
+        self.rows = dataRows.map { Row(cells: $0) }
         self.hasHeader = hasHeader
         self.delimiter = delimiter
         self.isTruncated = truncated
@@ -100,11 +124,16 @@ public struct TabularDocument: Sendable {
     /// first row, so a small sample already settles it.
     private static func detectDelimiter(in text: String) -> Character {
         let sample = text.prefix(4096)
-        var counts: [Character: Int] = [",": 0, ";": 0, "\t": 0]
-        for character in sample where counts[character] != nil {
-            counts[character, default: 0] += 1
+        // An ordered list, not a dictionary: ties must resolve the same way
+        // every launch, and dictionary order is seeded per process.
+        let candidates: [Character] = [",", ";", "\t"]
+        var best: Character = ","
+        var bestCount = 0
+        for candidate in candidates {
+            let count = sample.reduce(0) { $1 == candidate ? $0 + 1 : $0 }
+            if count > bestCount { best = candidate; bestCount = count }
         }
-        return counts.max(by: { $0.value < $1.value })?.key ?? ","
+        return best
     }
 
     // MARK: RFC-4180 parsing
@@ -123,59 +152,88 @@ public struct TabularDocument: Sendable {
     /// This was reported as "CSV doesn't render like TSV" — the specific TSV
     /// test file happened to use bare LF, so it never hit this. Scalars keep
     /// `\r` and `\n` distinct regardless of the file's line-ending style.
-    private static func parse(_ text: String, delimiter: Character) -> [[String]] {
+    ///
+    /// Bounded in every direction a malformed file can push: `maxRows` rows,
+    /// `columnLimit` cells per row, `cellLimit` characters per cell. A quote
+    /// only opens a quoted field at the start of the field — a stray `"` in
+    /// the middle of `5" floppy` is data, not a switch that swallows the rest
+    /// of the file into one cell. A lone `\r` ends a row (classic Mac OS).
+    private static func parse(_ text: String, delimiter: Character,
+                              maxRows: Int) throws -> (rows: [[String]], stoppedEarly: Bool) {
         var rows: [[String]] = []
         var currentRow: [String] = []
-        var currentField = ""
+        var currentField = String.UnicodeScalarView()
+        var fieldLength = 0
+        var fieldStarted = false
         var inQuotes = false
 
         let delimiterScalar = delimiter.unicodeScalars.first!
         var iterator = text.unicodeScalars.makeIterator()
         var pending = iterator.next()
 
+        func append(_ scalar: Unicode.Scalar) {
+            fieldStarted = true
+            fieldLength += 1
+            if fieldLength <= cellLimit {
+                currentField.append(scalar)
+            } else if fieldLength == cellLimit + 1 {
+                currentField.append("…")
+            }
+        }
+        func endField() {
+            if currentRow.count < columnLimit { currentRow.append(String(currentField)) }
+            currentField = String.UnicodeScalarView()
+            fieldLength = 0
+            fieldStarted = false
+        }
+        func endRow() throws -> Bool {
+            endField()
+            rows.append(currentRow)
+            currentRow = []
+            if rows.count % 1024 == 0 { try Task.checkCancellation() }
+            return rows.count >= maxRows
+        }
+
         while let scalar = pending {
             if inQuotes {
                 if scalar == "\"" {
                     let next = iterator.next()
                     if next == "\"" {
-                        currentField.unicodeScalars.append("\"")
+                        append("\"")
                         pending = iterator.next()
                     } else {
                         inQuotes = false
                         pending = next
                     }
-                    continue
                 } else {
-                    currentField.unicodeScalars.append(scalar)
+                    append(scalar)
                     pending = iterator.next()
-                    continue
                 }
+                continue
             }
 
             switch scalar {
-            case "\"":
+            case "\"" where !fieldStarted:
                 inQuotes = true
+                fieldStarted = true
             case delimiterScalar:
-                currentRow.append(currentField)
-                currentField = ""
-            case "\r":
-                break // CRLF: the \n that follows closes the row.
-            case "\n":
-                currentRow.append(currentField)
-                rows.append(currentRow)
-                currentRow = []
-                currentField = ""
+                endField()
+            case "\r", "\n":
+                var next = iterator.next()
+                if scalar == "\r", next == "\n" { next = iterator.next() }
+                if try endRow() { return (rows, next != nil) }
+                pending = next
+                continue
             default:
-                currentField.unicodeScalars.append(scalar)
+                append(scalar)
             }
             pending = iterator.next()
         }
 
-        if !currentField.isEmpty || !currentRow.isEmpty {
-            currentRow.append(currentField)
-            rows.append(currentRow)
+        if fieldStarted || !currentRow.isEmpty {
+            _ = try endRow()
         }
-        return rows
+        return (rows, false)
     }
 
     // MARK: Header detection

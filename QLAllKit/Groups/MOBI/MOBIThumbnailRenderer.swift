@@ -15,11 +15,18 @@ public struct MOBIThumbnailRenderer: ThumbnailRenderer {
     public init() {}
 
     public func plan(url: URL, maximumSize: CGSize, scale: CGFloat) async throws -> ThumbnailPlan {
-        let document = try MOBIDocument(url: url)
+        let document = try MOBIDocument(url: url, includeText: false)
 
+        // Decoded at tile size: covers are often thousands of pixels tall.
+        let maxPixels = Int((max(maximumSize.width, maximumSize.height) * scale).rounded(.up))
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(maxPixels, 1),
+        ]
         guard let data = document.coverImage,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let cover = CGImageSourceCreateImageAtIndex(source, 0, nil)
+              let cover = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
         else {
             throw QLAllError.unsupported("no cover image")
         }

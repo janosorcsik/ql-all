@@ -41,6 +41,8 @@ public struct CodeDocument: Sendable {
     public static let windowBytes = 512 * 1024
     /// `bplist00`
     private static let binaryPlistMagic: [UInt8] = [0x62, 0x70, 0x6C, 0x69, 0x73, 0x74, 0x30, 0x30]
+    /// Largest binary plist converted to XML.
+    private static let binaryPlistLimit = 4 * 1024 * 1024
 
     public init(url: URL) throws {
         let name = url.lastPathComponent
@@ -49,8 +51,7 @@ public struct CodeDocument: Sendable {
         // every folder the user opens.
         guard name != ".DS_Store" else { throw QLAllError.unsupported(name) }
 
-        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
-        let size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
+        let size = try TextFileReader.fileSize(of: url)
         guard size > 0 else { throw QLAllError.empty }
         guard size <= Self.sizeLimit else {
             throw QLAllError.fileTooLarge(actual: size, limit: Self.sizeLimit)
@@ -74,7 +75,7 @@ public struct CodeDocument: Sendable {
                 ? TextFileReader.droppingRaggedFirstLine(
                     try TextFileReader.tail(of: url, count: Self.windowBytes))
                 : TextFileReader.droppingRaggedLastLine(
-                    try Self.head(of: url, count: Self.windowBytes))
+                    try TextFileReader.head(of: url, count: Self.windowBytes))
         } else {
             data = try TextFileReader.data(at: url, limit: Self.sizeLimit)
         }
@@ -82,10 +83,24 @@ public struct CodeDocument: Sendable {
         // A binary property list is text that happens to be stored packed.
         // Xcode's own Quick Look shows the XML; so do we, rather than
         // failing the sniff below and handing the file back.
-        if data.starts(with: Self.binaryPlistMagic),
-           let object = try? PropertyListSerialization.propertyList(from: data, format: nil),
-           let xml = try? PropertyListSerialization.data(fromPropertyList: object, format: .xml, options: 0) {
-            data = xml
+        //
+        // The window would cut a bigger bplist mid-structure, so it is read
+        // whole up to its own limit. The XML is capped too: a bplist can
+        // reference one object many times, and XML spells out every
+        // reference, so a small crafted file can expand without bound.
+        if data.starts(with: Self.binaryPlistMagic), size <= Self.binaryPlistLimit {
+            let whole = truncated ? try TextFileReader.data(at: url, limit: Self.binaryPlistLimit) : data
+            if let object = try? PropertyListSerialization.propertyList(from: whole, format: nil),
+               Self.expandedNodeCount(object, within: 200_000) != nil,
+               let xml = try? PropertyListSerialization.data(fromPropertyList: object, format: .xml, options: 0) {
+                if xml.count > Self.windowBytes {
+                    data = TextFileReader.droppingRaggedLastLine(xml.prefix(Self.windowBytes))
+                    truncated = true
+                } else {
+                    data = xml
+                    truncated = false
+                }
+            }
         }
 
         // Binary sniff. Throwing hands the file back to the system, which is
@@ -118,6 +133,25 @@ public struct CodeDocument: Sendable {
             let ext = url.pathExtension.uppercased()
             self.languageName = ext.isEmpty ? "Text" : ext
         }
+    }
+
+    /// How many nodes `plist` has once every shared reference is spelled
+    /// out — what XML serialisation will produce — or `nil` past `budget`
+    /// or 64 levels deep.
+    private static func expandedNodeCount(_ plist: Any, within budget: Int) -> Int? {
+        var count = 0
+        func visit(_ node: Any, depth: Int) -> Bool {
+            count += 1
+            guard count <= budget, depth <= 64 else { return false }
+            if let array = node as? [Any] {
+                return array.allSatisfy { visit($0, depth: depth + 1) }
+            }
+            if let dictionary = node as? [String: Any] {
+                return dictionary.values.allSatisfy { visit($0, depth: depth + 1) }
+            }
+            return true
+        }
+        return visit(plist, depth: 0) ? count : nil
     }
 
     // MARK: Detection
@@ -167,11 +201,5 @@ public struct CodeDocument: Sendable {
         // strict enough to reject a JPEG, whose high-entropy bytes trip it
         // almost immediately.
         return controls * 20 < bytes.count
-    }
-
-    private static func head(of url: URL, count: Int) throws -> Data {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        return (try handle.read(upToCount: count)) ?? Data()
     }
 }

@@ -52,8 +52,28 @@ public struct VideoChapter: Sendable, Equatable {
 /// Not thread-safe: drive one instance from one task, sequentially.
 public final class MediaFile {
 
-    public let url: URL
     public let info: VideoInfo
+
+    /// Longest the header probe may block on I/O before FFmpeg is told to
+    /// give up. Containers without an index make a generic seek read forward
+    /// through the file, and a network volume can stall any read; the
+    /// packet-level deadline in `frame(at:)` cannot reach inside those calls.
+    private static let openBudget: Duration = .seconds(5)
+
+    /// Read by FFmpeg's interrupt callback, on the thread of whatever
+    /// FFmpeg call is blocking — the same thread that set it.
+    private final class InterruptState {
+        var deadline: ContinuousClock.Instant?
+
+        var shouldAbort: Bool {
+            // The callback runs synchronously inside the caller's task, so
+            // cancelling the preview or thumbnail request reaches FFmpeg too.
+            if Task.isCancelled { return true }
+            if let deadline, ContinuousClock.now >= deadline { return true }
+            return false
+        }
+    }
+    private let interrupt: InterruptState
 
     private var format: UnsafeMutablePointer<AVFormatContext>?
     private let videoIndex: Int32
@@ -63,9 +83,21 @@ public final class MediaFile {
 
     public init(url: URL) throws {
         try TransportStreamGuard.check(url)
-        self.url = url
+        let interrupt = InterruptState()
+        self.interrupt = interrupt
 
-        var format: UnsafeMutablePointer<AVFormatContext>?
+        guard let context = avformat_alloc_context() else {
+            throw QLAllError.malformed("cannot allocate a demuxer")
+        }
+        context.pointee.interrupt_callback.callback = { opaque in
+            guard let opaque else { return 0 }
+            return Unmanaged<InterruptState>.fromOpaque(opaque).takeUnretainedValue().shouldAbort ? 1 : 0
+        }
+        context.pointee.interrupt_callback.opaque = Unmanaged.passUnretained(interrupt).toOpaque()
+        interrupt.deadline = .now + Self.openBudget
+
+        // On failure avformat_open_input frees the context and nils it.
+        var format: UnsafeMutablePointer<AVFormatContext>? = context
         let opened = url.withUnsafeFileSystemRepresentation { path in
             avformat_open_input(&format, path, nil, nil)
         }
@@ -80,6 +112,7 @@ public final class MediaFile {
             avformat_close_input(&self.format)
             throw QLAllError.malformed("cannot read stream info")
         }
+        interrupt.deadline = nil
 
         videoIndex = av_find_best_stream(format, AVMEDIA_TYPE_VIDEO, -1, -1, nil, 0)
         guard videoIndex >= 0 else {
@@ -154,8 +187,20 @@ public final class MediaFile {
                       deadline: ContinuousClock.Instant = .now + .seconds(3)) -> CGImage? {
         guard let format, ContinuousClock.now < deadline, let codec = openDecoder() else { return nil }
         let stream = format.pointee.streams[Int(videoIndex)]!
+        interrupt.deadline = deadline
+        defer { interrupt.deadline = nil }
 
-        let timestamp = Int64(max(0, seconds) / av_q2d(stream.pointee.time_base))
+        // Slot times come from header values a file can set to anything, and
+        // `Int64(Double)` traps out of range; keep them inside the file.
+        var target = max(0, seconds.isFinite ? seconds : 0)
+        if info.duration > 0 { target = min(target, info.duration) }
+        let base = av_q2d(stream.pointee.time_base)
+        guard base > 0, var timestamp = Int64(clamping: target / base) else { return nil }
+        // Stream timestamps are absolute. MPEG-TS/PS routinely start seconds
+        // (broadcast captures: hours) in, and a seek to a time relative to
+        // zero lands before the first packet and snaps to the opening frame.
+        let start = stream.pointee.start_time
+        if start != QLALL_AV_NOPTS_VALUE, start > 0 { timestamp = timestamp.saturatingAdd(start) }
         guard av_seek_frame(format, videoIndex, timestamp, AVSEEK_FLAG_BACKWARD) >= 0 else { return nil }
         avcodec_flush_buffers(codec)
 
@@ -262,6 +307,13 @@ public final class MediaFile {
         if maxWidth > 0, Int(sourceWidth) > maxWidth {
             width = Int32(maxWidth)
             height = max(2, Int32((Double(sourceHeight) * Double(maxWidth) / Double(sourceWidth)).rounded())) & ~1
+        }
+        // A tall, narrow frame slips under the width cap: 16 × 1.8M pixels is
+        // a legal size and 115 MB of BGRA. Bound the height as well.
+        let maxHeight: Int32 = 4096
+        if height > maxHeight {
+            width = max(2, Int32((Double(width) * Double(maxHeight) / Double(height)).rounded())) & ~1
+            height = maxHeight
         }
 
         if scaler == nil || scalerKey != (sourceWidth, sourceHeight, sourceFormat, width) {

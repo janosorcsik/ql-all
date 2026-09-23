@@ -28,6 +28,7 @@ public enum MarkdownAttributedBuilder {
     // MARK: Context
 
     /// Carries the theme and the running list state through the recursion.
+    @MainActor
     private final class Context {
         let theme: Theme
         let baseURL: URL?
@@ -359,9 +360,12 @@ public enum MarkdownAttributedBuilder {
         private func append(table: Markdown.Table, to output: NSMutableAttributedString, indent: Int) {
             var rows: [[String]] = []
             // `cells` is a lazy sequence, so the maps need materialising.
-            rows.append(Array(table.head.cells).map(Self.cellText))
-            for row in table.body.rows {
-                rows.append(Array(row.cells).map(Self.cellText))
+            // Bounded in both directions: the grid is plain text, and a
+            // generated table with thousands of rows or columns would
+            // become hundreds of megabytes of padding.
+            rows.append(Array(table.head.cells.prefix(Self.maxTableColumns)).map(Self.cellText))
+            for row in table.body.rows.prefix(Self.maxTableRows) {
+                rows.append(Array(row.cells.prefix(Self.maxTableColumns)).map(Self.cellText))
             }
             guard rows.contains(where: { !$0.isEmpty }) else { return }
 
@@ -439,13 +443,22 @@ public enum MarkdownAttributedBuilder {
         ///
         /// Cells legitimately contain `<br>` and soft breaks; left in, a newline
         /// inside a cell would shear the whole grid apart.
+        ///
+        /// Capped at `maxCellCharacters`: a cell holding a base64 data URI
+        /// would otherwise wrap into thousands of grid lines.
         private static func cellText(_ cell: Markdown.Table.Cell) -> String {
-            cell.plainText
+            let text = cell.plainText
                 .replacingOccurrences(of: "\r", with: " ")
                 .replacingOccurrences(of: "\n", with: " ")
                 .replacingOccurrences(of: "\t", with: " ")
                 .trimmingCharacters(in: .whitespaces)
+            guard text.count > maxCellCharacters else { return text }
+            return String(text.prefix(maxCellCharacters)) + "…"
         }
+
+        private static let maxTableRows = 2_000
+        private static let maxTableColumns = 24
+        private static let maxCellCharacters = 500
 
         private static let tableSeparator = "  │  "
         private static let tableRule = "──┼──"
@@ -471,13 +484,30 @@ public enum MarkdownAttributedBuilder {
         /// columns too — a `Yes`/`No` column has nothing to give. Taking from
         /// whichever column is currently widest leaves the short ones intact and
         /// wraps only the prose that made the table too wide in the first place.
+        ///
+        /// Done as one cap rather than one character at a time: find the
+        /// largest width `c` such that capping every column at `c` fits, then
+        /// hand the leftover characters to the columns that were capped. Same
+        /// result as the loop it replaced, without its width × columns cost.
         private static func shrink(_ widths: inout [Int], toFit budget: Int) {
+            guard widths.reduce(0, +) > budget, let widest = widths.max() else { return }
             let floorWidth = max(3, min(8, budget / max(widths.count, 1)))
-            while widths.reduce(0, +) > budget {
-                guard let widest = widths.indices.max(by: { widths[$0] < widths[$1] }),
-                      widths[widest] > floorWidth
-                else { break }
-                widths[widest] -= 1
+            func total(_ cap: Int) -> Int { widths.reduce(0) { $0 + min($1, cap) } }
+            var low = floorWidth, high = widest
+            while low < high {
+                let mid = (low + high + 1) / 2
+                if total(mid) <= budget { low = mid } else { high = mid - 1 }
+            }
+            let cap = low
+            var spare = budget - total(cap)
+            for index in widths.indices {
+                let capped = min(widths[index], cap)
+                if widths[index] > cap, spare > 0 {
+                    widths[index] = capped + 1
+                    spare -= 1
+                } else {
+                    widths[index] = capped
+                }
             }
         }
 
@@ -489,21 +519,27 @@ public enum MarkdownAttributedBuilder {
             var lines: [String] = []
             var current = ""
 
-            func place(_ word: String) {
-                var rest = word
-                while rest.count > width {
-                    lines.append(String(rest.prefix(width)))
-                    rest = String(rest.dropFirst(width))
+            var currentCount = 0
+
+            // Walks characters once. Re-slicing a String with `dropFirst`
+            // per line made one long unbroken word quadratic.
+            func place(_ word: [Character]) {
+                var start = 0
+                while word.count - start > width {
+                    lines.append(String(word[start..<(start + width)]))
+                    start += width
                 }
-                current = rest
+                current = String(word[start...])
+                currentCount = word.count - start
             }
 
             for word in text.split(separator: " ", omittingEmptySubsequences: true) {
-                let word = String(word)
+                let word = Array(word)
                 if current.isEmpty {
                     place(word)
-                } else if current.count + 1 + word.count <= width {
-                    current += " " + word
+                } else if currentCount + 1 + word.count <= width {
+                    current += " " + String(word)
+                    currentCount += 1 + word.count
                 } else {
                     lines.append(current)
                     place(word)

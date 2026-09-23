@@ -48,7 +48,9 @@ public struct MOBIDocument: Sendable {
     /// memory the way a 64 MB+ limit would for the Code group's plain text.
     public static let sizeLimit = 128 * 1024 * 1024
 
-    public init(url: URL) throws {
+    /// `includeText: false` skips decompressing the book, for callers that
+    /// only want the metadata and cover (the thumbnail).
+    public init(url: URL, includeText: Bool = true) throws {
         let data = try TextFileReader.data(at: url, limit: Self.sizeLimit)
         guard data.count > 78 else {
             throw QLAllError.malformed("file too small to be a Palm database")
@@ -199,11 +201,16 @@ public struct MOBIDocument: Sendable {
 
         var htmlText = Data()
         var isReadable = false
-        let isHuffCdic = compression == 17480
+        // 1 is uncompressed and 2 is PalmDOC; 17480 is HUFF/CDIC, and any
+        // other value is a format this decoder does not know — showing its
+        // bytes as text would be garbage.
+        let isKnownCompression = compression == 1 || compression == 2
         let isEncrypted = encryptionType != 0
 
-        if !isHuffCdic, !isEncrypted, recordCount > 0 {
-            var remaining = Int(textLength)
+        if includeText, isKnownCompression, !isEncrypted, recordCount > 0 {
+            // textLength is a 32-bit claim from the file; the records it can
+            // actually come from bound it far more tightly.
+            var remaining = min(Int(textLength), Int(recordCount) * Int(recordSize), data.count * 8)
             var buffer = Data()
             buffer.reserveCapacity(remaining)
 
