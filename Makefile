@@ -27,7 +27,7 @@ SIGN_ARGS := CODE_SIGN_IDENTITY="-" CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=""
 COMPETING_EXTENSIONS := org.m0k.transmission.QuickLookExtension
 
 .DEFAULT_GOAL := help
-.PHONY: help bootstrap generate resolve build dist install uninstall reload status logs enable disable clean distclean preview finder-test icon
+.PHONY: help bootstrap generate resolve test build dist install uninstall reload status logs enable disable clean distclean preview finder-test icon
 
 help: ## Show this help
 	@echo "ql-all $(VERSION)"
@@ -84,6 +84,16 @@ build: generate ## Build + archive (Release, ad-hoc signed)
 	@echo ""
 	@echo "==> $(APP_IN_ARCH)"
 	@ls -1 "$(APP_IN_ARCH)/Contents/PlugIns" 2>/dev/null || echo "!! no PlugIns embedded"
+
+## Only the frameworks and the test bundle are built, never the app, so the
+## run registers no extensions with Launch Services.
+test: generate ## Run the parser unit tests (malformed and hostile input)
+	xcodebuild test \
+	  -project "$(XCODEPROJ)" \
+	  -scheme QLAllKitTests \
+	  -destination 'platform=macOS,arch=arm64' \
+	  -onlyUsePackageVersionsFromResolvedFile \
+	  $(SIGN_ARGS)
 
 ## A zip you can carry to another Apple Silicon Mac: the app plus an
 ## install.sh that does what `make install` does, without Xcode. Ad-hoc

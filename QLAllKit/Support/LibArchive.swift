@@ -130,10 +130,19 @@ public enum LibArchive {
         defer { archive_read_free(handle) }
 
         archive_read_support_filter_all(handle)
-        archive_read_support_format_all(handle)
-        // `format_all` leaves out "raw" on purpose: with it, anything that is
-        // not an archive would list as one entry instead of failing.
-        if allowRaw { archive_read_support_format_raw(handle) }
+        if allowRaw {
+            // A lone compressed stream: a tar or cpio if it turns out to hold
+            // one, otherwise the single file. Not `format_all`: its mtree
+            // reader claims ordinary text as an mtree spec and lists the
+            // file's words as entries. `format_all` leaves raw out on purpose
+            // everywhere else — with it, anything that is not an archive
+            // would list as one entry instead of failing.
+            archive_read_support_format_tar(handle)
+            archive_read_support_format_cpio(handle)
+            archive_read_support_format_raw(handle)
+        } else {
+            archive_read_support_format_all(handle)
+        }
 
         let opened = url.path.withCString { path in
             archive_read_open_filename(handle, path, blockSize)

@@ -322,7 +322,7 @@ private enum PackageParser {
 
 // MARK: - Navigation (EPUB 3 nav / EPUB 2 NCX)
 
-private enum NavigationParser {
+enum NavigationParser {
     static func parseNav(_ data: Data, base: String) -> [EPUBDocument.Chapter] {
         let delegate = NavDelegate(base: base)
         let parser = XMLParser(data: data)

@@ -471,7 +471,35 @@ targets:
       - sdk: QuickLookThumbnailing.framework
         link: true
 
+  # -------------------------------------------------------------------------
+  # Unit tests for the parsers. Every one of them reads files someone else
+  # wrote, so the tests are mostly malformed and hostile input. Runs without
+  # building the app, so no extension gets registered with Launch Services.
+  # -------------------------------------------------------------------------
+  QLAllKitTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - Tests/QLAllKitTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.local.qlall.QLAllKitTests
+        GENERATE_INFOPLIST_FILE: true
+        ENABLE_APP_SANDBOX: false
+        CODE_SIGN_ENTITLEMENTS: ""
+    dependencies:
+      - target: QLAllKit
+      - target: QLAllVideoKit
+
 schemes:
+  QLAllKitTests:
+    build:
+      targets:
+        QLAllKitTests: [test]
+    test:
+      config: Debug
+      targets:
+        - QLAllKitTests
   QLAll:
     build:
       targets:
