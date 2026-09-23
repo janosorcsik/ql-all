@@ -234,9 +234,11 @@ public final class MediaFile {
         }
         context.pointee.pkt_timebase = stream.pointee.time_base
         // Frame threading is wasted on one picture; slice threading helps
-        // H.264/HEVC keyframes and costs nothing to ask for.
+        // H.264/HEVC keyframes and costs nothing to ask for. Capped rather
+        // than 0 (one per core): Finder asks for many tiles at once, and every
+        // decoder spawning a full set of threads oversubscribes the machine.
         context.pointee.thread_type = FF_THREAD_SLICE
-        context.pointee.thread_count = 0
+        context.pointee.thread_count = 4
         // A thumbnail can be wrong in a corner; it cannot be late. Skipping
         // the deblocking filter on a single keyframe is invisible at tile size.
         context.pointee.flags2 |= AV_CODEC_FLAG2_FAST

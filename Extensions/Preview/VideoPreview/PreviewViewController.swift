@@ -29,6 +29,9 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
     private static let compactHeight: CGFloat = 160
     private var stillView: NSImageView?
     private var stillTask: Task<Void, Never>?
+    /// Set when no still could be decoded, so every later layout pass does not
+    /// start another multi-second attempt at the same file.
+    private var stillFailed = false
 
     private let log = QLAllLog.preview(.video)
 
@@ -52,8 +55,8 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
 
         // Header-only probe + chapter list; throws for `.ts` TypeScript and for
         // anything FFmpeg cannot open, which hands the file back to the system.
-        let header = try ContactSheetLoader.prepare(url: url)
-        guard !Task.isCancelled else { return }
+        let header = try await ContactSheetLoader.prepare(url: url)
+        guard !Task.isCancelled, currentURL == url else { return }
 
         let sheet = ContactSheetView(url: url, header: header)
         sheet.translatesAutoresizingMaskIntoConstraints = false
@@ -73,6 +76,13 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
     }
 
     // MARK: - Lifecycle
+
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        // A controller Quick Look shows again without a new prepare call
+        // resumes the frames it stopped decoding when it went away.
+        updateCompactMode()
+    }
 
     override func viewDidDisappear() {
         super.viewDidDisappear()
@@ -98,6 +108,9 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
     private func updateCompactMode() {
         guard sheet != nil else { return }
         if isCompact {
+            // A hidden grid would otherwise keep decoding ten frames next to
+            // the one the still needs.
+            sheet?.cancel()
             sheet?.isHidden = true
             showStillFrame()
         } else {
@@ -105,6 +118,7 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
             stillTask = nil
             stillView?.isHidden = true
             sheet?.isHidden = false
+            sheet?.resume()
         }
     }
 
@@ -113,7 +127,7 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
             stillView.isHidden = false
             return
         }
-        guard stillTask == nil, let url = currentURL else { return }
+        guard stillTask == nil, !stillFailed, let url = currentURL else { return }
 
         if stillView == nil {
             let imageView = NSImageView()
@@ -137,13 +151,17 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
             guard !Task.isCancelled, let self, self.isCompact else { return }
             let image = await Self.renderStill(url: url)
             guard !Task.isCancelled else { return }
+            if image == nil { self.stillFailed = true }
             self.stillView?.image = image
             self.stillView?.isHidden = !self.isCompact
             self.stillTask = nil
         }
     }
 
-    /// Same frame the Finder icon shows, at 1280 pt wide.
+    /// Same frame the Finder icon shows, at 1280 pt wide. `@concurrent`:
+    /// without it this would run on the caller's executor — the main actor —
+    /// and the FFmpeg seek-and-decode would freeze the panel.
+    @concurrent
     private nonisolated static func renderStill(url: URL) async -> NSImage? {
         let scale: CGFloat = 2
         guard let plan = try? await VideoThumbnailRenderer().plan(
@@ -172,5 +190,6 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
         stillTask = nil
         stillView?.removeFromSuperview()
         stillView = nil
+        stillFailed = false
     }
 }

@@ -17,7 +17,7 @@ public final class ArchivePreviewRenderer: PreviewRenderer {
     public init() {}
 
     public func prepare(url: URL) async throws -> PreviewContent {
-        let document = try ArchiveDocument(url: url)
+        let document = try await parseOffMain { try ArchiveDocument(url: url) }
         let view = ArchiveListingView(document: document, theme: theme)
         return PreviewContent(view: view, preferredSize: PreviewContent.documentSize)
     }

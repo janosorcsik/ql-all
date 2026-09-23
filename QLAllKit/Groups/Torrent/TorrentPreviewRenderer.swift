@@ -20,7 +20,7 @@ public final class TorrentPreviewRenderer: PreviewRenderer {
     public init() {}
 
     public func prepare(url: URL) async throws -> PreviewContent {
-        let document = try TorrentDocument(url: url)
+        let document = try await parseOffMain { try TorrentDocument(url: url) }
         let view = TorrentListingView(document: document, theme: theme)
         return PreviewContent(view: view, preferredSize: PreviewContent.documentSize)
     }

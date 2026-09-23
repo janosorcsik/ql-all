@@ -12,6 +12,7 @@ import QLAllKit
 public final class ContactSheetView: NSView {
 
     private let header: ContactSheetLoader.Header
+    private let url: URL
     private var items: [Item]
     private let strip = NSCollectionView()
     private let stripScroll = NSScrollView()
@@ -41,6 +42,7 @@ public final class ContactSheetView: NSView {
 
     public init(url: URL, header: ContactSheetLoader.Header) {
         self.header = header
+        self.url = url
         var items: [Item] = header.plan.slots.enumerated().map { index, slot in
             Item(caption: Self.caption(for: slot, index: index, plan: header.plan), image: nil)
         }
@@ -57,13 +59,22 @@ public final class ContactSheetView: NSView {
         buildStage()
         buildSplitAndHeader()
         if header.coverArt != nil { select(0) }
-        startLoading(url: url)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     deinit { loadTask?.cancel() }
+
+    /// Starts decoding the frames that are still missing. Nothing is decoded
+    /// until the sheet is actually shown, and a sheet whose decode was
+    /// cancelled when the panel went away picks up where it stopped.
+    public func resume() {
+        guard loadTask == nil else { return }
+        let missing = items.indices.filter { items[$0].image == nil }.map { $0 - slotOffset }
+        guard !missing.isEmpty else { return }
+        startLoading(slots: Set(missing))
+    }
 
     /// Stops decoding. Call when the panel goes away; the view may outlive it.
     public func cancel() {
@@ -177,17 +188,19 @@ public final class ContactSheetView: NSView {
 
     // MARK: Loading
 
-    private func startLoading(url: URL) {
+    private func startLoading(slots: Set<Int>) {
         let plan = header.plan
+        let url = url
+        let isFirstRun = slots.count == plan.slots.count
         loadTask = Task { [weak self] in
             var delivered = 0
-            for await frame in ContactSheetLoader.frames(url: url, plan: plan) {
+            for await frame in ContactSheetLoader.frames(url: url, plan: plan, only: slots) {
                 guard !Task.isCancelled, let self else { return }
                 self.deliver(frame.image, toSlot: frame.index)
                 delivered += 1
             }
             guard !Task.isCancelled, let self else { return }
-            if delivered == 0, self.header.coverArt == nil {
+            if isFirstRun, delivered == 0, self.header.coverArt == nil {
                 // Every seek failed: a broken index or a codec this build does
                 // not carry. Say so instead of leaving ten grey boxes.
                 self.summaryLabel?.stringValue += "  ·  no decodable frames"
@@ -358,7 +371,9 @@ private final class Tile: NSCollectionViewItem {
             context.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1, 0.32, 1)
             picture.animator().alphaValue = 1
         }, completionHandler: {
-            picture.layer?.backgroundColor = NSColor.black.cgColor
+            MainActor.assumeIsolated {
+                picture.layer?.backgroundColor = NSColor.black.cgColor
+            }
         })
     }
 

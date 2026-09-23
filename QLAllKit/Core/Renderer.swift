@@ -44,6 +44,22 @@ public protocol PreviewRenderer: AnyObject {
     func prepare(url: URL) async throws -> PreviewContent
 }
 
+/// Runs a synchronous parse off the main actor.
+///
+/// `prepare(url:)` is main-actor isolated, so a document built directly in it
+/// blocks the panel for as long as the parse takes, and Quick Look's
+/// cancellation cannot reach it. `@concurrent` keeps this a child of the
+/// preview's task — cancelling the request cancels the parse — while moving
+/// the work onto the global executor. Only view construction should remain on
+/// the main actor.
+@concurrent
+public func parseOffMain<T: Sendable>(_ parse: @Sendable () throws -> T) async throws -> T {
+    try Task.checkCancellation()
+    let result = try parse()
+    try Task.checkCancellation()
+    return result
+}
+
 /// Conform when a preview view owns something that must stop the instant it
 /// stops being the active preview — playback, a timer, a file handle — rather
 /// than waiting to notice its window went away.

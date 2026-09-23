@@ -42,6 +42,16 @@ open class ThumbnailHostProvider: QLThumbnailProvider {
         fatalError("ThumbnailHostProvider subclass must override `makeRenderer()`")
     }
 
+    /// Where every request's parse and decode runs.
+    ///
+    /// Renderers do synchronous work — FFmpeg seek-and-decode, MOBI
+    /// decompression — inside their `async` plan. On the default executor that
+    /// blocks Swift's cooperative pool, which has one thread per core, and a
+    /// Finder window full of videos can take every one of them. A bounded
+    /// queue of its own keeps the pool free and caps how many tiles decode
+    /// at once.
+    private static let executor = BoundedTaskExecutor(label: "dev.local.qlall.thumbnail", width: 3)
+
     // MARK: QLThumbnailProvider
 
     open override func provideThumbnail(
@@ -68,7 +78,7 @@ open class ThumbnailHostProvider: QLThumbnailProvider {
         // another queue. Calling it exactly once, from one task, is safe.
         nonisolated(unsafe) let complete = handler
 
-        Task {
+        Task(executorPreference: Self.executor) {
         do {
             let plan = try await renderer.plan(
                 url: url,
@@ -105,5 +115,24 @@ open class ThumbnailHostProvider: QLThumbnailProvider {
             complete(nil, error)
         }
         }
+    }
+}
+
+/// A task executor backed by an `OperationQueue` of fixed width, for work
+/// that blocks its thread.
+final class BoundedTaskExecutor: TaskExecutor, @unchecked Sendable {
+    private let queue: OperationQueue
+
+    init(label: String, width: Int) {
+        queue = OperationQueue()
+        queue.name = label
+        queue.qualityOfService = .userInitiated
+        queue.maxConcurrentOperationCount = width
+    }
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let job = UnownedJob(job)
+        let executor = asUnownedTaskExecutor()
+        queue.addOperation { job.runSynchronously(on: executor) }
     }
 }

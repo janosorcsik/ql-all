@@ -9,7 +9,7 @@ public final class NFOPreviewRenderer: PreviewRenderer {
     public init() {}
 
     public func prepare(url: URL) async throws -> PreviewContent {
-        let document = try NFODocument(url: url)
+        let document = try await parseOffMain { try NFODocument(url: url) }
 
         let attributed = MonospaceText.attributed(lines: document.lines, theme: theme)
         // No wrapping: ASCII art has hard columns, and a wrapped line destroys it.

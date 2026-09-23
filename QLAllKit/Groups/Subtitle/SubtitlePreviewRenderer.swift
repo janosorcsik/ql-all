@@ -15,7 +15,7 @@ public final class SubtitlePreviewRenderer: PreviewRenderer {
     public init() {}
 
     public func prepare(url: URL) async throws -> PreviewContent {
-        let document = try SubtitleDocument(url: url)
+        let document = try await parseOffMain { try SubtitleDocument(url: url) }
         let view = SubtitleTableView(document: document, theme: theme)
         return PreviewContent(view: view, preferredSize: PreviewContent.documentSize)
     }

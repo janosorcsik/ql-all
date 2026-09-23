@@ -20,8 +20,12 @@ public enum ContactSheetLoader {
         public let coverArt: CGImage?
     }
 
-    /// Probes the container and decides the frames. Cheap: header only.
-    public static func prepare(url: URL) throws -> Header {
+    /// Probes the container and decides the frames. Header only, but still
+    /// file I/O that can be slow on a network volume, so it runs off the main
+    /// actor and stays cancellable.
+    @concurrent
+    public static func prepare(url: URL) async throws -> Header {
+        try Task.checkCancellation()
         let (document, file) = try VideoDocument.metadata(for: url)
         let plan = ContactSheetPlan.make(duration: document.duration, chapters: file.info.chapters)
         let aspect: CGFloat
@@ -45,13 +49,15 @@ public enum ContactSheetLoader {
 
     /// Yields frames as they decode, in slot order. Frames that cannot be
     /// decoded are skipped, not retried: a hole is better than a stall.
-    public static func frames(url: URL, plan: ContactSheetPlan) -> AsyncStream<Frame> {
+    /// `only` restricts the run to those slot indices (a resumed sheet).
+    public static func frames(url: URL, plan: ContactSheetPlan, only: Set<Int>? = nil) -> AsyncStream<Frame> {
         AsyncStream { continuation in
             let task = Task.detached(priority: .userInitiated) {
                 defer { continuation.finish() }
                 guard let file = try? MediaFile(url: url) else { return }
                 for (index, slot) in plan.slots.enumerated() {
                     if Task.isCancelled { return }
+                    if let only, !only.contains(index) { continue }
                     // Per-frame budget; the whole sheet is bounded by count × this.
                     let deadline = ContinuousClock.now + .seconds(2)
                     // Tiles top out around 320 pt wide; 640 px covers Retina.

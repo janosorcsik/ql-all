@@ -19,12 +19,12 @@ public final class EPUBPreviewRenderer: PreviewRenderer {
         // not zip) so they get their own document type and reader view.
         let ext = url.pathExtension.lowercased()
         if ["mobi", "azw", "azw3", "prc"].contains(ext) {
-            let document = try MOBIDocument(url: url)
+            let document = try await parseOffMain { try MOBIDocument(url: url) }
             let view = MOBIReaderView(document: document, theme: theme)
             return PreviewContent(view: view, preferredSize: PreviewContent.documentSize)
         }
 
-        let document = try EPUBDocument(url: url)
+        let document = try await parseOffMain { try EPUBDocument(url: url) }
         let view = EPUBReaderView(document: document, theme: theme)
         return PreviewContent(view: view, preferredSize: PreviewContent.documentSize)
     }
@@ -216,13 +216,16 @@ final class EPUBReaderView: ThemedBackgroundView {
         // prose (title/copyright pages are short, so ask for a few hundred
         // characters), falling back to the first spine item if nothing has.
         guard let fallback = document.spine.first else { return }
+        var probed: (path: String, rendered: XHTMLAttributedBuilder.Rendered)?
         let first = document.spine.prefix(8).first { path in
             guard let data = document.documents[path] else { return false }
             let rendered = XHTMLAttributedBuilder.build(data, theme: theme)
+            probed = (path, rendered)
             let text = rendered.text.string.trimmingCharacters(in: .whitespacesAndNewlines)
             return text.count >= 400
         } ?? fallback
-        show(path: first, fragment: nil)
+        // The probe already built the chosen chapter; do not build it twice.
+        show(path: first, fragment: nil, prebuilt: probed?.path == first ? probed?.rendered : nil)
 
         // Highlight the TOC entry pointing at that document, if there is one.
         var match: Node?
@@ -239,12 +242,15 @@ final class EPUBReaderView: ThemedBackgroundView {
         }
     }
 
-    private func show(path: String, fragment: String?) {
+    private func show(path: String, fragment: String?,
+                      prebuilt: XHTMLAttributedBuilder.Rendered? = nil) {
         if renderedPath != path {
             renderedPath = path
 
             let rendered: XHTMLAttributedBuilder.Rendered?
-            if let data = document.documents[path] {
+            if let prebuilt {
+                rendered = prebuilt
+            } else if let data = document.documents[path] {
                 rendered = XHTMLAttributedBuilder.build(data, theme: theme)
             } else {
                 rendered = nil

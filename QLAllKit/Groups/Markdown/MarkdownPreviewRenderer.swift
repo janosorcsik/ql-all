@@ -17,7 +17,7 @@ public final class MarkdownPreviewRenderer: PreviewRenderer {
     public init() {}
 
     public func prepare(url: URL) async throws -> PreviewContent {
-        let document = try MarkdownDocument(url: url)
+        let document = try await parseOffMain { try MarkdownDocument(url: url) }
         // The file's own URL is the base for relative links, so `[docs](docs/x.md)`
         // in a README resolves to the neighbouring file and can be clicked.
         let view = MarkdownReaderView(document: document, theme: theme, baseURL: url)
