@@ -343,12 +343,91 @@ public enum MarkdownAttributedBuilder {
             }
         }
 
-        /// Tables become a monospaced, column-aligned block.
+        /// Tables are drawn as an image (`MarkdownTableImage`) when they fit;
+        /// the monospaced grid below is the fallback for the rest.
+        private func append(table: Markdown.Table, to output: NSMutableAttributedString, indent: Int) {
+            guard let attachment = tableAttachment(for: table, indent: indent) else {
+                appendTextGrid(table: table, to: output, indent: indent)
+                return
+            }
+            let paragraph = baseParagraph(indent: indent)
+            paragraph.paragraphSpacingBefore = bodySize * 0.4
+            paragraph.paragraphSpacing = bodySize * 0.7
+            // The multiple scales the whole line, image included, and opened
+            // a gap above the table as tall as a third of the table itself.
+            paragraph.lineHeightMultiple = 1
+            let run = NSMutableAttributedString(attachment: attachment)
+            run.addAttribute(.paragraphStyle, value: paragraph,
+                             range: NSRange(location: 0, length: run.length))
+            output.append(run)
+            output.append(newline())
+        }
+
+        /// `nil` for tables too long, too many columns wide, or too wide to
+        /// fit without breaking words.
+        private func tableAttachment(for table: Markdown.Table, indent: Int) -> NSTextAttachment? {
+            let bodyRows = Array(table.body.rows.prefix(Self.maxImageTableRows + 1))
+            guard bodyRows.count <= Self.maxImageTableRows else { return nil }
+
+            let header = Array(table.head.cells)
+            let body = bodyRows.map { Array($0.cells) }
+            let columns = max(header.count, body.map(\.count).max() ?? 0)
+            guard columns > 0, columns <= Self.maxTableColumns else { return nil }
+
+            let size = bodySize - 1
+            let colour = theme.foreground.nsColor
+            let headerStyle = InlineStyle(size: size, weight: .semibold, color: colour)
+            let bodyStyle = InlineStyle(size: size, weight: .regular, color: colour)
+            func render(_ cells: [Markdown.Table.Cell], _ style: InlineStyle) -> [NSAttributedString] {
+                let rendered = cells.prefix(columns).map { tableCell($0, style: style) }
+                return rendered + Array(repeating: NSAttributedString(), count: columns - rendered.count)
+            }
+            let rows = [render(header, headerStyle)] + body.map { render($0, bodyStyle) }
+
+            var alignments = Array(table.columnAlignments.prefix(columns))
+            alignments += Array(repeating: nil, count: columns - alignments.count)
+
+            let font = NSFont.systemFont(ofSize: size)
+            let style = MarkdownTableImage.Style(
+                border: theme.secondary.withAlpha(0.35).nsColor,
+                headerFill: theme.foreground.withAlpha(0.05).nsColor,
+                lineHeight: ceil(font.ascender - font.descender + font.leading)
+            )
+            guard let image = MarkdownTableImage.render(
+                rows: rows, alignments: alignments,
+                availableWidth: Self.tableWidth - CGFloat(indent) * 22, style: style
+            ) else { return nil }
+
+            let attachment = NSTextAttachment()
+            attachment.image = image
+            attachment.bounds = CGRect(origin: .zero, size: image.size)
+            return attachment
+        }
+
+        /// One cell with its inline formatting, ready to be drawn. Links are
+        /// stripped of their click target: inside an image nothing is
+        /// clickable, and a tooltip that never shows is just noise.
+        private func tableCell(_ cell: Markdown.Table.Cell, style: InlineStyle) -> NSAttributedString {
+            let text = inline(of: cell, style: style)
+            let whole = NSRange(location: 0, length: text.length)
+            text.removeAttribute(.link, range: whole)
+            text.removeAttribute(.toolTip, range: whole)
+            if text.length > Self.maxCellCharacters {
+                // Cut on a grapheme boundary so an emoji is not split in half.
+                let cut = (text.string as NSString)
+                    .rangeOfComposedCharacterSequence(at: Self.maxCellCharacters).location
+                let tail = NSRange(location: cut, length: text.length - cut)
+                text.replaceCharacters(in: tail, with: "…")
+            }
+            return text
+        }
+
+        /// Tables as a monospaced, column-aligned block.
         ///
         /// TextKit has no table layout: `NSTextTable` exists but only works
         /// through the RTF importer and lays out badly in a plain text view.
-        /// A fixed-pitch grid is honest, always aligns, and survives being
-        /// copied out to the clipboard.
+        /// A fixed-pitch grid can hard-wrap anything, so it takes the tables
+        /// the image cannot draw.
         ///
         /// The grid is laid out to a character budget derived from the preview's
         /// actual width. Sizing every column to its widest cell and letting the
@@ -357,7 +436,7 @@ public enum MarkdownAttributedBuilder {
         /// scrollable — it is simply gone. So columns are squeezed widest-first
         /// until the row fits, and the cells that were squeezed wrap onto extra
         /// physical lines inside their column.
-        private func append(table: Markdown.Table, to output: NSMutableAttributedString, indent: Int) {
+        private func appendTextGrid(table: Markdown.Table, to output: NSMutableAttributedString, indent: Int) {
             var rows: [[String]] = []
             // `cells` is a lazy sequence, so the maps need materialising.
             // Bounded in both directions: the grid is plain text, and a
@@ -457,6 +536,7 @@ public enum MarkdownAttributedBuilder {
         }
 
         private static let maxTableRows = 2_000
+        private static let maxImageTableRows = 300
         private static let maxTableColumns = 24
         private static let maxCellCharacters = 500
 
