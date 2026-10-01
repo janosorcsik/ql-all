@@ -1,5 +1,6 @@
 import CFFmpeg
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 import QLAllKit
@@ -45,9 +46,10 @@ public struct VideoChapter: Sendable, Equatable {
 /// One open container: metadata, cover art, and single-frame decoding.
 ///
 /// This is the whole of the project's FFmpeg surface — `avformat` to demux,
-/// `avcodec` to decode one frame, `swscale` to turn it into BGRA. Nothing
-/// plays, so there is no clock, no audio, no queue. Opening probes the header
-/// (a few milliseconds); the decoder is only created on the first `frame(at:)`.
+/// `avcodec` to decode one frame, `swscale` to turn it into BGRA or
+/// X2RGB10LE for HDR. Nothing plays, so there is no clock, no audio, no
+/// queue. Opening probes the header (a few milliseconds); the decoder is
+/// only created on the first `frame(at:)`.
 ///
 /// Not thread-safe: drive one instance from one task, sequentially.
 public final class MediaFile {
@@ -79,12 +81,16 @@ public final class MediaFile {
     private let videoIndex: Int32
     private var codec: UnsafeMutablePointer<AVCodecContext>?
     private var scaler: UnsafeMutablePointer<SwsContext>?
+    /// What the current scaler was built for; it is rebuilt when any of it changes.
     private var scalerKey: (Int32, Int32, Int32, Int32) = (0, 0, 0, 0)
+    private var scalerIsHDR: Bool = false
 
     public init(url: URL) throws {
         try TransportStreamGuard.check(url)
         let interrupt = InterruptState()
         self.interrupt = interrupt
+
+        FFmpegLog.install()
 
         guard let context = avformat_alloc_context() else {
             throw QLAllError.malformed("cannot allocate a demuxer")
@@ -131,18 +137,44 @@ public final class MediaFile {
 
     // MARK: Cover art
 
-    /// Embedded artwork (an attached-picture stream), decoded via ImageIO and
-    /// downsampled at decode time to at most `maxPixels` on the long edge —
-    /// posters in the wild are routinely 3000 px, the tile is 256.
+    /// Most bytes of artwork worth handing to ImageIO; a poster is well under
+    /// this, and the size comes from a header the file controls.
+    private static let maxCoverBytes = 32 << 20
+
+    /// Embedded artwork, decoded via ImageIO and downsampled at decode time to
+    /// at most `maxPixels` on the long edge — posters in the wild are routinely
+    /// 3000 px, the tile is 256.
+    ///
+    /// Two places hold it: an attached-picture stream (MP4, MP3, most Matroska
+    /// demuxers) and, depending on the FFmpeg version, a Matroska attachment
+    /// stream whose bytes sit in the codec extradata. A file can carry several
+    /// (`cover.jpg`, `cover_land.jpg`, `small_cover.jpg`); the landscape one
+    /// suits a video panel best, so candidates are tried by filename priority
+    /// and, within a priority, in file order.
     public func coverArt(maxPixels: Int = 2048) -> CGImage? {
         guard let format else { return nil }
+        var candidates: [(priority: Int, index: Int, data: Data)] = []
         for index in 0..<Int(format.pointee.nb_streams) {
-            guard let stream = format.pointee.streams[index],
-                  stream.pointee.disposition & AV_DISPOSITION_ATTACHED_PIC != 0 else { continue }
-            let packet = stream.pointee.attached_pic
-            guard let bytes = packet.data, packet.size > 0 else { continue }
-            let data = Data(bytes: bytes, count: Int(packet.size))
-            guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { continue }
+            guard let stream = format.pointee.streams[index] else { continue }
+            let par = stream.pointee.codecpar.pointee
+            let bytes: UnsafeMutablePointer<UInt8>?
+            let size: Int
+            if stream.pointee.disposition & AV_DISPOSITION_ATTACHED_PIC != 0 {
+                bytes = stream.pointee.attached_pic.data
+                size = Int(stream.pointee.attached_pic.size)
+            } else if par.codec_type == AVMEDIA_TYPE_ATTACHMENT,
+                      par.codec_id == AV_CODEC_ID_MJPEG || par.codec_id == AV_CODEC_ID_PNG {
+                bytes = par.extradata
+                size = Int(par.extradata_size)
+            } else {
+                continue
+            }
+            guard let bytes, size > 0, size <= Self.maxCoverBytes else { continue }
+            candidates.append((Self.coverPriority(of: stream), index, Data(bytes: bytes, count: size)))
+        }
+
+        for candidate in candidates.sorted(by: { ($0.priority, -$0.index) > ($1.priority, -$1.index) }) {
+            guard let source = CGImageSourceCreateWithData(candidate.data as CFData, nil) else { continue }
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
@@ -153,6 +185,18 @@ public final class MediaFile {
             }
         }
         return nil
+    }
+
+    /// Matroska's artwork naming convention: `cover_land` over `cover` over
+    /// `small_cover` over anything else.
+    private static func coverPriority(of stream: UnsafeMutablePointer<AVStream>) -> Int {
+        guard let entry = av_dict_get(stream.pointee.metadata, "filename", nil, 0),
+              let value = entry.pointee.value else { return 1 }
+        let name = String(cString: value).lowercased()
+        if name.hasPrefix("cover_land") { return 4 }
+        if name.hasPrefix("cover") { return 3 }
+        if name.hasPrefix("small_cover") { return 2 }
+        return 1
     }
 
     // MARK: Frames
@@ -283,7 +327,7 @@ public final class MediaFile {
         // than 0 (one per core): Finder asks for many tiles at once, and every
         // decoder spawning a full set of threads oversubscribes the machine.
         context.pointee.thread_type = FF_THREAD_SLICE
-        context.pointee.thread_count = 4
+        context.pointee.thread_count = Self.preferredThreadCount()
         // A thumbnail can be wrong in a corner; it cannot be late. Skipping
         // the deblocking filter on a single keyframe is invisible at tile size.
         context.pointee.flags2 |= AV_CODEC_FLAG2_FAST
@@ -296,83 +340,297 @@ public final class MediaFile {
         return context
     }
 
-    /// Converts a decoded picture to BGRA — downscaled to `maxWidth` if it is
-    /// wider — wraps it as a `CGImage`, and measures whether it is blank.
-    private func image(from frame: UnsafeMutablePointer<AVFrame>, maxWidth: Int) -> (image: CGImage, isBlank: Bool)? {
-        let sourceWidth = frame.pointee.width, sourceHeight = frame.pointee.height
+    /// Query the number of performance-core logical CPUs via `sysctlbyname`,
+    /// capped at 8. Falls back to 4 on error.
+    private static func preferredThreadCount() -> Int32 {
+        var count: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        if sysctlbyname("hw.perflevel0.logicalcpu", &count, &size, nil, 0) == 0, count > 0 {
+            return min(count, 8)
+        }
+        return 4
+    }
+
+    /// Decides whether a decoded frame should be treated as HDR, based on its
+    /// `color_trc` and the presence of HDR side data.
+    private static func frameIsHDR(_ frame: UnsafeMutablePointer<AVFrame>) -> Bool {
+        switch frame.pointee.color_trc {
+        case AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67:
+            return true
+        default:
+            break
+        }
+        // HDR10 mastering display or content light level side data also
+        // indicates HDR even when color_trc is unspecified (e.g. some HEVC
+        // streams where the TRC is carried only in SEI messages).
+        if av_frame_get_side_data(frame, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA) != nil { return true }
+        if av_frame_get_side_data(frame, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL) != nil { return true }
+        return false
+    }
+
+    /// Maps an AVColorSpace to the nearest SWS_CS_* coefficient table index.
+    private static func swsColorspace(for avColorspace: AVColorSpace) -> Int32 {
+        switch avColorspace {
+        case AVCOL_SPC_BT709:                   return SWS_CS_ITU709
+        case AVCOL_SPC_BT2020_NCL, AVCOL_SPC_BT2020_CL: return SWS_CS_BT2020
+        default:                                return SWS_CS_DEFAULT
+        }
+    }
+
+    /// Converts a decoded picture to BGRA (SDR) or X2RGB10LE (HDR) —
+    /// downscaled to `maxWidth` if wider — wraps it as a `CGImage`, and
+    /// measures whether it is blank.
+    private func image(from frame: UnsafeMutablePointer<AVFrame>,
+                       maxWidth: Int) -> (image: CGImage, isBlank: Bool)? {
+        let sourceWidth  = frame.pointee.width
+        let sourceHeight = frame.pointee.height
         guard sourceWidth > 0, sourceHeight > 0 else { return nil }
         let sourceFormat = frame.pointee.format
 
         var width = sourceWidth, height = sourceHeight
         if maxWidth > 0, Int(sourceWidth) > maxWidth {
-            width = Int32(maxWidth)
+            width  = Int32(maxWidth)
             height = max(2, Int32((Double(sourceHeight) * Double(maxWidth) / Double(sourceWidth)).rounded())) & ~1
         }
         // A tall, narrow frame slips under the width cap: 16 × 1.8M pixels is
         // a legal size and 115 MB of BGRA. Bound the height as well.
         let maxHeight: Int32 = 4096
         if height > maxHeight {
-            width = max(2, Int32((Double(width) * Double(maxHeight) / Double(height)).rounded())) & ~1
+            width  = max(2, Int32((Double(width) * Double(maxHeight) / Double(height)).rounded())) & ~1
             height = maxHeight
         }
 
-        if scaler == nil || scalerKey != (sourceWidth, sourceHeight, sourceFormat, width) {
+        let hdr = Self.frameIsHDR(frame)
+
+        // Rebuild the scaler when geometry, source format, or HDR mode changes.
+        if scaler == nil
+            || scalerKey != (sourceWidth, sourceHeight, sourceFormat, width)
+            || scalerIsHDR != hdr
+        {
             if let scaler { sws_freeContext(scaler) }
             // Area averaging when shrinking: bilinear aliases badly at 4:1.
             let flags = width < sourceWidth ? SWS_AREA : SWS_BILINEAR
+            let dstFmt = hdr ? AV_PIX_FMT_X2RGB10LE : AV_PIX_FMT_BGRA
             scaler = sws_getContext(sourceWidth, sourceHeight, AVPixelFormat(rawValue: sourceFormat),
-                                    width, height, AV_PIX_FMT_BGRA,
+                                    width, height, dstFmt,
                                     Int32(flags.rawValue), nil, nil, nil)
-            scalerKey = (sourceWidth, sourceHeight, sourceFormat, width)
+            scalerKey   = (sourceWidth, sourceHeight, sourceFormat, width)
+            scalerIsHDR = hdr
+
+            // Apply the correct colour matrix so BT.601 / BT.709 / BT.2020
+            // content each map to the right sRGB primaries.
+            if let scaler {
+                let srcCS  = Self.swsColorspace(for: frame.pointee.colorspace)
+                let srcRange: Int32 = frame.pointee.color_range == AVCOL_RANGE_JPEG ? 1 : 0
+                let srcTable = sws_getCoefficients(srcCS)
+                let dstTable = sws_getCoefficients(SWS_CS_DEFAULT) // sRGB
+                sws_setColorspaceDetails(scaler,
+                                         srcTable, srcRange,
+                                         dstTable, 0,   // dstRange=0: limited
+                                         0, 1 << 16, 1 << 16)
+            }
         }
         guard let scaler else { return nil }
 
+        // Both outputs are 32 bits per pixel.
         let stride = Int(width) * 4
         let length = stride * Int(height)
         let buffer = UnsafeMutableRawPointer.allocate(byteCount: length, alignment: 64)
-        var destinations: [UnsafeMutablePointer<UInt8>?] = [buffer.assumingMemoryBound(to: UInt8.self), nil, nil, nil]
-        var strides: [Int32] = [Int32(stride), 0, 0, 0]
+
+        var destinations: [UnsafeMutablePointer<UInt8>?] = [
+            buffer.assumingMemoryBound(to: UInt8.self), nil, nil, nil
+        ]
+        var dstStrides: [Int32] = [Int32(stride), 0, 0, 0]
         let planes = frame.pointee.data
-        let lines = frame.pointee.linesize
+        let lines  = frame.pointee.linesize
         var sources: [UnsafePointer<UInt8>?] = [
-            UnsafePointer(planes.0), UnsafePointer(planes.1), UnsafePointer(planes.2), UnsafePointer(planes.3)
+            UnsafePointer(planes.0), UnsafePointer(planes.1),
+            UnsafePointer(planes.2), UnsafePointer(planes.3)
         ]
         var sourceStrides: [Int32] = [lines.0, lines.1, lines.2, lines.3]
 
-        let scaled = sws_scale(scaler, &sources, &sourceStrides, 0, sourceHeight, &destinations, &strides)
+        let scaled = sws_scale(scaler, &sources, &sourceStrides,
+                               0, sourceHeight, &destinations, &dstStrides)
         guard scaled > 0 else { buffer.deallocate(); return nil }
-        let isBlank = Self.isBlank(buffer, width: Int(width), height: Int(height), stride: stride)
+
+        // Planar YUV is measured on the decoder's own Y plane (bit-depth
+        // agnostic, no conversion artefacts); every other layout (RGB, packed
+        // YUV, palettes) on the converted pixels.
+        let blank = Self.isBlankLuma(frame)
+            ?? Self.isBlank(buffer, width: Int(width), height: Int(height), stride: stride, tenBit: hdr)
 
         guard let provider = CGDataProvider(dataInfo: nil, data: buffer, size: length,
                                             releaseData: { _, data, _ in data.deallocate() })
         else { buffer.deallocate(); return nil }
 
-        guard let image = CGImage(
-            width: Int(width), height: Int(height),
-            bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: stride,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue
-                | CGBitmapInfo.byteOrder32Little.rawValue),
-            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
-        ) else { return nil }
-        return (image, isBlank)
+        let image: CGImage?
+        if hdr {
+            image = Self.makeHDRImage(frame: frame,
+                                      buffer: buffer, provider: provider,
+                                      width: Int(width), height: Int(height),
+                                      stride: stride)
+        } else {
+            image = CGImage(
+                width: Int(width), height: Int(height),
+                bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: stride,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGBitmapInfo(rawValue:
+                    CGImageAlphaInfo.noneSkipFirst.rawValue |
+                    CGBitmapInfo.byteOrder32Little.rawValue),
+                provider: provider, decode: nil,
+                shouldInterpolate: true, intent: .defaultIntent)
+        }
+        guard let image else { return nil }
+        return (image, blank)
     }
 
-    /// Is the middle third of a BGRA picture a flat card? Samples every fourth
-    /// pixel of every other row; a frame is blank when the band is very dark
-    /// (mean < 20), very bright (> 235), or nearly uniform (σ < 6 — a grey or
-    /// coloured title card is as useless as a black one).
-    private static func isBlank(_ pixels: UnsafeMutableRawPointer, width: Int, height: Int, stride: Int) -> Bool {
-        guard width >= 4, height >= 3 else { return false }
-        let bytes = pixels.assumingMemoryBound(to: UInt8.self)
-        var sum = 0, squares = 0, count = 0
+    /// Wraps a scaled X2RGB10LE buffer as an HDR `CGImage` using the
+    /// appropriate PQ or HLG colour space and, when luminance metadata is
+    /// available, sets the content headroom so the system tone-mapper can
+    /// work correctly.
+    private static func makeHDRImage(frame: UnsafeMutablePointer<AVFrame>,
+                                     buffer: UnsafeMutableRawPointer,
+                                     provider: CGDataProvider,
+                                     width: Int, height: Int,
+                                     stride: Int) -> CGImage? {
+        // Choose PQ vs HLG colour space.
+        let colorSpaceName: CFString
+        switch frame.pointee.color_trc {
+        case AVCOL_TRC_ARIB_STD_B67: colorSpaceName = CGColorSpace.itur_2100_HLG
+        default:                     colorSpaceName = CGColorSpace.itur_2100_PQ
+        }
+        guard let colorSpace = CGColorSpace(name: colorSpaceName) else { return nil }
+
+        // X2RGB10LE: packed 32-bit, 10 bits per channel, little-endian, 2
+        // unused MSBs. CoreGraphics only accepts 10 bits per component with an
+        // explicit packed pixel format: without `.RGB101010` the CGImage
+        // initialiser returns nil and an HDR video would have no frames at all.
+        let bitmapInfo = CGBitmapInfo(alpha: .noneSkipFirst, component: .integer,
+                                      byteOrder: .order32Little, pixelFormat: .RGB101010)
+
+        // Derive content headroom (in stops above SDR white = 100 nits).
+        // MaxCLL takes priority; mastering display max luminance is the
+        // fallback.  Both are divided by 100 to convert nits → headroom.
+        var headroom: Float = 0
+        if let sd = av_frame_get_side_data(frame, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL),
+           sd.pointee.size >= MemoryLayout<AVContentLightMetadata>.size,
+           let ptr = sd.pointee.data {
+            let cll = ptr.withMemoryRebound(to: AVContentLightMetadata.self, capacity: 1) { $0.pointee }
+            if cll.MaxCLL > 0 {
+                headroom = max(1, Float(cll.MaxCLL) / 100.0)
+            }
+        }
+        if headroom == 0,
+           let sd = av_frame_get_side_data(frame, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA),
+           sd.pointee.size >= MemoryLayout<AVMasteringDisplayMetadata>.size,
+           let ptr = sd.pointee.data {
+            let mdm = ptr.withMemoryRebound(to: AVMasteringDisplayMetadata.self, capacity: 1) { $0.pointee }
+            if mdm.has_luminance != 0, mdm.max_luminance.den > 0 {
+                let maxNits = Double(mdm.max_luminance.num) / Double(mdm.max_luminance.den)
+                if maxNits > 0 {
+                    headroom = max(1, Float(maxNits) / 100.0)
+                }
+            }
+        }
+
+        if headroom > 0 {
+            return CGImage(
+                headroom: headroom,
+                width: width, height: height,
+                bitsPerComponent: 10, bitsPerPixel: 32, bytesPerRow: stride,
+                space: colorSpace, bitmapInfo: bitmapInfo,
+                provider: provider, decode: nil,
+                shouldInterpolate: true, intent: .defaultIntent)
+        } else {
+            return CGImage(
+                width: width, height: height,
+                bitsPerComponent: 10, bitsPerPixel: 32, bytesPerRow: stride,
+                space: colorSpace, bitmapInfo: bitmapInfo,
+                provider: provider, decode: nil,
+                shouldInterpolate: true, intent: .defaultIntent)
+        }
+    }
+
+    /// Mean and spread, in 0...1, of the middle third of a plane of luma.
+    private struct Band { var mean: Double; var deviation: Double }
+
+    /// A frame is blank when its centre band is very dark, very bright, or
+    /// nearly uniform: a grey or coloured title card is as useless as a black
+    /// one. Thresholds are on a 0...1 scale (the old 8-bit numbers: 20, 235
+    /// and σ 6, over 255).
+    private static func isFlat(_ band: Band) -> Bool {
+        band.mean < 0.078 || band.mean > 0.92 || band.deviation < 0.0235
+    }
+
+    /// Blank test on the decoder's own Y plane, before any colour conversion:
+    /// independent of the output format and of bit depth. `nil` when the frame
+    /// is not little-endian planar YUV (RGB, palettes, packed YUV, big-endian),
+    /// which the caller measures on the converted pixels instead.
+    private static func isBlankLuma(_ frame: UnsafeMutablePointer<AVFrame>) -> Bool? {
+        let width = Int(frame.pointee.width), height = Int(frame.pointee.height)
+        guard width >= 4, height >= 3,
+              let desc = av_pix_fmt_desc_get(AVPixelFormat(rawValue: frame.pointee.format)),
+              let plane = frame.pointee.data.0 else { return nil }
+        let flags = desc.pointee.flags
+        guard flags & UInt64(AV_PIX_FMT_FLAG_PLANAR) != 0,
+              flags & UInt64(AV_PIX_FMT_FLAG_RGB) == 0,
+              flags & UInt64(AV_PIX_FMT_FLAG_BE) == 0 else { return nil }
+
+        let depth = Int(desc.pointee.comp.0.depth)
+        guard depth == 8 || (depth > 8 && depth <= 16) else { return nil }
+        let linesize = Int(frame.pointee.linesize.0)
+        let wide = depth > 8
+
+        // Studio range puts black at 16 and white at 235 (scaled by bit
+        // depth); expand to 0...1 so a black card reads as black either way.
+        let full = frame.pointee.color_range == AVCOL_RANGE_JPEG
+        let shift = Double(1 << (depth - 8))
+        let black = full ? 0 : 16 * shift
+        let span = full ? Double((1 << depth) - 1) : 219 * shift
+
+        var sum = 0.0, squares = 0.0, count = 0.0
         for y in Swift.stride(from: height / 3, to: height * 2 / 3, by: 2) {
-            let row = bytes + y * stride
+            let row = UnsafeRawPointer(plane + y * linesize)
             var x = 0
             while x < width {
-                let p = row + x * 4
-                // B, G, R, X — green-weighted average is close enough to luma.
-                let luma = (Int(p[0]) + 2 * Int(p[1]) + Int(p[2])) >> 2
+                let sample = wide
+                    ? Double(row.loadUnaligned(fromByteOffset: x * 2, as: UInt16.self))
+                    : Double(row.load(fromByteOffset: x, as: UInt8.self))
+                let luma = min(1, max(0, (sample - black) / span))
+                sum += luma
+                squares += luma * luma
+                count += 1
+                x += 4
+            }
+        }
+        guard count > 0 else { return nil }
+        let mean = sum / count
+        let variance = max(0, squares / count - mean * mean)
+        return isFlat(Band(mean: mean, deviation: variance.squareRoot()))
+    }
+
+    /// Blank test on converted pixels: BGRA (8 bit) or X2RGB10 (HDR). Samples
+    /// every fourth pixel of every other row of the middle third, green-weighted
+    /// as a stand-in for luma.
+    private static func isBlank(_ pixels: UnsafeMutableRawPointer, width: Int, height: Int,
+                                stride: Int, tenBit: Bool) -> Bool {
+        guard width >= 4, height >= 3 else { return false }
+        var sum = 0.0, squares = 0.0, count = 0.0
+        for y in Swift.stride(from: height / 3, to: height * 2 / 3, by: 2) {
+            let row = UnsafeRawPointer(pixels + y * stride)
+            var x = 0
+            while x < width {
+                let luma: Double
+                if tenBit {
+                    // 2 unused bits, then R, G, B at 10 bits each (little-endian word).
+                    let word = row.loadUnaligned(fromByteOffset: x * 4, as: UInt32.self)
+                    let r = Double((word >> 20) & 0x3FF), g = Double((word >> 10) & 0x3FF), b = Double(word & 0x3FF)
+                    luma = (r + 2 * g + b) / 4 / 1023
+                } else {
+                    let p = row.loadUnaligned(fromByteOffset: x * 4, as: UInt32.self)
+                    let b = Double(p & 0xFF), g = Double((p >> 8) & 0xFF), r = Double((p >> 16) & 0xFF)
+                    luma = (r + 2 * g + b) / 4 / 255
+                }
                 sum += luma
                 squares += luma * luma
                 count += 1
@@ -381,8 +639,8 @@ public final class MediaFile {
         }
         guard count > 0 else { return false }
         let mean = sum / count
-        let variance = squares / count - mean * mean
-        return mean < 20 || mean > 235 || variance < 36
+        let variance = max(0, squares / count - mean * mean)
+        return isFlat(Band(mean: mean, deviation: variance.squareRoot()))
     }
 
 
@@ -416,12 +674,25 @@ public final class MediaFile {
         }
 
         var doviProfile: Int?
+        // Whether HDR10 mastering display or content light level side data is
+        // present — a signal of HDR even when color_trc is unspecified.
+        var hasMasteringData = false
         for index in 0..<Int(par.nb_coded_side_data) {
             let side = par.coded_side_data[index]
-            guard side.type == AV_PKT_DATA_DOVI_CONF, let data = side.data,
-                  side.size >= MemoryLayout<AVDOVIDecoderConfigurationRecord>.size else { continue }
-            doviProfile = Int(data.withMemoryRebound(to: AVDOVIDecoderConfigurationRecord.self, capacity: 1) { $0.pointee.dv_profile })
+            switch side.type {
+            case AV_PKT_DATA_DOVI_CONF:
+                guard let data = side.data,
+                      side.size >= MemoryLayout<AVDOVIDecoderConfigurationRecord>.size else { continue }
+                doviProfile = Int(data.withMemoryRebound(to: AVDOVIDecoderConfigurationRecord.self,
+                                                         capacity: 1) { $0.pointee.dv_profile })
+            case AV_PKT_DATA_MASTERING_DISPLAY_METADATA, AV_PKT_DATA_CONTENT_LIGHT_LEVEL:
+                hasMasteringData = true
+            default:
+                break
+            }
         }
+
+        let isHDR = !transfer.isEmpty || hasMasteringData
 
         var audio: [VideoInfo.Track] = []
         var subtitles: [VideoInfo.Track] = []
@@ -451,7 +722,7 @@ public final class MediaFile {
             containerName: String(cString: format.pointee.iformat.pointee.name),
             codecName: String(cString: avcodec_get_name(par.codec_id)),
             bitRate: format.pointee.bit_rate,
-            isHDR: !transfer.isEmpty, isDolbyVision: doviProfile != nil, doviProfile: doviProfile,
+            isHDR: isHDR, isDolbyVision: doviProfile != nil, doviProfile: doviProfile,
             transferFunctionName: transfer, bitsPerComponent: depth,
             displayAspectRatio: displayAspect,
             audioTracks: audio, subtitleTracks: subtitles,

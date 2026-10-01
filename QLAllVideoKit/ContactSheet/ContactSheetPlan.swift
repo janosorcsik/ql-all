@@ -14,15 +14,15 @@ public struct ContactSheetPlan: Sendable, Equatable {
     public let slots: [Slot]
     public let fromChapters: Bool
 
-    /// Ceiling on frames, QuickLookVideo's number: a sidebar of ten is a
-    /// glance, and ten seeks stay quick.
-    public static let maximumSlots = 10
+    /// Ceiling on frames. QuickLookVideo uses 12: a sidebar of twelve is a
+    /// glance, and twelve seeks stay quick.
+    public static let maximumSlots = 12
 
     /// Chapters when the container has enough of them, an even spread otherwise.
     ///
     /// "Enough" means at least as many as the even spread would produce: a
     /// two-hour film with three chapter marks would otherwise get three frames
-    /// where the spread gives ten. Chapters are a better *choice* of frames,
+    /// where the spread gives twelve. Chapters are a better *choice* of frames,
     /// not a licence to show fewer of them.
     ///
     /// Chapter starts are nudged forward a little: the first frame of a
@@ -49,9 +49,12 @@ public struct ContactSheetPlan: Sendable, Equatable {
         }
 
         let slots = (0..<count).map { index -> Slot in
-            // Centre of each of `count` equal buckets: never frame 0, never the
-            // credits, and the spread stays even as the count changes.
-            let time = duration * (Double(index) + 0.5) / Double(count)
+            // One frame is the Finder thumbnail's frame, so the preview and the
+            // icon agree. Several: the centre of each of `count` equal buckets,
+            // never frame 0, never the credits, an even spread at any count.
+            let time = count == 1
+                ? RepresentativeFrame.time(duration: duration)
+                : duration * (Double(index) + 0.5) / Double(count)
             // The few chapters there are still name the frame that falls
             // inside them; the view shows a title whenever a slot has one.
             let chapter = usable.last { $0.start <= time }
@@ -60,8 +63,8 @@ public struct ContactSheetPlan: Sendable, Equatable {
         return ContactSheetPlan(slots: slots, fromChapters: false)
     }
 
-    /// QuickLookVideo's rule: one frame per minute minus one, at most ten, at
-    /// least one. A three-minute clip gets two, a 12-minute one eleven → ten.
+    /// One frame per minute minus one, at most twelve, at least one.
+    /// A three-minute clip gets two, a 13-minute one twelve.
     static func evenCount(duration: Double) -> Int {
         guard duration.isFinite, duration > 60 else { return 1 }
         return min(maximumSlots, max(1, Int(duration / 60) - 1))

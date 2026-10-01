@@ -18,6 +18,30 @@ import Testing
         #expect(!plan.fromChapters)
     }
 
+    @Test func singleFrameIsTheThumbnailFrame() {
+        // Anything the sheet shows as one picture is the picture Finder shows.
+        for duration in [4.0, 30, 61, 120] {
+            let plan = ContactSheetPlan.make(duration: duration, chapters: [])
+            #expect(plan.slots.count == 1)
+            #expect(plan.slots[0].time == RepresentativeFrame.time(duration: duration))
+        }
+    }
+
+    @Test func representativeFrameRules() {
+        #expect(RepresentativeFrame.time(duration: 0) == 0)
+        #expect(RepresentativeFrame.time(duration: .nan) == 0)
+        #expect(RepresentativeFrame.time(duration: 4) == 2)        // short clip: midpoint
+        #expect(RepresentativeFrame.time(duration: 60) == 6)       // 10 %
+        #expect(RepresentativeFrame.time(duration: 7_200) == 90)   // never deeper than 90 s
+    }
+
+    @Test func frameCountFollowsLength() {
+        #expect(ContactSheetPlan.evenCount(duration: 60) == 1)
+        #expect(ContactSheetPlan.evenCount(duration: 180) == 2)
+        #expect(ContactSheetPlan.evenCount(duration: 7_200) == ContactSheetPlan.maximumSlots)
+        #expect(ContactSheetPlan.maximumSlots == 12)
+    }
+
     @Test func timecodeSurvivesHostileValues() {
         #expect(VideoDocument.timecode(9e18) == "--:--")
         #expect(VideoDocument.timecode(271) == "4:31")

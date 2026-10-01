@@ -133,12 +133,63 @@ extension VideoDocument {
         }
     }
 
+    /// Human-readable display name for an FFmpeg video codec name.
+    public static func prettyVideoCodecName(_ name: String) -> String {
+        switch name {
+        case "h264":        return "H.264"
+        case "hevc":        return "HEVC"
+        case "vp8":         return "VP8"
+        case "vp9":         return "VP9"
+        case "av1":         return "AV1"
+        case "mpeg4":       return "MPEG-4"
+        case "mpeg2video":  return "MPEG-2"
+        case "mpeg1video":  return "MPEG-1"
+        case "wmv1", "wmv2", "wmv3": return "WMV"
+        case "vc1":         return "VC-1"
+        case "h263":        return "H.263"
+        case "theora":      return "Theora"
+        case "mjpeg":       return "MJPEG"
+        case "rv10", "rv20", "rv30", "rv40": return "RealVideo"
+        case "flv":         return "FLV"
+        case "vp6", "vp6f", "vp6a": return "VP6"
+        case "dvvideo":     return "DV"
+        case "prores":      return "ProRes"
+        case "huffyuv":     return "HuffYUV"
+        case "ffv1":        return "FFV1"
+        case "cinepak":     return "Cinepak"
+        case "svq1":        return "SVQ1"
+        case "svq3":        return "SVQ3"
+        case "rawvideo":    return "Raw"
+        default:            return name.uppercased()
+        }
+    }
+
+    /// Human-readable display name for an FFmpeg audio codec name.
+    public static func prettyAudioCodecName(_ name: String) -> String {
+        switch name {
+        case "aac":         return "AAC"
+        case "mp3":         return "MP3"
+        case "ac3":         return "AC-3"
+        case "eac3":        return "E-AC-3"
+        case "dts":         return "DTS"
+        case "opus":        return "Opus"
+        case "vorbis":      return "Vorbis"
+        case "flac":        return "FLAC"
+        case "alac":        return "ALAC"
+        case "truehd":      return "TrueHD"
+        case "mp2":         return "MP2"
+        case "wmav1", "wmav2", "wmapro": return "WMA"
+        case "pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le": return "PCM"
+        default:            return name.uppercased()
+        }
+    }
+
     /// The compact fields the info bar shows, in reading order. Empty entries are
     /// dropped so a bare file with no audio does not render a row of dashes.
     public var videoSummaryFields: [String] {
         var fields: [String] = []
         if width > 0, height > 0 { fields.append("\(width)×\(height)") }
-        if !codecName.isEmpty { fields.append(codecName.uppercased()) }
+        if !codecName.isEmpty { fields.append(Self.prettyVideoCodecName(codecName)) }
         let fps = Self.frameRateLabel(frameRate)
         if !fps.isEmpty { fields.append(fps) }
         if let bitrate { fields.append(Self.bitrateLabel(bitrate)) }
@@ -149,7 +200,9 @@ extension VideoDocument {
 
     public var audioSummaryFields: [String] {
         var fields: [String] = []
-        if let audioCodecName, !audioCodecName.isEmpty { fields.append(audioCodecName.uppercased()) }
+        if let audioCodecName, !audioCodecName.isEmpty {
+            fields.append(Self.prettyAudioCodecName(audioCodecName))
+        }
         if let audioChannels, audioChannels > 0 { fields.append(Self.channelLabel(audioChannels)) }
         if let audioSampleRate, audioSampleRate > 0 {
             fields.append(String(format: "%.3g kHz", Double(audioSampleRate) / 1000))

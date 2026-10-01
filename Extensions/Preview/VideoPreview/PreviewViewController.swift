@@ -101,14 +101,20 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
 
     private var isCompact: Bool {
         let size = view.bounds.size
-        return size.width > 0 && size.height > 0
-            && (size.width < Self.compactWidth || size.height < Self.compactHeight)
+        guard size.width > 0, size.height > 0 else { return false }
+        // The width limit is for hosts that squeeze a grid into a column. A
+        // panel as wide as the size this sheet asked for is not one of them,
+        // however narrow that is: a portrait clip with no strip asks for 421 pt
+        // and must not be mistaken for a Finder column.
+        let asked = preferredContentSize.width - 8
+        let minWidth = asked > 0 ? min(Self.compactWidth, asked) : Self.compactWidth
+        return size.width < minWidth || size.height < Self.compactHeight
     }
 
     private func updateCompactMode() {
         guard sheet != nil else { return }
         if isCompact {
-            // A hidden grid would otherwise keep decoding ten frames next to
+            // A hidden grid would otherwise keep decoding a dozen frames next to
             // the one the still needs.
             sheet?.cancel()
             sheet?.isHidden = true
@@ -133,6 +139,11 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
             let imageView = NSImageView()
             imageView.imageScaling = .scaleProportionallyUpOrDown
             imageView.imageAlignment = .alignCenter
+            // Never let the picture's own size set the panel's minimum size.
+            for axis in [NSLayoutConstraint.Orientation.horizontal, .vertical] {
+                imageView.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: axis)
+                imageView.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: axis)
+            }
             imageView.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(imageView)
             NSLayoutConstraint.activate([

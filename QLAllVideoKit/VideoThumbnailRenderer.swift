@@ -55,27 +55,13 @@ public struct VideoThumbnailRenderer: ThumbnailRenderer {
     /// The 5 s and 0 s rungs exist for clips too short or too broken to seek.
     private static func extractFrame(using file: MediaFile, duration: Double,
                                      maxWidth: Int, deadline: ContinuousClock.Instant) -> CGImage? {
-        let positions: [Double] = [snapshotTime(duration: duration), 5.0, 0.0]
+        let positions: [Double] = [RepresentativeFrame.time(duration: duration), 5.0, 0.0]
         for position in positions {
             // A seek past the end fails; skip rather than burn a rung on it.
             if position > 0, duration > 0, position >= duration { continue }
             if let image = file.frame(at: position, maxWidth: maxWidth, deadline: deadline) { return image }
         }
         return nil
-    }
-
-    /// Where the representative frame is taken from.
-    ///
-    /// Two heuristics, blended. VidPreview used 10% in: past idents, past a
-    /// series' cold open and title card, into the episode proper. QuickLookVideo
-    /// used a flat 60 s: for a two-hour film, 10% is twelve minutes in — deep
-    /// enough to spoil, and a long seek on a slow volume. So: 10%, but never
-    /// past 90 s; and clips too short for any of that get their midpoint, since
-    /// frame 0 of a short clip is almost always black or a fade-in.
-    static func snapshotTime(duration: Double) -> Double {
-        guard duration.isFinite, duration > 0 else { return 0 }
-        if duration < 10 { return duration / 2 }
-        return min(duration * 0.1, 90)
     }
 
     // MARK: Geometry
