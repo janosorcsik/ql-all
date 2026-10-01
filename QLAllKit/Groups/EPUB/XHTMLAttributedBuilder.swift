@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 internal import libxml2
+import Markdown
 
 /// Turns an EPUB chapter's XHTML into an `NSAttributedString`.
 ///
@@ -18,10 +19,29 @@ internal import libxml2
 /// networking disabled. Plain text is the last resort (see `build`).
 @MainActor
 public enum XHTMLAttributedBuilder {
-    /// Elements whose entire subtree is thrown away.
+    /// Elements whose entire subtree is thrown away. (`svg` is thrown away too,
+    /// except for the `image` elements inside it: that is how most covers are
+    /// wrapped.)
     nonisolated private static let ignored: Set<String> = [
         "script", "style", "head", "title", "meta", "link", "svg"
     ]
+
+    /// What the builder needs to know about the book around a chapter. Without
+    /// one (Mobipocket) images stay as `[alt]` labels and links stay inert.
+    public struct Context {
+        /// Archive path of the chapter being built; relative `src` and `href`
+        /// values resolve against its directory.
+        public var chapterPath: String
+        public var images: [String: Data]
+        /// Multiplier on every font size.
+        public var textScale: CGFloat
+
+        public init(chapterPath: String, images: [String: Data] = [:], textScale: CGFloat = 1) {
+            self.chapterPath = chapterPath
+            self.images = images
+            self.textScale = textScale
+        }
+    }
 
     /// A rendered chapter plus the character offset of every `id` in it.
     ///
@@ -34,8 +54,8 @@ public enum XHTMLAttributedBuilder {
         public let anchors: [String: Int]
     }
 
-    public static func build(_ data: Data, theme: Theme) -> Rendered {
-        let delegate = Delegate(theme: theme)
+    public static func build(_ data: Data, theme: Theme, context: Context? = nil) -> Rendered {
+        let delegate = Delegate(theme: theme, context: context)
         let parser = XMLParser(data: data)
         parser.delegate = delegate
         parser.shouldProcessNamespaces = true
@@ -47,7 +67,7 @@ public enum XHTMLAttributedBuilder {
             return Rendered(text: result, anchors: delegate.anchors)
         }
 
-        let html = Delegate(theme: theme)
+        let html = Delegate(theme: theme, context: context)
         if HTMLTreeWalker.walk(data, into: html) {
             let text = html.finish()
             if text.length > 0 { return Rendered(text: text, anchors: html.anchors) }
@@ -60,7 +80,7 @@ public enum XHTMLAttributedBuilder {
             text: NSAttributedString(
                 string: text,
                 attributes: [
-                    .font: NSFont.systemFont(ofSize: 16),
+                    .font: NSFont.systemFont(ofSize: 16 * (context?.textScale ?? 1)),
                     .foregroundColor: theme.foreground.nsColor
                 ]
             ),
@@ -71,18 +91,48 @@ public enum XHTMLAttributedBuilder {
     // MARK: Parsing
 
     final class Delegate: NSObject, XMLParserDelegate {
+        /// Most images decoded for one chapter. A comic packed as an EPUB has
+        /// hundreds per file; past this they fall back to their alt text.
+        private static let maxImages = 80
+        /// Tables bigger than this read better as running text than as a picture.
+        private static let maxImageTableCharacters = 600
+        private static let maxImageTableColumns = 12
+        private static let maxImageTableRows = 400
+
         private let theme: Theme
-        private let output = NSMutableAttributedString()
+        private let context: Context?
+        private let scale: CGFloat
+        private var output = NSMutableAttributedString()
+        /// The outer buffers while a table cell is being collected; non-empty
+        /// exactly when the current `output` is a cell.
+        private var outputStack: [NSMutableAttributedString] = []
         private var stack: [String] = []
         private var ignoreDepth = 0
+        private var insideSVG = false
         /// Ordered-list counters, one per nesting level.
         private var listCounters: [Int] = []
         private var pendingText = ""
+        /// One entry per open `<a>`: where it goes, or `nil` for a link the
+        /// reader does not follow.
+        private var linkStack: [URL?] = []
+        private var imageCount = 0
         /// Fragment identifier -> character offset in `output`.
         private(set) var anchors: [String: Int] = [:]
 
-        init(theme: Theme) {
+        private struct TableState {
+            var rows: [[NSAttributedString]] = []
+            var row: [NSAttributedString]?
+            /// Ids inside the table, pointed at the table once it is placed.
+            var anchorIDs: [String] = []
+        }
+        private var tables: [TableState] = []
+        /// `colspan` of every open cell.
+        private var cellSpans: [Int] = []
+
+        init(theme: Theme, context: Context? = nil) {
             self.theme = theme
+            self.context = context
+            self.scale = max(context?.textScale ?? 1, 0.1)
         }
 
         func finish() -> NSAttributedString {
@@ -127,6 +177,13 @@ public enum XHTMLAttributedBuilder {
         func start(_ elementName: String, attributes: [String: String]) {
             let tag = elementName.lowercased()
             if ignoreDepth > 0 || ignored.contains(tag) {
+                if ignoreDepth == 0, tag == "svg" {
+                    insideSVG = true
+                } else if insideSVG, tag == "image" {
+                    // `xlink:href` through XMLParser, bare `href` through libxml2.
+                    flushText()
+                    appendImage(source: attributes["xlink:href"] ?? attributes["href"], alt: nil)
+                }
                 ignoreDepth += 1
                 return
             }
@@ -141,7 +198,7 @@ public enum XHTMLAttributedBuilder {
             case "hr":
                 breakParagraph()
                 append("\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\n", attributes: [
-                    .font: monoFont(theme, 13),
+                    .font: monoFont(theme, 13 * scale),
                     .foregroundColor: theme.secondary.nsColor
                 ])
             case "ul":
@@ -153,18 +210,26 @@ public enum XHTMLAttributedBuilder {
             case "li":
                 breakLine()
                 append(bullet(), attributes: [
-                    .font: monoFont(theme, 16),
+                    .font: monoFont(theme, 16 * scale),
                     .foregroundColor: theme.secondary.nsColor
                 ])
+            case "a":
+                linkStack.append(resolveLink(attributes["href"]))
             case "img":
-                // No image loading: the bytes live inside the zip and a Quick
-                // Look preview does not need to unpack them to be useful.
-                let label = attributes["alt"].flatMap { $0.isEmpty ? nil : $0 } ?? "image"
-                breakLine()
-                append("[\(label)]\n", attributes: [
-                    .font: monoFont(theme, 12),
-                    .foregroundColor: theme.secondary.nsColor
-                ])
+                appendImage(source: attributes["src"], alt: attributes["alt"])
+            case "table":
+                breakParagraph()
+                tables.append(TableState())
+            case "tr":
+                if !tables.isEmpty { tables[tables.count - 1].row = [] }
+            case "td", "th":
+                if tables.isEmpty {
+                    cellSpans.append(0)
+                } else {
+                    outputStack.append(output)
+                    output = NSMutableAttributedString()
+                    cellSpans.append(min(max(Int(attributes["colspan"] ?? "") ?? 1, 1), 50))
+                }
             default:
                 break
             }
@@ -173,7 +238,13 @@ public enum XHTMLAttributedBuilder {
             // text rather than on the newline the block break just emitted.
             // `name` is the XHTML 1.1 spelling that older books still use.
             if let id = attributes["id"] ?? attributes["name"], !id.isEmpty {
-                anchors[id] = output.length
+                if outputStack.isEmpty {
+                    anchors[id] = output.length
+                } else if !tables.isEmpty {
+                    // Inside a cell the offset means nothing: the cell is
+                    // drawn into the table's picture.
+                    tables[tables.count - 1].anchorIDs.append(id)
+                }
             }
         }
 
@@ -186,6 +257,7 @@ public enum XHTMLAttributedBuilder {
             let tag = elementName.lowercased()
             if ignoreDepth > 0 {
                 ignoreDepth -= 1
+                if ignoreDepth == 0 { insideSVG = false }
                 return
             }
             flushText()
@@ -199,6 +271,17 @@ public enum XHTMLAttributedBuilder {
                 breakParagraph()
             case "li":
                 breakLine()
+            case "a":
+                if !linkStack.isEmpty { linkStack.removeLast() }
+            case "td", "th":
+                endCell()
+            case "tr":
+                if !tables.isEmpty, let row = tables[tables.count - 1].row {
+                    tables[tables.count - 1].rows.append(row)
+                    tables[tables.count - 1].row = nil
+                }
+            case "table":
+                endTable()
             default:
                 break
             }
@@ -241,7 +324,7 @@ public enum XHTMLAttributedBuilder {
 
         private func inlineAttributes() -> [NSAttributedString.Key: Any] {
             // 16 pt base: book prose at 14 pt reads like UI chrome, not a page.
-            var size: CGFloat = 16
+            var size: CGFloat = 16 * scale
             var weight: NSFont.Weight = .regular
             var italic = false
             var color = theme.foreground.nsColor
@@ -250,16 +333,16 @@ public enum XHTMLAttributedBuilder {
 
             for tag in stack {
                 switch tag {
-                case "h1": size = 28; weight = .bold
-                case "h2": size = 23; weight = .bold
-                case "h3": size = 19; weight = .semibold
-                case "h4", "h5", "h6": size = 17; weight = .semibold
-                case "strong", "b": weight = .semibold
+                case "h1": size = 28 * scale; weight = .bold
+                case "h2": size = 23 * scale; weight = .bold
+                case "h3": size = 19 * scale; weight = .semibold
+                case "h4", "h5", "h6": size = 17 * scale; weight = .semibold
+                case "strong", "b", "th": weight = .semibold
                 case "em", "i", "cite", "dfn": italic = true
                 case "code", "kbd", "samp", "pre": monospaced = true
                 case "blockquote": color = theme.secondary.nsColor; italic = true
                 case "a": color = theme.accent.nsColor; underline = true
-                case "small", "sub", "sup": size = 12
+                case "small", "sub", "sup": size = 12 * scale
                 default: break
                 }
             }
@@ -280,10 +363,13 @@ public enum XHTMLAttributedBuilder {
             if underline {
                 attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
             }
+            if let link = linkStack.last, let link {
+                attributes[.link] = link
+            }
             return attributes
         }
 
-        private func paragraphStyle(size: CGFloat) -> NSParagraphStyle {
+        private func paragraphStyle(size: CGFloat) -> NSMutableParagraphStyle {
             let style = NSMutableParagraphStyle()
             style.lineHeightMultiple = 1.4
             style.paragraphSpacing = size * 0.5
@@ -305,6 +391,181 @@ public enum XHTMLAttributedBuilder {
             if counter == 0 { return "• " }
             listCounters[listCounters.count - 1] = counter + 1
             return "\(counter). "
+        }
+
+        // MARK: Links
+
+        /// The reader's own URL for a link inside the book; `nil` for web
+        /// links and anything else a preview should not navigate to.
+        private func resolveLink(_ href: String?) -> URL? {
+            guard let context, let href, !href.isEmpty else { return nil }
+            let parts = href.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+            let file = String(parts[0]).removingPercentEncoding ?? String(parts[0])
+            let fragment = parts.count > 1
+                ? (String(parts[1]).removingPercentEncoding ?? String(parts[1]))
+                : nil
+            if let scheme = URL(string: file)?.scheme, !scheme.isEmpty { return nil }
+            let path = file.isEmpty
+                ? context.chapterPath
+                : EPUBDocument.archivePath(file, relativeTo: Self.directory(of: context.chapterPath))
+            return EPUBLink.url(path: path, fragment: fragment)
+        }
+
+        private static func directory(of path: String) -> String {
+            guard let slash = path.lastIndex(of: "/") else { return "" }
+            return String(path[..<slash])
+        }
+
+        // MARK: Images
+
+        private func appendImage(source: String?, alt: String?) {
+            if let attachment = loadImage(source) {
+                let run = NSMutableAttributedString(attachment: attachment)
+                let whole = NSRange(location: 0, length: run.length)
+                if attachment.bounds.height <= 28 {
+                    // An icon or a symbol in a line of text stays in the line.
+                    run.addAttributes(inlineAttributes(), range: whole)
+                    output.append(run)
+                } else {
+                    breakLine()
+                    var attributes = inlineAttributes()
+                    let style = paragraphStyle(size: 16 * scale)
+                    style.alignment = .center
+                    style.lineHeightMultiple = 1
+                    style.paragraphSpacing = 12 * scale
+                    attributes[.paragraphStyle] = style
+                    attributes.removeValue(forKey: .link)
+                    run.addAttributes(attributes, range: whole)
+                    output.append(run)
+                    output.append(NSAttributedString(string: "\n", attributes: attributes))
+                }
+                return
+            }
+
+            // Not in the book, over budget, or not decodable: say what it was.
+            let label = alt.flatMap { $0.isEmpty ? nil : $0 } ?? "image"
+            breakLine()
+            append("[\(label)]\n", attributes: [
+                .font: monoFont(theme, 12 * scale),
+                .foregroundColor: theme.secondary.nsColor
+            ])
+        }
+
+        private func loadImage(_ source: String?) -> NSTextAttachment? {
+            guard let context, let source, !source.isEmpty, imageCount < Self.maxImages else { return nil }
+            var file = source.removingPercentEncoding ?? source
+            if let cut = file.firstIndex(where: { $0 == "#" || $0 == "?" }) { file = String(file[..<cut]) }
+            if let scheme = URL(string: file)?.scheme, !scheme.isEmpty { return nil }
+            let path = EPUBDocument.archivePath(file, relativeTo: Self.directory(of: context.chapterPath))
+            guard let data = context.images[path] else { return nil }
+            imageCount += 1
+            return EPUBImages.attachment(for: data, isVector: path.lowercased().hasSuffix(".svg"))
+        }
+
+        // MARK: Tables
+
+        private func endCell() {
+            let span = cellSpans.popLast() ?? 0
+            // A cell outside any table (span 0) never swapped the buffer.
+            guard span > 0, let outer = outputStack.popLast() else { return }
+            while endsWithNewlines(1) {
+                output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1))
+            }
+            let cell = output
+            output = outer
+            guard !tables.isEmpty else { return }
+            if tables[tables.count - 1].row == nil { tables[tables.count - 1].row = [] }
+            tables[tables.count - 1].row?.append(cell)
+            for _ in 1..<span { tables[tables.count - 1].row?.append(NSAttributedString()) }
+        }
+
+        private func endTable() {
+            guard let state = tables.popLast() else { return }
+            var rows = state.rows.filter { !$0.isEmpty }
+            if let open = state.row, !open.isEmpty { rows.append(open) }
+            breakParagraph()
+            let start = output.length
+            for id in state.anchorIDs where anchors[id] == nil { anchors[id] = start }
+            guard !rows.isEmpty else { return }
+
+            let columns = rows.map(\.count).max() ?? 0
+            let longest = rows.joined().map(\.length).max() ?? 0
+            let asPicture = columns > 1 && columns <= Self.maxImageTableColumns
+                && rows.count <= Self.maxImageTableRows && longest <= Self.maxImageTableCharacters
+
+            if asPicture, let attachment = tableAttachment(rows: rows, columns: columns) {
+                let style = paragraphStyle(size: 16 * scale)
+                style.lineHeightMultiple = 1
+                style.paragraphSpacingBefore = 4 * scale
+                style.paragraphSpacing = 12 * scale
+                let run = NSMutableAttributedString(attachment: attachment)
+                run.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: run.length))
+                output.append(run)
+                output.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: style]))
+                return
+            }
+
+            if columns > 1 && longest <= Self.maxImageTableCharacters {
+                // Too wide for a picture: one line per row, cells side by side.
+                for row in rows {
+                    let line = NSMutableAttributedString()
+                    for (index, cell) in row.enumerated() {
+                        if index > 0 {
+                            line.append(NSAttributedString(string: "  │  ", attributes: [
+                                .font: NSFont.systemFont(ofSize: 16 * scale),
+                                .foregroundColor: theme.secondary.nsColor
+                            ]))
+                        }
+                        line.append(cell)
+                    }
+                    breakLine()
+                    output.append(line)
+                    breakLine()
+                }
+                return
+            }
+
+            // A layout table (one column) or one that holds prose: its cells
+            // are just paragraphs.
+            for cell in rows.joined() where cell.length > 0 {
+                breakLine()
+                output.append(cell)
+                breakLine()
+            }
+        }
+
+        private func tableAttachment(rows: [[NSAttributedString]], columns: Int) -> NSTextAttachment? {
+            let compact = NSMutableParagraphStyle()
+            compact.lineHeightMultiple = 1.15
+            let padded = rows.map { row -> [NSAttributedString] in
+                var cells = row.map { cell -> NSAttributedString in
+                    let text = NSMutableAttributedString(attributedString: cell)
+                    let whole = NSRange(location: 0, length: text.length)
+                    text.addAttribute(.paragraphStyle, value: compact, range: whole)
+                    // Nothing inside a picture is clickable.
+                    text.removeAttribute(.link, range: whole)
+                    return text
+                }
+                cells += Array(repeating: NSAttributedString(), count: columns - cells.count)
+                return cells
+            }
+
+            let font = NSFont.systemFont(ofSize: 15 * scale)
+            let style = MarkdownTableImage.Style(
+                border: theme.secondary.withAlpha(0.35).nsColor,
+                headerFill: theme.foreground.withAlpha(0.05).nsColor,
+                lineHeight: ceil(font.ascender - font.descender + font.leading)
+            )
+            let alignments = [Markdown.Table.ColumnAlignment?](repeating: nil, count: columns)
+            guard let image = MarkdownTableImage.render(
+                rows: padded, alignments: alignments,
+                availableWidth: EPUBImages.maxWidth, style: style
+            ) else { return nil }
+
+            let attachment = NSTextAttachment()
+            attachment.image = image
+            attachment.bounds = CGRect(origin: .zero, size: image.size)
+            return attachment
         }
 
         // MARK: Output plumbing
@@ -330,12 +591,15 @@ public enum XHTMLAttributedBuilder {
 
         private func breakParagraph() {
             guard output.length > 0 else { return }
+            // A blank line inside a table cell would only make the row taller.
+            if !outputStack.isEmpty { breakLine(); return }
             if endsWithNewlines(2) { return }
             breakLine()
             append("\n", attributes: inlineAttributes())
         }
     }
 }
+
 
 /// Replays an HTML document parsed by libxml2 into the same delegate the
 /// XHTML path uses, so both produce identical styling.

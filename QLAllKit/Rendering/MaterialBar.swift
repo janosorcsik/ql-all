@@ -22,6 +22,7 @@ public final class MaterialBar: NSVisualEffectView {
     public let edge: Edge
     private let theme: Theme
     private let stack = NSStackView()
+    private var stackTrailing: NSLayoutConstraint!
 
     /// Known after `install`: the measured height, which is also the inset
     /// pushed into the scroll views so that the first (or last) row is not
@@ -44,11 +45,12 @@ public final class MaterialBar: NSVisualEffectView {
         stack.spacing = 3
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
+        stackTrailing = stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16)
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: topAnchor, constant: 8),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16)
+            stackTrailing
         ])
     }
 
@@ -107,6 +109,19 @@ public final class MaterialBar: NSVisualEffectView {
         stack.addArrangedSubview(field)
         field.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         return field
+    }
+
+    /// A control at the trailing edge of the bar (a text-size stepper, say).
+    /// The lines give up the width it takes.
+    public func addAccessory(_ view: NSView) {
+        view.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(view)
+        stackTrailing.isActive = false
+        NSLayoutConstraint.activate([
+            view.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+            view.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: view.leadingAnchor, constant: -12)
+        ])
     }
 
     // MARK: Layout

@@ -43,10 +43,18 @@ public struct EPUBDocument: Sendable {
     public let coverImage: Data?
     /// XHTML source of every spine document, keyed by archive path.
     public let documents: [String: Data]
+    /// The book's raster and vector images, keyed by archive path. Bounded:
+    /// what does not fit the budget is simply absent, and the reader shows
+    /// the image's alt text instead.
+    public let images: [String: Data]
 
     /// EPUBs are zips of text and images; anything past this is not a book we
     /// need to preview in a hurry.
     public static let sizeLimit = 256 * 1024 * 1024
+    /// One image, and all images together. Text is read first and kept out of
+    /// this budget, so a picture book cannot crowd the words out.
+    static let imageEntryLimit = 16 * 1024 * 1024
+    static let imageTotalLimit = 96 * 1024 * 1024
 
     public init(url: URL) throws {
         let size = try TextFileReader.fileSize(of: url)
@@ -118,6 +126,15 @@ public struct EPUBDocument: Sendable {
             }
         }
 
+        // Pass 4 — the pictures, with a budget of their own.
+        try Task.checkCancellation()
+        let imagePaths = Set(package.manifest.values
+            .filter { $0.mediaType.hasPrefix("image/") }
+            .map { resolve($0.href) })
+        let imagePayload = try LibArchive.extract(at: url, paths: imagePaths,
+                                                  maxEntryBytes: Self.imageEntryLimit,
+                                                  maxTotalBytes: Self.imageTotalLimit)
+
         self.title = package.title ?? url.deletingPathExtension().lastPathComponent
         self.authors = package.authors
         self.publisher = package.publisher
@@ -129,6 +146,7 @@ public struct EPUBDocument: Sendable {
         self.coverImage = coverPath.flatMap { payload[$0] }
         let spineSet = Set(spinePaths)
         self.documents = payload.filter { spineSet.contains($0.key) }
+        self.images = imagePayload
     }
 
     /// Joins `href` onto `base` and resolves `.` and `..`, the way a browser

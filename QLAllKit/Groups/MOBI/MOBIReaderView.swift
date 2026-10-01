@@ -14,7 +14,7 @@ import Foundation
 final class MOBIReaderView: ThemedBackgroundView {
     private let document: MOBIDocument
     private let theme: Theme
-    private let textView = CenteredColumnTextView()
+    private let textView = CenteredColumnTextView(textKit1: ())
     private let textScroll = NSScrollView()
 
     init(document: MOBIDocument, theme: Theme) {
