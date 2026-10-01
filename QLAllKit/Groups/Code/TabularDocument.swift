@@ -124,16 +124,12 @@ public struct TabularDocument: Sendable {
     /// first row, so a small sample already settles it.
     private static func detectDelimiter(in text: String) -> Character {
         let sample = text.prefix(4096)
-        // An ordered list, not a dictionary: ties must resolve the same way
-        // every launch, and dictionary order is seeded per process.
+        // An ordered list, not a dictionary, and `max(by:)` keeps the first of
+        // equal counts: ties resolve to "," on every launch.
         let candidates: [Character] = [",", ";", "\t"]
-        var best: Character = ","
-        var bestCount = 0
-        for candidate in candidates {
-            let count = sample.reduce(0) { $1 == candidate ? $0 + 1 : $0 }
-            if count > bestCount { best = candidate; bestCount = count }
-        }
-        return best
+        return candidates
+            .map { delimiter in (delimiter, sample.count { $0 == delimiter }) }
+            .max { $0.1 < $1.1 }!.0
     }
 
     // MARK: RFC-4180 parsing
@@ -142,16 +138,9 @@ public struct TabularDocument: Sendable {
     /// embedded delimiters/newlines inside quotes, and both CRLF and LF line
     /// endings.
     ///
-    /// Iterates Unicode *scalars*, not `Character`s. Swift's `Character` is an
-    /// extended grapheme cluster, and Unicode defines CRLF (`\r\n`) as a
-    /// single grapheme cluster — so a file with CRLF line endings (the
-    /// default for CSVs exported from Excel or most Windows tooling) would
-    /// never match either the `"\r"` or the `"\n"` case below: the combined
-    /// cluster matches neither, falls into `default`, gets appended into the
-    /// field as literal text, and the entire file collapses into one row.
-    /// This was reported as "CSV doesn't render like TSV" — the specific TSV
-    /// test file happened to use bare LF, so it never hit this. Scalars keep
-    /// `\r` and `\n` distinct regardless of the file's line-ending style.
+    /// Iterates Unicode *scalars*, not `Character`s: `\r\n` is a single
+    /// grapheme cluster, so with `Character`s a CRLF file would match neither
+    /// the `"\r"` nor the `"\n"` case and collapse into one row.
     ///
     /// Bounded in every direction a malformed file can push: `maxRows` rows,
     /// `columnLimit` cells per row, `cellLimit` characters per cell. A quote

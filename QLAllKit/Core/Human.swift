@@ -21,16 +21,11 @@ public enum Human {
         return "\(integer(value)) \(word)"
     }
 
-    /// `4.2 MB`, the way Finder states it. Documents are parsed off the main
-    /// actor, so no shared formatter: `ByteCountFormatter` is not `Sendable`.
-    public static func bytes(_ value: Int64) -> String {
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        formatter.allowedUnits = [.useBytes, .useKB, .useMB, .useGB, .useTB]
-        return formatter.string(fromByteCount: value)
+    /// `4.2 MB`, the way Finder states it.
+    public static func bytes(_ value: some BinaryInteger) -> String {
+        Int64(clamping: value)
+            .formatted(.byteCount(style: .file, allowedUnits: [.bytes, .kb, .mb, .gb, .tb]))
     }
-
-    public static func bytes(_ value: Int) -> String { bytes(Int64(value)) }
 
     /// `UTF-8`, `Windows-1252`, `Japanese (Shift JIS)` — the short form for
     /// the Unicode encodings everybody knows, the system's own name for the

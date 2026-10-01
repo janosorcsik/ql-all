@@ -124,7 +124,7 @@ struct BencodeDecoder {
         }
         let digitBytes = bytes[digitsStart..<cursor]
         cursor += 1 // consume 'e'
-        guard let text = String(bytes: digitBytes, encoding: .ascii), let value = Int64(text) else {
+        guard let value = Int64(String(decoding: digitBytes, as: UTF8.self)) else {
             throw BencodeError.malformedInteger
         }
         return value
@@ -138,7 +138,7 @@ struct BencodeDecoder {
         }
         let lengthBytes = bytes[lengthStart..<cursor]
         cursor += 1 // consume ':'
-        guard let lengthText = String(bytes: lengthBytes, encoding: .ascii), let length = Int(lengthText), length >= 0 else {
+        guard let length = Int(String(decoding: lengthBytes, as: UTF8.self)), length >= 0 else {
             throw BencodeError.malformedStringLength
         }
         // Subtract rather than add: a length near Int.max would overflow.

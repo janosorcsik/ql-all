@@ -58,7 +58,7 @@ public struct CodeDocument: Sendable {
         }
 
         let spec = Languages.spec(forFileNamed: name)
-        let isLog = Self.looksLikeLog(name: name, spec: spec)
+        let isLog = Self.looksLikeLog(url: url, spec: spec)
 
         // Logs are read from the end: the last thing that happened is what the
         // reader wants, and the interesting part of a crash is always at the
@@ -177,16 +177,13 @@ public struct CodeDocument: Sendable {
 
     // MARK: Detection
 
-    private static func looksLikeLog(name: String, spec: LanguageSpec?) -> Bool {
+    private static func looksLikeLog(url: URL, spec: LanguageSpec?) -> Bool {
         // A recognised language wins: `install.log` is a log, but `build.sh`
         // stays shell even if it happens to be named like one.
-        if spec != nil { return false }
-        let lowered = name.lowercased()
-        let extensions = ["log", "out", "err", "trace", "syslog", "audit"]
-        if extensions.contains((lowered as NSString).pathExtension) { return true }
-        // Rotated logs: app.log.1, app.log.2026-07-27, app.log.gz is not text.
-        if lowered.contains(".log.") { return true }
-        return false
+        guard spec == nil else { return false }
+        // `.log.` also catches rotated logs: app.log.1, app.log.2026-07-27.
+        return ["log", "out", "err", "trace", "syslog", "audit"].contains(url.pathExtension.lowercased())
+            || url.lastPathComponent.lowercased().contains(".log.")
     }
 
     /// Heuristic binary check over the first few kilobytes.
@@ -198,29 +195,21 @@ public struct CodeDocument: Sendable {
     static func looksTextual(_ data: Data) -> Bool {
         guard !data.isEmpty else { return false }
 
-        let prefix = data.prefix(4096)
+        // UTF-16 BOMs are legitimate and full of NULs.
+        if TextFileReader.unicodeBOM(data) != nil { return true }
 
-        // UTF-16 and UTF-32 BOMs are legitimate and full of NULs.
-        let bytes = Array(prefix)
-        if bytes.count >= 2 {
-            let bom = (bytes[0], bytes[1])
-            if bom == (0xFF, 0xFE) || bom == (0xFE, 0xFF) { return true }
-        }
-        if bytes.count >= 3, bytes[0] == 0xEF, bytes[1] == 0xBB, bytes[2] == 0xBF {
-            return true
-        }
-
-        var controls = 0
-        for byte in bytes {
-            if byte == 0 { return false }
-            if byte < 0x20, byte != 0x09, byte != 0x0A, byte != 0x0D, byte != 0x0C,
-               byte != 0x1B {
-                controls += 1
+        let sample = data.prefix(4096)
+        guard !sample.contains(0) else { return false }
+        let controls = sample.count { byte in
+            switch byte {
+            case 0x09, 0x0A, 0x0C, 0x0D, 0x1B: false
+            case ..<0x20: true
+            default: false
             }
         }
         // One in twenty is generous enough for ANSI-escaped console dumps and
         // strict enough to reject a JPEG, whose high-entropy bytes trip it
         // almost immediately.
-        return controls * 20 < bytes.count
+        return controls * 20 < sample.count
     }
 }

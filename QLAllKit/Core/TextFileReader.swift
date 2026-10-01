@@ -83,7 +83,6 @@ public enum TextFileReader {
     /// inside a multi-byte UTF-8 sequence makes the UTF-8 decode fail outright,
     /// and `decode` then falls through to the legacy codepage — turning every
     /// accented character in the file into mojibake, not just the split one.
-    /// Trimming at the string level, as this used to, was already too late.
     ///
     /// With no newline in the window at all (a minified bundle, say) only the
     /// partial trailing sequence is dropped.
@@ -232,16 +231,9 @@ public enum TextFileReader {
 
     /// The byte order mark at the start of `data`, if any.
     static func unicodeBOM(_ data: Data) -> (encoding: String.Encoding, length: Int)? {
-        let bytes = [UInt8](data.prefix(3))
-        if bytes.count >= 3, bytes[0] == 0xEF, bytes[1] == 0xBB, bytes[2] == 0xBF {
-            return (.utf8, 3)
-        }
-        if bytes.count >= 2, bytes[0] == 0xFF, bytes[1] == 0xFE {
-            return (.utf16LittleEndian, 2)
-        }
-        if bytes.count >= 2, bytes[0] == 0xFE, bytes[1] == 0xFF {
-            return (.utf16BigEndian, 2)
-        }
+        if data.starts(with: [0xEF, 0xBB, 0xBF]) { return (.utf8, 3) }
+        if data.starts(with: [0xFF, 0xFE]) { return (.utf16LittleEndian, 2) }
+        if data.starts(with: [0xFE, 0xFF]) { return (.utf16BigEndian, 2) }
         return nil
     }
 
@@ -250,20 +242,15 @@ public enum TextFileReader {
     /// DOS line endings are the norm for the legacy formats in scope, and a stray
     /// `\r` left in the string renders as a visible glyph or eats the line.
     public static func lines(_ text: String) -> [String] {
-        text
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-            .split(separator: "\n", omittingEmptySubsequences: false)
+        // Swift treats "\r\n" as one Character, so a single pass suffices.
+        text.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" || $0 == "\r" }
             .map(String.init)
     }
 
     /// Drops trailing blank lines, which most authoring tools leave behind.
     public static func trimmingTrailingBlankLines(_ lines: [String]) -> [String] {
-        var result = lines
-        while let last = result.last,
-              last.trimmingCharacters(in: .whitespaces).isEmpty {
-            result.removeLast()
-        }
-        return result
+        guard let last = lines.lastIndex(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
+        else { return [] }
+        return Array(lines[...last])
     }
 }

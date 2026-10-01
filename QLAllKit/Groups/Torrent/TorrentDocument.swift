@@ -143,9 +143,6 @@ public extension TorrentDocument {
     }
 
     static func bytes(_ count: Int64) -> String {
-        guard count > 0 else { return "0 bytes" }
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .binary
-        return formatter.string(fromByteCount: count)
+        count > 0 ? count.formatted(.byteCount(style: .binary)) : "0 bytes"
     }
 }

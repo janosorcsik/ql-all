@@ -107,6 +107,10 @@ public struct LanguageSpec: Sendable {
     /// probe first builds a `Character` from the scalar.
     let identifierExtraUnits: Set<UInt16>
     let specialPrefixUnits: Set<UInt16>
+    /// First UTF-16 unit of every comment and string delimiter. Lets the
+    /// tokenizer skip all delimiter probes for the (majority) characters that
+    /// cannot start one.
+    let delimiterStartUnits: Set<UInt16>
 
     public init(
         name: String,
@@ -134,6 +138,10 @@ public struct LanguageSpec: Sendable {
         self.specialPrefixes = specialPrefixes
         self.identifierExtraUnits = Set(identifierExtras.flatMap { $0.utf16 })
         self.specialPrefixUnits = Set(specialPrefixes.flatMap { $0.utf16 })
+        self.delimiterStartUnits = Set(
+            (lineComments + blockComments.map(\.open) + strings.map(\.open))
+                .compactMap { $0.utf16.first }
+        )
     }
 }
 

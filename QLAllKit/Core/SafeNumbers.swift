@@ -5,29 +5,20 @@ import Foundation
 // Look extension is a crash for every file the process was serving. These
 // helpers clamp instead.
 
-extension Int64 {
-    /// `self + other`, pinned to `Int64.max` / `Int64.min` instead of trapping.
-    public func saturatingAdd(_ other: Int64) -> Int64 {
+extension FixedWidthInteger {
+    /// `self + other`, pinned to `.max` / `.min` instead of trapping.
+    public func saturatingAdd(_ other: Self) -> Self {
         let (sum, overflow) = addingReportingOverflow(other)
-        guard overflow else { return sum }
-        return other > 0 ? .max : .min
-    }
-
-    /// Converts a `Double`, clamping to the representable range; `nil` for NaN.
-    public init?(clamping value: Double) {
-        guard !value.isNaN else { return nil }
-        if value >= 9.2e18 { self = .max }
-        else if value <= -9.2e18 { self = .min }
-        else { self = Int64(value) }
+        return overflow ? (other > 0 ? .max : .min) : sum
     }
 }
 
-extension Int {
-    /// `self + other`, pinned to `Int.max` / `Int.min` instead of trapping.
-    public func saturatingAdd(_ other: Int) -> Int {
-        let (sum, overflow) = addingReportingOverflow(other)
-        guard overflow else { return sum }
-        return other > 0 ? .max : .min
+extension Int64 {
+    /// Converts a `Double`, clamping to the representable range; `nil` for NaN.
+    public init?(clamping value: Double) {
+        guard !value.isNaN else { return nil }
+        // 2^63 is the first Double that `Int64(_:)` would trap on.
+        self = value >= 0x1p63 ? .max : value <= -0x1p63 ? .min : Int64(value)
     }
 }
 

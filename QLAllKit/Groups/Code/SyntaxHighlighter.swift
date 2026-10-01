@@ -62,31 +62,32 @@ public enum SyntaxHighlighter {
             }
             atLineStart = false
 
-            // Block comments before line comments: Lua's `--[[` starts with
-            // its `--` line marker, and checking the line marker first meant
-            // a block comment was never recognised.
-            if let rule = spec.blockComments.first(where: { matches($0.open, in: scalars, at: i) }) {
-                let end = endOfBlockComment(scalars, from: i, rule: rule)
-                tokens.append(Token(location: i, length: end - i, kind: .comment))
-                i = end
-                continue
-            }
+            // Comment and string delimiters; most characters cannot start one.
+            if spec.delimiterStartUnits.contains(c) {
+                // Block comments before line comments: Lua's `--[[` starts
+                // with its `--` line marker.
+                if let rule = spec.blockComments.first(where: { matches($0.open, in: scalars, at: i) }) {
+                    let end = endOfBlockComment(scalars, from: i, rule: rule)
+                    tokens.append(Token(location: i, length: end - i, kind: .comment))
+                    i = end
+                    continue
+                }
 
-            // Line comments.
-            if spec.lineComments.contains(where: { matches($0, in: scalars, at: i) }),
-               !isHashNotComment(scalars, at: i, spec: spec) {
-                let end = endOfLine(scalars, from: i)
-                tokens.append(Token(location: i, length: end - i, kind: .comment))
-                i = end
-                continue
-            }
+                if spec.lineComments.contains(where: { matches($0, in: scalars, at: i) }),
+                   !isHashNotComment(scalars, at: i, spec: spec) {
+                    let end = endOfLine(scalars, from: i)
+                    tokens.append(Token(location: i, length: end - i, kind: .comment))
+                    i = end
+                    continue
+                }
 
-            // String literals. Longest opener first so `"""` beats `"`.
-            if let rule = bestStringRule(spec, in: scalars, at: i) {
-                let end = endOfString(scalars, from: i, rule: rule)
-                tokens.append(Token(location: i, length: end - i, kind: .string))
-                i = end
-                continue
+                // Longest opener first so `"""` beats `"`.
+                if let rule = bestStringRule(spec, in: scalars, at: i) {
+                    let end = endOfString(scalars, from: i, rule: rule)
+                    tokens.append(Token(location: i, length: end - i, kind: .string))
+                    i = end
+                    continue
+                }
             }
 
             // Sigil-prefixed specials: $1, :name, @var, #temp.
@@ -150,13 +151,8 @@ public enum SyntaxHighlighter {
         return false
     }
 
-    /// Allocation-free prefix test. This runs for every non-blank character
-    /// times every marker in the spec, so the old `Array(needle.utf16)` here
-    /// was a heap allocation per character per marker — the single hottest
-    /// thing in a 512 KB source view. `String.utf16` is a view over the
-    /// string's storage (UTF-8 internally, transcoded on the fly, but with no
-    /// allocation); comparing the first unit first rejects almost everything
-    /// before touching the rest.
+    /// Allocation-free prefix test: compares the first unit first, which
+    /// rejects almost everything before touching the rest.
     private static func matches(_ needle: String, in scalars: [UInt16], at index: Int) -> Bool {
         let units = needle.utf16
         let length = units.count
@@ -212,13 +208,10 @@ public enum SyntaxHighlighter {
         in scalars: [UInt16],
         at index: Int
     ) -> StringRule? {
-        var best: StringRule?
-        for rule in spec.strings where matches(rule.open, in: scalars, at: index) {
-            if best == nil || rule.open.utf16.count > best!.open.utf16.count {
-                best = rule
-            }
-        }
-        return best
+        // `max(by:)` keeps the first of equal lengths.
+        spec.strings
+            .filter { matches($0.open, in: scalars, at: index) }
+            .max { $0.open.utf16.count < $1.open.utf16.count }
     }
 
     private static func endOfString(_ scalars: [UInt16], from index: Int, rule: StringRule) -> Int {
