@@ -1,3 +1,4 @@
+import CoreText
 import Foundation
 import Testing
 @testable import QLAllKit
@@ -154,5 +155,21 @@ import Testing
     @Test func implausibleTimesFormatSafely() {
         #expect(SubtitleDocument.timecode(1e300) == "0:00")
         #expect(SubtitleDocument.timecode(3_725) == "1:02:05")
+    }
+}
+
+@Suite struct ThemeFontTests {
+
+    /// The NFO theme names a font shipped inside the framework; if the
+    /// resource is missing or unregistered, CoreText silently substitutes
+    /// Helvetica and the art breaks.
+    @Test func asciiArtFontIsTheBundledDOSFont() {
+        let font = Theme.asciiArt.ctFont()
+        #expect(CTFontCopyPostScriptName(font) as String == "MorePerfectDOSVGA")
+
+        var glyph = CGGlyph()
+        var block: UniChar = 0x2588  // █
+        #expect(CTFontGetGlyphsForCharacters(font, &block, &glyph, 1))
+        #expect(CTFontGetAdvancesForGlyphs(font, .horizontal, &glyph, nil, 1) == 9)
     }
 }

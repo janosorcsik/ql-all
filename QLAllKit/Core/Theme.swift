@@ -191,6 +191,7 @@ public struct Theme: Sendable {
     /// AppKit font for preview rendering. Main thread only.
     @MainActor
     public func nsFont(size: CGFloat? = nil) -> NSFont {
+        Self.registerBundledFonts()
         let points = size ?? monospaceSize
         return NSFont(name: monospaceName, size: points)
             ?? NSFont.monospacedSystemFont(ofSize: points, weight: .regular)
@@ -198,22 +199,39 @@ public struct Theme: Sendable {
 
     /// CoreText font for thumbnail rendering. Thread safe.
     public func ctFont(size: CGFloat? = nil) -> CTFont {
+        Self.registerBundledFonts()
         let points = size ?? monospaceSize
         return CTFontCreateWithName(monospaceName as CFString, points, nil)
     }
 
+    private final class BundleToken {}
+
+    /// Fonts shipped inside this framework, registered for this process the
+    /// first time any theme font is built. Each extension is its own process,
+    /// so each registers its own copy.
+    private static let bundledFonts: Void = {
+        let bundle = Bundle(for: BundleToken.self)
+        for url in bundle.urls(forResourcesWithExtension: "ttf", subdirectory: nil) ?? [] {
+            CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+        }
+    }()
+
+    private static func registerBundledFonts() { _ = bundledFonts }
+
     // MARK: Presets
 
-    /// The scene look: black canvas, warm off-white text. Used by the NFO group,
-    /// which is what these files were authored against. Fixed in both
+    /// The scene look: black canvas, warm off-white text, and the IBM VGA ROM
+    /// glyphs these files were drawn with. That font is a bitmap design at 16 pt
+    /// (9 × 16 px cells), where block characters fill the cell edge to edge;
+    /// Menlo's blocks leave gaps and the art falls apart. Fixed in both
     /// appearances on purpose — this is the artwork's own palette.
     public static let asciiArt = Theme(
         background: Color(0x000000),
         foreground: Color(0xD8D8D8),
         secondary: Color(0x808080),
         accent: Color(0x4FC1FF),
-        monospaceName: "Menlo-Regular",
-        monospaceSize: 12,
+        monospaceName: "MorePerfectDOSVGA",
+        monospaceSize: 16,
         lineHeightMultiple: 1.0
     )
 

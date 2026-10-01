@@ -87,3 +87,8 @@ Quick Look extension, which claims `.torrent` too.
 research and planning notes. They record why decisions were made, but parts
 of them describe plans that changed. The code and this README describe what
 exists.
+
+## Third-party
+
+NFO previews and thumbnails use the bundled *More Perfect DOS VGA* font (free
+for all use; terms in `QLAllKit/Resources/MorePerfectDOSVGA-LICENSE.txt`).

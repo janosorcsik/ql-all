@@ -1,0 +1,9 @@
+More Perfect DOS VGA by Adam Laemmerhirt, derived from Zeh Fernando's Perfect
+DOS VGA 437, which in turn reproduces the glyphs of the IBM VGA ROM font.
+
+"More Perfect DOS VGA and Less Perfect DOS VGA are both free for all use,
+commercial and non-commercial. IBM designed the glyphs and Zeh Fernando did most
+of the work converting them to TrueType, so I don't claim ownership of
+anything."
+
+Upstream: http://laemeur.sdf.org/fonts/
