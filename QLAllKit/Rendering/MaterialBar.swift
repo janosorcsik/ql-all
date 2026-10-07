@@ -66,12 +66,6 @@ public final class MaterialBar: NSVisualEffectView {
 
     // MARK: Lines
 
-    /// The file's own name — a book title, a torrent name.
-    @discardableResult
-    public func addTitle(_ text: String) -> NSTextField {
-        add(text, font: Human.font(.title3, weight: .semibold), color: theme.foreground.nsColor)
-    }
-
     /// The one-line description every group has: `Swift · 12,345 lines`.
     @discardableResult
     public func addSummary(_ text: String) -> NSTextField {

@@ -22,8 +22,8 @@ public final class NFOPreviewRenderer: PreviewRenderer {
         let view = ThemedBackgroundView(background: theme.background)
         let bar = MaterialBar(theme: theme)
         bar.appearance = NSAppearance(named: .darkAqua)
-        if let sauce = document.sauce, let credit = Self.credit(for: sauce) { bar.addTitle(credit) }
         bar.addSummary(Self.summary(for: document))
+        if let sauce = document.sauce, let credit = Self.credit(for: sauce) { bar.addDetail(credit) }
         bar.install(over: scroll, in: view)
 
         var size = Self.size(for: document, theme: theme)

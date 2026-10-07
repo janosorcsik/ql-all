@@ -49,25 +49,16 @@ final class MOBIReaderView: ThemedBackgroundView {
         let container = NSView()
         container.translatesAutoresizingMaskIntoConstraints = false
 
-        let title = NSTextField(labelWithString: document.title)
-        title.font = Human.font(.title3, weight: .semibold)
-        title.textColor = theme.foreground.nsColor
-        title.lineBreakMode = .byTruncatingTail
-        title.translatesAutoresizingMaskIntoConstraints = false
-
         let subtitle = NSTextField(labelWithString: document.summary)
         subtitle.font = Human.font(.subheadline)
         subtitle.textColor = theme.secondary.nsColor
         subtitle.lineBreakMode = .byTruncatingTail
         subtitle.translatesAutoresizingMaskIntoConstraints = false
 
-        container.addSubview(title)
         container.addSubview(subtitle)
         var constraints = [
-            title.topAnchor.constraint(equalTo: container.topAnchor, constant: 12),
-            title.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
-            subtitle.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 2),
-            subtitle.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            subtitle.topAnchor.constraint(equalTo: container.topAnchor, constant: 12),
+            subtitle.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
             subtitle.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10)
         ]
 
@@ -84,12 +75,10 @@ final class MOBIReaderView: ThemedBackgroundView {
                 cover.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor, constant: -8),
                 cover.widthAnchor.constraint(equalToConstant: 48),
                 cover.heightAnchor.constraint(equalToConstant: 64),
-                title.trailingAnchor.constraint(lessThanOrEqualTo: cover.leadingAnchor, constant: -12),
                 subtitle.trailingAnchor.constraint(lessThanOrEqualTo: cover.leadingAnchor, constant: -12)
             ]
         } else {
             constraints += [
-                title.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -16),
                 subtitle.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -16)
             ]
         }

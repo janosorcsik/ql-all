@@ -135,7 +135,8 @@ public struct EPUBDocument: Sendable {
                                                   maxEntryBytes: Self.imageEntryLimit,
                                                   maxTotalBytes: Self.imageTotalLimit)
 
-        self.title = package.title ?? url.deletingPathExtension().lastPathComponent
+        // No file-name fallback: the Quick Look panel already shows it.
+        self.title = package.title ?? ""
         self.authors = package.authors
         self.publisher = package.publisher
         self.language = package.language

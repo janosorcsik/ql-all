@@ -124,7 +124,6 @@ final class EPUBReaderView: ThemedBackgroundView {
         split.setHoldingPriority(NSLayoutConstraint.Priority(rawValue: 240), forSubviewAt: 1)
 
         let bar = MaterialBar(theme: theme)
-        bar.addTitle(document.title)
         bar.addSummary(document.summary)
         bar.addAccessory(makeSizeControl())
         bar.install(over: [sidebarScroll, textScroll], content: split, in: self)

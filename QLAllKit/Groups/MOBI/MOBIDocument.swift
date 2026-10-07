@@ -23,6 +23,8 @@ import Foundation
 /// crashing or producing garbage — see the doc comment on `htmlText`.
 public struct MOBIDocument: Sendable {
 
+    /// Empty when the book carries no title of its own — the Quick Look
+    /// panel already shows the file name, so we never fall back to it.
     public let title: String
     public let authors: [String]
     public let publisher: String?
@@ -177,9 +179,6 @@ public struct MOBIDocument: Sendable {
             } else {
                 title = Self.string(nameBytes)
             }
-        }
-        if title.isEmpty {
-            title = url.deletingPathExtension().lastPathComponent
         }
 
         // MARK: Cover image

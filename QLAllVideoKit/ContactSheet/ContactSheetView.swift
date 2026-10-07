@@ -114,7 +114,6 @@ public final class ContactSheetView: NSView {
 
         let bar = MaterialBar(theme: .asciiArt)
         bar.appearance = NSAppearance(named: .darkAqua)
-        bar.addTitle(header.document.url.lastPathComponent).lineBreakMode = .byTruncatingMiddle
         let summary = bar.addSummary(Human.fields(parts))
         summary.font = Human.digits(.subheadline, weight: .medium)
         summaryLabel = summary

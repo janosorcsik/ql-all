@@ -47,7 +47,6 @@ final class TorrentListingView: ThemedBackgroundView {
         let scroll = makeOutline()
 
         let header = MaterialBar(theme: theme)
-        header.addTitle(document.metadata.name)
         header.addSummary(document.summary)
         header.install(over: scroll, in: self)
 
