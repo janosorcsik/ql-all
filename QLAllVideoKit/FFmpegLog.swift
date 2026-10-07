@@ -34,7 +34,8 @@ enum FFmpegLog {
             var line = [CChar](repeating: 0, count: 1024)
             var printPrefix: Int32 = 1
             _ = av_log_format_line2(context, level, format, arguments, &line, Int32(line.count), &printPrefix)
-            let text = String(cString: line).trimmingCharacters(in: .whitespacesAndNewlines)
+            let bytes = line.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+            let text = String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return }
 
             switch level {
