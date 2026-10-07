@@ -17,14 +17,10 @@ public enum ThumbnailCanvas {
         public let lines: [String]
         /// The widest line in characters — the grid width the art was authored for.
         public let columns: Int
-        /// Point size that makes `columns` characters fit the target width.
-        public let fontSize: CGFloat
-        /// Horizontal advance of one character at `fontSize`.
+        /// Width of one character cell on the canvas.
         public let advance: CGFloat
-        /// Distance between baselines at `fontSize`.
+        /// Height of one character cell (baseline to baseline) on the canvas.
         public let lineHeight: CGFloat
-        /// Ascent above the baseline at `fontSize`.
-        public let ascent: CGFloat
     }
 
     /// The context size that exactly fits `rows` × `columns` of monospaced text.
@@ -54,7 +50,9 @@ public enum ThumbnailCanvas {
         var fontSize = max(width - inset * 2, 1) / (metrics.advanceRatio * CGFloat(columns))
         fontSize = min(max(fontSize, 1), maximumFontSize)
 
-        let lineHeight = (metrics.lineHeightRatio * fontSize).rounded(.up)
+        // Not rounded: the font size is fractional, so a whole-point pitch would
+        // leave a gap under every row and break up block/box-drawing art.
+        let lineHeight = metrics.lineHeightRatio * fontSize
         let needed = CGFloat(rows) * lineHeight + inset * 2
 
         // Never collapse to a sliver: a handful of lines still deserves a thumbnail
@@ -97,27 +95,26 @@ public enum ThumbnailCanvas {
         fontSize = max(fontSize, 1)
 
         let advance = metrics.advanceRatio * fontSize
-        let lineHeight = (metrics.lineHeightRatio * fontSize).rounded(.up)
-        let scaled = theme.ctFont(size: fontSize)
-        let ascent = CTFontGetAscent(scaled)
+        // Exact pitch, same as the glyph cell — rows must tile like the preview's.
+        let lineHeight = metrics.lineHeightRatio * fontSize
 
         let fittingLines = max(Int(usableHeight / max(lineHeight, 1)), 1)
         return MonospaceLayout(
             lines: Array(lines.prefix(fittingLines)),
             columns: columns,
-            fontSize: fontSize,
             advance: advance,
-            lineHeight: lineHeight,
-            ascent: ascent
+            lineHeight: lineHeight
         )
     }
 
-    /// Draws a monospaced layout into `context`, glyph by glyph on an exact grid.
+    /// Draws a monospaced layout into `context`.
     ///
-    /// Positioning each character explicitly rather than letting CoreText shape a
-    /// run is the whole point: it guarantees a perfect character cell grid, so
-    /// box-drawing and block glyphs tile seamlessly. A shaped run would apply
-    /// kerning and fractional advances and the art would drift out of alignment.
+    /// The art is rendered once at the theme's native size (where a cell is a
+    /// whole number of pixels, e.g. 8×16 for the VGA face), then scaled down
+    /// into the target rectangle. Drawing glyphs directly at a fractional
+    /// thumbnail size put cell edges between pixels, and antialiasing left a
+    /// faint grid of seams between block glyphs; downscaling a seamless bitmap
+    /// averages pixels instead, so block and box-drawing art stays solid.
     public static func drawMonospace(
         _ layout: MonospaceLayout,
         in context: CGContext,
@@ -125,42 +122,57 @@ public enum ThumbnailCanvas {
         theme: Theme,
         inset: CGFloat = 4
     ) {
-        let font = theme.ctFont(size: layout.fontSize)
+        let blockWidth = layout.advance * CGFloat(layout.columns)
+        let blockHeight = layout.lineHeight * CGFloat(layout.lines.count)
+        // Centre the block horizontally when the art is narrower than the canvas.
+        let target = CGRect(x: max(inset, (size.width - blockWidth) / 2),
+                            y: size.height - inset - blockHeight,
+                            width: blockWidth, height: blockHeight)
+
+        guard let image = renderNative(layout, theme: theme) else { return }
         context.saveGState()
         defer { context.restoreGState() }
+        context.interpolationQuality = .high
+        context.draw(image, in: target)
+    }
 
+    /// The layout drawn at `theme.monospaceSize`, one pixel per point, glyph by
+    /// glyph on an exact grid. Positioning each character explicitly rather than
+    /// letting CoreText shape a run guarantees a perfect cell grid, so box-drawing
+    /// and block glyphs tile seamlessly.
+    private static func renderNative(_ layout: MonospaceLayout, theme: Theme) -> CGImage? {
+        let metrics = Metrics(theme: theme)
+        let fontSize = theme.monospaceSize
+        let font = theme.ctFont(size: fontSize)
+        let advance = metrics.advanceRatio * fontSize
+        let lineHeight = metrics.lineHeightRatio * fontSize
+        let ascent = CTFontGetAscent(font)
+
+        let width = Int((advance * CGFloat(layout.columns)).rounded(.up))
+        let height = Int((lineHeight * CGFloat(layout.lines.count)).rounded(.up))
+        guard width > 0, height > 0,
+              let context = CGContext(data: nil, width: width, height: height,
+                                      bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+
+        let size = CGSize(width: width, height: height)
+        fillBackground(context, size: size, theme: theme)
         context.setShouldSmoothFonts(false)
         context.setShouldSubpixelPositionFonts(false)
         context.setShouldSubpixelQuantizeFonts(false)
         context.setShouldAntialias(true)
         context.setFillColor(theme.foreground.cgColor)
-        // CoreGraphics text origin is bottom-left; flip so line 0 is at the top.
         context.textMatrix = .identity
 
-        // Stem darkening. A 78-column NFO scaled into a 512 pt thumbnail lands
-        // around 6 pt, where a glyph stem is thinner than a pixel: antialiasing
-        // then spreads it over two pixels at partial coverage and the whole image
-        // reads as dark grey rather than the intended light-on-black. Stroking the
-        // outline in the fill colour restores the weight. Above ~11 pt the stems
-        // already cover a pixel, so we leave the shapes untouched.
-        if layout.fontSize < 11 {
-            context.setStrokeColor(theme.foreground.cgColor)
-            context.setLineWidth(layout.fontSize * 0.11)
-            context.setLineJoin(.round)
-            context.setTextDrawingMode(.fillStroke)
+        for (index, line) in layout.lines.enumerated() where !line.isEmpty {
+            // CoreGraphics origin is bottom-left; line 0 goes at the top.
+            let baselineY = size.height - CGFloat(index) * lineHeight - ascent
+            draw(line: line, font: font, at: CGPoint(x: 0, y: baselineY),
+                 advance: advance, in: context)
         }
-
-        // Centre the block horizontally when the art is narrower than the canvas.
-        let blockWidth = layout.advance * CGFloat(layout.columns)
-        let originX = max(inset, (size.width - blockWidth) / 2)
-
-        for (index, line) in layout.lines.enumerated() {
-            guard !line.isEmpty else { continue }
-            let baselineY = size.height - inset - CGFloat(index) * layout.lineHeight - layout.ascent
-            guard baselineY > -layout.lineHeight else { break }
-            draw(line: line, font: font, at: CGPoint(x: originX, y: baselineY),
-                 advance: layout.advance, in: context)
-        }
+        return context.makeImage()
     }
 
     /// Fills the whole context with the theme background.
