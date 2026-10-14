@@ -10,7 +10,7 @@ notarized.
 | Group | Formats | Preview | Thumbnail |
 |---|---|:---:|:---:|
 | Video | mkv, webm, avi, wmv, flv, vob, m2t… (own FFmpeg build) | contact sheet | frame or cover art |
-| Markdown | md, markdown, mdx, rmd, qmd… (GFM, Mermaid) | ✓ | – |
+| Markdown | md, markdown, mdx, rmd, qmd… (GFM, Mermaid, local images) | ✓ | – |
 | Code | ~200 extensions, configs, logs, CSV/TSV as a table; also the catch-all for unclaimed text | ✓ | – |
 | NFO | nfo, diz (CP437 art, SAUCE) | ✓ | ✓ |
 | Subtitles | srt, vtt, ass, ssa, sub, sbv, ttml, lrc | ✓ | – |

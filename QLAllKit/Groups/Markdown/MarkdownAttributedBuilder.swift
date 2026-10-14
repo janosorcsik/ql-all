@@ -693,6 +693,9 @@ public enum MarkdownAttributedBuilder {
                 }
                 return output
             case let image as Image:
+                if let attachment = imageAttachment(source: image.source) {
+                    return NSAttributedString(attachment: attachment)
+                }
                 let label = image.plainText.isEmpty
                     ? (image.source.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "image")
                     : image.plainText
@@ -805,6 +808,25 @@ public enum MarkdownAttributedBuilder {
         static func isBreakTag(_ raw: String) -> Bool {
             let trimmed = raw.trimmingCharacters(in: .whitespaces).lowercased()
             return trimmed == "<br>" || trimmed == "<br/>" || trimmed == "<br />"
+        }
+
+        // MARK: Images
+
+        /// A local image as an `NSTextAttachment`, or `nil` so the caller falls
+        /// back to the `🖼 name` placeholder. Remote images stay placeholders:
+        /// the sandbox has no network entitlement on purpose.
+        private func imageAttachment(source: String?) -> NSTextAttachment? {
+            guard let source,
+                  let url = resolve(source),
+                  url.isFileURL,
+                  let image = NSImage(contentsOf: url),
+                  image.size.width > 0
+            else { return nil }
+            let attachment = NSTextAttachment()
+            attachment.image = image
+            attachment.bounds = CGRect(origin: .zero,
+                                       size: Self.fit(image.size, within: Self.maximumWidth))
+            return attachment
         }
 
         // MARK: Mermaid

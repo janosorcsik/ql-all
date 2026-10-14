@@ -13,5 +13,14 @@
 	<true/>
 	<key>com.apple.security.assets.movies.read-only</key>
 	<true/>
+	<!-- Quick Look only extends the grant to the .md itself, so a README's
+	     relative images (`![](img/a.png)`) are denied without this. Read-only,
+	     and still no network, so a document can show a local image but not
+	     send anything anywhere. -->
+	<key>com.apple.security.temporary-exception.files.absolute-path.read-only</key>
+	<array>
+		<string>/Users/</string>
+		<string>/Volumes/</string>
+	</array>
 </dict>
 </plist>
