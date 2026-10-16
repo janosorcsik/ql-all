@@ -79,6 +79,7 @@ build: generate ## Build + archive (Release, ad-hoc signed)
 	  -configuration $(CONFIG) \
 	  -archivePath "$(ARCHIVE)" \
 	  -destination 'generic/platform=macOS' \
+	  ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
 	  -onlyUsePackageVersionsFromResolvedFile \
 	  $(SIGN_ARGS)
 	@echo ""
