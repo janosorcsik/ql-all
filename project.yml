@@ -26,11 +26,9 @@ packages:
   # Apple's own cmark-gfm wrapper. Chosen over Foundation's
   # AttributedString(markdown:) because that one has no tables, no GFM, and
   # throws away the info string on fenced code blocks.
-  # No release tags exist, only toolchain snapshots, so pin the commit rather
-  # than ride `main`: two builds a week apart must compile the same code.
   swift-markdown:
     url: https://github.com/swiftlang/swift-markdown
-    revision: 75e3df1d7b664ef3c96595de36c243b98599b3bc
+    from: 0.9.0
   # Native Mermaid renderer (docs/08 §9.10, §5.4): no WKWebView, no
   # JavaScriptCore, no network — parses and lays out 30 diagram types itself
   # and draws them with CoreGraphics/CoreText. Its Silica/Cairo dependencies
