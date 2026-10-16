@@ -73,3 +73,8 @@ ENABLE_STRICT_OBJC_MSGSEND = YES
 ALWAYS_SEARCH_USER_PATHS = NO
 COMBINE_HIDPI_IMAGES = YES
 DEAD_CODE_STRIPPING = YES
+
+// --- Noise ----------------------------------------------------------------
+// No target uses App Intents; without this every one of them logs
+// "Metadata extraction skipped" on each build.
+LM_SKIP_METADATA_EXTRACTION = YES
