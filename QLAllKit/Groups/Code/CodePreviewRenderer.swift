@@ -210,17 +210,19 @@ final class CodeReaderView: ThemedBackgroundView {
         )
         textView.layoutManager?.allowsNonContiguousLayout = true
 
-        let install = signposter.beginInterval("text view")
-        textView.textStorage?.setAttributedString(attributed)
-        signposter.endInterval("text view", install)
-
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = !wraps
         scroll.autohidesScrollers = true
         scroll.drawsBackground = true
         scroll.backgroundColor = theme.background.nsColor
+        // Before the text: outside the flipped clip view the text view grows
+        // downwards and the preview would open on the last page.
         scroll.documentView = textView
+
+        let install = signposter.beginInterval("text view")
+        textView.textStorage?.setAttributedString(attributed)
+        signposter.endInterval("text view", install)
 
         // The gutter is an NSRulerView so that AppKit keeps it in sync with
         // scrolling for free; drawing line numbers into the text view itself

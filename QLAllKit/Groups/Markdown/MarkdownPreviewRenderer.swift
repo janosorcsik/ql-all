@@ -89,9 +89,12 @@ final class MarkdownReaderView: ThemedBackgroundView {
                                                        baseURL: baseURL)
         let combined = NSMutableAttributedString(attributedString: body)
         combined.append(rendered)
+        // Into the (flipped) clip view before the text goes in: a text view
+        // with no superview grows downwards from a fixed top, leaving its
+        // origin far below zero, so "the top" would land on the last page.
+        scroll.documentView = textView
         textView.textStorage?.setAttributedString(combined)
 
-        scroll.documentView = textView
         MaterialBar.header(document.summary, theme: theme).install(over: scroll, in: self)
     }
 
