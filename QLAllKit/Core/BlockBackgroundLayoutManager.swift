@@ -21,11 +21,11 @@ public final class BlockBackgroundLayoutManager: NSLayoutManager {
 
     /// Vertical breathing room around a block band, taken from the gap the
     /// paragraph spacing carved out, in points.
-    private let blockPaddingY: CGFloat = 6
-    private let blockRadius: CGFloat = 10
+    private let blockPaddingY: CGFloat = 12
+    private let blockRadius: CGFloat = 6
 
     /// The indentation step of the Markdown builder, used to place quote bars.
-    private let quoteStep: CGFloat = 22
+    private let quoteStep: CGFloat = 26
 
     override public func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         if let storage = textStorage, let container = textContainers.first {
@@ -72,7 +72,10 @@ public final class BlockBackgroundLayoutManager: NSLayoutManager {
             let before = (storage.attribute(.paragraphStyle, at: full.location,
                                             effectiveRange: nil) as? NSParagraphStyle)?
                 .paragraphSpacingBefore ?? 0
-            let after = (storage.attribute(.paragraphStyle, at: NSMaxRange(full) - 1,
+            // The spacing is only part of the last fragment when a newline
+            // ends the paragraph; the document's final newline is trimmed.
+            let endsWithNewline = (storage.string as NSString).character(at: NSMaxRange(full) - 1) == 10
+            let after = !endsWithNewline ? 0 : (storage.attribute(.paragraphStyle, at: NSMaxRange(full) - 1,
                                            effectiveRange: nil) as? NSParagraphStyle)?
                 .paragraphSpacing ?? 0
             let band = NSRect(x: left, y: origin.y + top + before - blockPaddingY,
@@ -100,9 +103,12 @@ public final class BlockBackgroundLayoutManager: NSLayoutManager {
         }
         guard !runs.isEmpty else { return }
 
-        NSColor(white: 0.5, alpha: 0.35).setFill()
+        Prose.quoteBorder.setFill()
+        let order = runs.keys.sorted()
         for (level, ranges) in runs {
-            let x = origin.x + container.lineFragmentPadding + CGFloat(level) * quoteStep + 6
+            // Quote text sits 20 pt right of the bar, not a full list step.
+            let nesting = CGFloat(order.firstIndex(of: level) ?? 0)
+            let x = origin.x + container.lineFragmentPadding + CGFloat(level) * quoteStep - 6 * nesting
             for range in ranges {
                 let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
                 var top = CGFloat.greatestFiniteMagnitude
@@ -118,7 +124,7 @@ public final class BlockBackgroundLayoutManager: NSLayoutManager {
                 let continues = end < storage.length
                     && (storage.attribute(.qlBlockquoteLevels, at: end, effectiveRange: nil)
                         as? [Int])?.contains(level) == true
-                if !continues {
+                if !continues, (storage.string as NSString).character(at: end - 1) == 10 {
                     trailing = (storage.attribute(.paragraphStyle, at: end - 1,
                                                   effectiveRange: nil) as? NSParagraphStyle)?
                         .paragraphSpacing ?? 0
@@ -126,7 +132,7 @@ public final class BlockBackgroundLayoutManager: NSLayoutManager {
                 let leading = (storage.attribute(.paragraphStyle, at: range.location,
                                                  effectiveRange: nil) as? NSParagraphStyle)?
                     .paragraphSpacingBefore ?? 0
-                let bar = NSRect(x: x, y: origin.y + top + leading, width: 3,
+                let bar = NSRect(x: x, y: origin.y + top + leading, width: 4,
                                  height: max(0, bottom - top - leading - trailing))
                 NSBezierPath(roundedRect: bar, xRadius: 1.5, yRadius: 1.5).fill()
             }
@@ -191,4 +197,34 @@ extension NSAttributedString.Key {
     /// `[Int]` of the quote nesting levels (indent of each enclosing quote)
     /// a run sits in; the layout manager draws one margin bar per level.
     public static let qlBlockquoteLevels = NSAttributedString.Key("QLAllBlockquoteLevels")
+}
+
+
+/// The tailwindcss-typography `prose` (gray) palette: the default colours for
+/// light appearance and the `prose-invert` ones for dark.
+public enum Prose {
+    private static func gray(_ hex: UInt32, _ alpha: CGFloat = 1) -> NSColor {
+        NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
+                green: CGFloat((hex >> 8) & 0xFF) / 255,
+                blue: CGFloat(hex & 0xFF) / 255, alpha: alpha)
+    }
+
+    private static func dynamic(light: NSColor, dark: NSColor) -> NSColor {
+        NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+        }
+    }
+
+    public static let body = dynamic(light: gray(0x374151), dark: gray(0xD1D5DB))
+    public static let headings = dynamic(light: gray(0x111827), dark: gray(0xFFFFFF))
+    public static let quotes = dynamic(light: gray(0x111827), dark: gray(0xF3F4F6))
+    public static let counters = dynamic(light: gray(0x6B7280), dark: gray(0x9CA3AF))
+    public static let bullets = dynamic(light: gray(0xD1D5DB), dark: gray(0x4B5563))
+    public static let hr = dynamic(light: gray(0xE5E7EB), dark: gray(0x374151))
+    public static let quoteBorder = dynamic(light: gray(0xE5E7EB), dark: gray(0x374151))
+    public static let preCode = dynamic(light: gray(0x1F2937), dark: gray(0xD1D5DB))
+    public static let preBackground = dynamic(light: NSColor(white: 0, alpha: 0.06),
+                                              dark: NSColor(white: 0, alpha: 0.5))
+    public static let thBorder = dynamic(light: gray(0xD1D5DB), dark: gray(0x4B5563))
+    public static let tdBorder = dynamic(light: gray(0xE5E7EB), dark: gray(0x374151))
 }

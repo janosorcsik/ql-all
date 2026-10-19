@@ -553,7 +553,7 @@ public enum XHTMLAttributedBuilder {
             let font = NSFont.systemFont(ofSize: 15 * scale)
             let style = MarkdownTableImage.Style(
                 border: theme.secondary.withAlpha(0.35).nsColor,
-                headerFill: theme.foreground.withAlpha(0.05).nsColor,
+                headerBorder: theme.secondary.withAlpha(0.35).nsColor,
                 lineHeight: ceil(font.ascender - font.descender + font.leading)
             )
             let alignments = [Markdown.Table.ColumnAlignment?](repeating: nil, count: columns)

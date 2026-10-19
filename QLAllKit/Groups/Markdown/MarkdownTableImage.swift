@@ -2,7 +2,7 @@ import AppKit
 import Markdown
 
 /// Draws a GFM table as a picture: proportional type, inline formatting kept
-/// inside the cells, real grid lines and a tinted header row.
+/// inside the cells and rules between the rows.
 ///
 /// TextKit has no table layout, and a monospaced character grid (the fallback
 /// in `MarkdownAttributedBuilder`) misaligns as soon as a cell holds an emoji
@@ -18,13 +18,14 @@ import Markdown
 enum MarkdownTableImage {
     struct Style {
         var border: NSColor
-        var headerFill: NSColor
+        /// The rule under the header row.
+        var headerBorder: NSColor
         /// Height of a row whose cells are all empty.
         var lineHeight: CGFloat
     }
 
-    private static let cellHPadding: CGFloat = 10
-    private static let cellVPadding: CGFloat = 7.5
+    private static let cellHPadding: CGFloat = 8
+    private static let cellVPadding: CGFloat = 8
     private static let borderWidth: CGFloat = 1
     private static let minColumnContentWidth: CGFloat = 16
 
@@ -63,7 +64,7 @@ enum MarkdownTableImage {
         // never below a column's widest word, sharing the slack above the
         // minimums in proportion to each column's stretch. Even the minimums
         // do not fit → give up and let the text grid wrap mid-word.
-        let chrome = CGFloat(columnCount) * 2 * cellHPadding + CGFloat(columnCount + 1) * borderWidth
+        let chrome = CGFloat(columnCount - 1) * 2 * cellHPadding + CGFloat(columnCount + 1) * borderWidth
         let contentAvailable = availableWidth - chrome
         let sumMax = maxWidths.reduce(0, +)
         let sumMin = minWidths.reduce(0, +)
@@ -99,9 +100,12 @@ enum MarkdownTableImage {
         guard totalHeight <= maxHeight else { return nil }
         let size = NSSize(width: ceil(totalWidth), height: ceil(totalHeight))
 
+        // First column flush left, last flush right, as in the prose table.
+        func padLeft(_ column: Int) -> CGFloat { column == 0 ? 0 : cellHPadding }
+        func padRight(_ column: Int) -> CGFloat { column == columnCount - 1 ? 0 : cellHPadding }
         var columnLeft = [CGFloat](repeating: borderWidth, count: columnCount + 1)
         for column in 0..<columnCount {
-            columnLeft[column + 1] = columnLeft[column] + columnWidths[column] + 2 * cellHPadding + borderWidth
+            columnLeft[column + 1] = columnLeft[column] + columnWidths[column] + padLeft(column + 1) + padRight(column) + borderWidth
         }
         var rowTop = [CGFloat](repeating: borderWidth, count: rows.count + 1)
         for row in rows.indices {
@@ -111,31 +115,21 @@ enum MarkdownTableImage {
         // A drawing handler rather than a bitmap: it runs at display time, so
         // the theme's dynamic colours resolve against the live appearance.
         return NSImage(size: size, flipped: true) { _ in
-            style.headerFill.setFill()
-            NSRect(x: borderWidth, y: borderWidth,
-                   width: size.width - 2 * borderWidth,
-                   height: rowHeights[0] + 2 * cellVPadding).fill()
-
-            let grid = NSBezierPath(rect: NSRect(x: borderWidth / 2, y: borderWidth / 2,
-                                                 width: size.width - borderWidth,
-                                                 height: size.height - borderWidth))
-            for column in 1..<columnCount {
-                let x = columnLeft[column] - borderWidth / 2
-                grid.move(to: NSPoint(x: x, y: 0))
-                grid.line(to: NSPoint(x: x, y: size.height))
-            }
+            // Rules between rows only, no box and no column lines: the
+            // typography design's table.
             for row in 1..<rows.count {
                 let y = rowTop[row] - borderWidth / 2
-                grid.move(to: NSPoint(x: 0, y: y))
-                grid.line(to: NSPoint(x: size.width, y: y))
+                let rule = NSBezierPath()
+                rule.move(to: NSPoint(x: 0, y: y))
+                rule.line(to: NSPoint(x: size.width, y: y))
+                rule.lineWidth = borderWidth
+                (row == 1 ? style.headerBorder : style.border).setStroke()
+                rule.stroke()
             }
-            grid.lineWidth = borderWidth
-            style.border.setStroke()
-            grid.stroke()
 
             for (rowIndex, row) in aligned.enumerated() {
                 for (column, cell) in row.enumerated() {
-                    let rect = NSRect(x: columnLeft[column] + cellHPadding,
+                    let rect = NSRect(x: columnLeft[column] + padLeft(column),
                                       y: rowTop[rowIndex] + cellVPadding,
                                       width: columnWidths[column],
                                       height: rowHeights[rowIndex])
