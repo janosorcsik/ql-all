@@ -34,9 +34,10 @@ public enum CodeAttributedBuilder {
 
     static func build(_ document: CodeDocument, highlight: CodeHighlight,
                       theme: Theme) -> NSAttributedString {
-        let font = theme.nsFont(size: theme.monospaceSize)
+        // Same size, leading and ink as a fenced block in the Markdown preview.
+        let font = theme.nsFont(size: 14)
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineHeightMultiple = 1.18
+        paragraph.lineHeightMultiple = 1.45
         paragraph.lineBreakMode = document.isPlainProse ? .byWordWrapping : .byClipping
         // Tabs every four characters. Without explicit stops AppKit uses its
         // 28-point default, which puts tab-indented code at the wrong depth.
@@ -48,7 +49,7 @@ public enum CodeAttributedBuilder {
             string: document.text,
             attributes: [
                 .font: font,
-                .foregroundColor: theme.foreground.nsColor,
+                .foregroundColor: Prose.preCode,
                 .paragraphStyle: paragraph,
                 .ligature: 0
             ]

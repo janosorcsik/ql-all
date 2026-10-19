@@ -250,8 +250,7 @@ public enum MarkdownAttributedBuilder {
                 .backgroundColor: codeBackground,
                 // Paints edge to edge instead of hugging the glyphs, so the head
                 // indent and the tail of every short line are tinted too. See
-                // `BlockBackgroundLayoutManager`. Inline code deliberately does
-                // not carry this; it gets its own chip, see `qlInlineCodeChip`.
+                // `BlockBackgroundLayoutManager`.
                 .qlBlockBackground: blockID,
                 .paragraphStyle: paragraph,
             ], range: NSRange(location: 0, length: block.length))
@@ -392,7 +391,6 @@ public enum MarkdownAttributedBuilder {
                 func plain(_ at: Int) -> [NSAttributedString.Key: Any] {
                     var attrs = output.attributes(at: at, effectiveRange: nil)
                     attrs[.backgroundColor] = nil
-                    attrs[.qlInlineCodeChip] = nil
                     attrs[.link] = nil
                     attrs[.attachment] = nil
                     return attrs
@@ -866,10 +864,6 @@ public enum MarkdownAttributedBuilder {
 
         private func newline() -> NSAttributedString {
             NSAttributedString(string: "\n")
-        }
-
-        private var inlineCodeBackground: NSColor {
-            theme.foreground.withAlpha(0.10).nsColor
         }
 
         private var codeBackground: NSColor {

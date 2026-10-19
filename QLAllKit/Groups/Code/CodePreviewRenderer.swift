@@ -30,13 +30,13 @@ struct CodePalette {
     /// Roughly Xcode's default themes — dark for dark mode, light for light —
     /// which is what most of these files were written in.
     static let adaptive = CodePalette(
-        keyword: pair(light: 0x9B2393, dark: 0xFC6BA3),
-        type: pair(light: 0x3E8087, dark: 0x87D6D1),
+        keyword: pair(light: 0x9B2393, dark: 0xFC5FA3),
+        type: pair(light: 0x0B4F79, dark: 0x5DD8FF),
         string: pair(light: 0xC41A16, dark: 0xFC6A5D),
-        number: pair(light: 0x1C00CF, dark: 0xD6BAFF),
-        comment: pair(light: 0x5D6C79, dark: 0x6B7A6B),
-        preprocessor: pair(light: 0x643820, dark: 0xFCA870),
-        special: pair(light: 0x0F68A0, dark: 0x66BFFC)
+        number: pair(light: 0x1C00CF, dark: 0xD0BF69),
+        comment: pair(light: 0x5D6C79, dark: 0x6C7986),
+        preprocessor: pair(light: 0x643820, dark: 0xFD8F3F),
+        special: pair(light: 0x326D74, dark: 0x67B7A4)
     )
 
     /// Log timestamps: teal, distinct from every severity colour so the time
@@ -265,7 +265,7 @@ final class LineNumberGutter: NSRulerView {
 
     init(scrollView: NSScrollView, theme: Theme) {
         self.theme = theme
-        self.font = NSFont.monospacedSystemFont(ofSize: theme.monospaceSize - 1,
+        self.font = NSFont.monospacedSystemFont(ofSize: 13,
                                                 weight: .regular)
         super.init(scrollView: scrollView, orientation: .verticalRuler)
         clientView = scrollView.documentView

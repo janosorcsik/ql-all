@@ -2,14 +2,12 @@ import AppKit
 import Foundation
 
 /// Custom backgrounds that TextKit has no attribute for: rounded block bands,
-/// rounded inline code chips, and blockquote bars.
+/// and blockquote bars.
 ///
 /// TextKit's `.backgroundColor` is a *character* attribute: it paints exactly
-/// the glyphs it covers, square and full line height. Three attributes opt out:
+/// the glyphs it covers, square and full line height. Two attributes opt out:
 /// - ``NSAttributedString/Key/qlBlockBackground``: a fenced code block, painted
 ///   as one rounded band across the whole text container.
-/// - ``NSAttributedString/Key/qlInlineCodeChip``: inline code, painted as a
-///   padded, rounded chip anchored to the baseline.
 /// - ``NSAttributedString/Key/qlBlockquoteLevels``: a margin bar per quote level.
 /// Anything else falls through to the stock behaviour untouched.
 ///
@@ -150,37 +148,8 @@ public final class BlockBackgroundLayoutManager: NSLayoutManager {
            storage.attribute(.qlBlockBackground, at: charRange.location, effectiveRange: nil) != nil {
             return
         }
-        guard let storage = textStorage, charRange.location < storage.length,
-              let font = storage.attribute(.font, at: charRange.location,
-                                           effectiveRange: nil) as? NSFont,
-              storage.attribute(.qlInlineCodeChip, at: charRange.location,
-                                effectiveRange: nil) != nil
-        else {
-            super.fillBackgroundRectArray(rectArray, count: rectCount,
-                                          forCharacterRange: charRange, color: color)
-            return
-        }
-
-        // Inline code chip: rounded, a little wider than the glyphs and only as
-        // tall as the font, instead of the full line fragment.
-        color.setFill()
-        // Proportions follow the web design: padding .16em .42em, radius 6px.
-        let padY = font.pointSize * 0.16
-        let padX = font.pointSize * 0.42
-        let height = ceil(font.ascender - font.descender + font.leading) + padY * 2
-        let glyph = glyphIndexForCharacter(at: charRange.location)
-        // The line height multiple puts its extra leading above the text, so
-        // centring in the fragment sits too high. Anchor to the baseline.
-        let baseline = location(forGlyphAt: glyph).y
-        for index in 0..<rectCount {
-            var rect = rectArray[index].insetBy(dx: -padX, dy: 0)
-            if height < rect.height {
-                rect.origin.y += baseline - font.ascender - padY
-                rect.size.height = height
-            }
-            let radius: CGFloat = 6
-            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
-        }
+        super.fillBackgroundRectArray(rectArray, count: rectCount,
+                                      forCharacterRange: charRange, color: color)
     }
 }
 
@@ -190,9 +159,6 @@ extension NSAttributedString.Key {
     /// Carried as a separate key rather than a distinct colour so that block and
     /// inline code can keep sharing one tint.
     public static let qlBlockBackground = NSAttributedString.Key("QLAllBlockBackground")
-
-    /// Marks an inline code run whose `.backgroundColor` is drawn as a rounded chip.
-    public static let qlInlineCodeChip = NSAttributedString.Key("QLAllInlineCodeChip")
 
     /// `[Int]` of the quote nesting levels (indent of each enclosing quote)
     /// a run sits in; the layout manager draws one margin bar per level.
