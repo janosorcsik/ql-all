@@ -35,6 +35,10 @@ public enum MarkdownAttributedBuilder {
 
         /// Body text size. Headings and code derive from it.
         let bodySize: CGFloat = 14
+        /// The one gap between blocks. Spacing adds up (after + before), so every
+        /// block sets only `paragraphSpacing` to this and leaves `Before` at 0;
+        /// the exceptions are headings (extra room above) and code bands.
+        var blockGap: CGFloat { bodySize * 0.7 }
 
         /// Recursion guard. cmark itself caps nesting far below this, but
         /// `BlockDirective` / unknown nodes recurse through `children` and a
@@ -79,7 +83,7 @@ public enum MarkdownAttributedBuilder {
                 append(heading: heading, to: output, indent: indent)
             case let paragraph as Paragraph:
                 appendParagraph(inline(of: paragraph, style: .body(bodySize)),
-                                to: output, indent: indent, spacing: bodySize * 0.7)
+                                to: output, indent: indent, spacing: blockGap)
             case let code as CodeBlock:
                 append(code: code, to: output, indent: indent)
             case let quote as BlockQuote:
@@ -106,7 +110,7 @@ public enum MarkdownAttributedBuilder {
         }
 
         private func append(heading: Heading, to output: NSMutableAttributedString, indent: Int) {
-            let sizes: [CGFloat] = [26, 21, 17.5, 15.5, 14, 13]
+            let sizes: [CGFloat] = [2, 1.6, 1.3, 1.15, 1, 1].map { $0 * bodySize }
             let level = max(1, min(6, heading.level))
             let size = sizes[level - 1]
             let weight: NSFont.Weight = level <= 2 ? .bold : .semibold
@@ -118,8 +122,8 @@ public enum MarkdownAttributedBuilder {
             ))
 
             let paragraph = baseParagraph(indent: indent)
-            paragraph.paragraphSpacingBefore = output.length == 0 ? 0 : size * 0.9
-            paragraph.paragraphSpacing = size * 0.35
+            paragraph.paragraphSpacingBefore = output.length == 0 ? 0 : max(0, size * 1.3 - blockGap)
+            paragraph.paragraphSpacing = level <= 2 ? 0 : size * 0.55
             text.addAttribute(.paragraphStyle, value: paragraph,
                               range: NSRange(location: 0, length: text.length))
             output.append(text)
@@ -131,7 +135,8 @@ public enum MarkdownAttributedBuilder {
             if level <= 2 {
                 let rule = NSMutableAttributedString(string: " \n")
                 let ruleParagraph = baseParagraph(indent: indent)
-                ruleParagraph.paragraphSpacing = size * 0.5
+                ruleParagraph.paragraphSpacing = size * 0.55
+                ruleParagraph.lineHeightMultiple = 1
                 rule.addAttributes([
                     .font: NSFont.systemFont(ofSize: 2),
                     .paragraphStyle: ruleParagraph,
@@ -149,6 +154,13 @@ public enum MarkdownAttributedBuilder {
             guard text.length > 0 else { return }
             let paragraph = baseParagraph(indent: indent)
             paragraph.paragraphSpacing = spacing
+            // The multiple scales the whole line, so an image in it would get
+            // a gap above as tall as a third of the image.
+            var hasAttachment = false
+            text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: text.length)) { value, _, stop in
+                if value != nil { hasAttachment = true; stop.pointee = true }
+            }
+            if hasAttachment { paragraph.lineHeightMultiple = 1 }
             text.addAttribute(.paragraphStyle, value: paragraph,
                               range: NSRange(location: 0, length: text.length))
             output.append(text)
@@ -175,8 +187,7 @@ public enum MarkdownAttributedBuilder {
             if let language, ["mermaid", "mmd"].contains(language.lowercased()),
                let attachment = mermaidAttachment(for: codeText) {
                 let paragraph = baseParagraph(indent: indent)
-                paragraph.paragraphSpacingBefore = bodySize * 0.4
-                paragraph.paragraphSpacing = bodySize * 0.7
+                paragraph.paragraphSpacing = blockGap
                 paragraph.alignment = .center
                 let run = NSMutableAttributedString(attachment: attachment)
                 run.addAttribute(.paragraphStyle, value: paragraph,
@@ -186,15 +197,21 @@ public enum MarkdownAttributedBuilder {
                 return
             }
 
+            // One id per block, so two blocks in a row are not merged into a
+            // single band by the layout manager.
+            let blockID = output.length
+            let hasTag = language?.isEmpty == false
             if let language, !language.isEmpty {
                 let tag = NSMutableAttributedString(string: language.lowercased() + "\n")
                 let tagParagraph = baseParagraph(indent: indent)
-                tagParagraph.paragraphSpacingBefore = bodySize * 0.5
-                tagParagraph.firstLineHeadIndent += 10
-                tagParagraph.headIndent += 10
+                tagParagraph.paragraphSpacingBefore = Self.bandPadding
+                tagParagraph.firstLineHeadIndent += 12
+                tagParagraph.headIndent += 12
                 tag.addAttributes([
                     .font: NSFont.monospacedSystemFont(ofSize: 10, weight: .medium),
                     .foregroundColor: theme.secondary.nsColor,
+                    .backgroundColor: codeBackground,
+                    .qlBlockBackground: blockID,
                     .paragraphStyle: tagParagraph,
                 ], range: NSRange(location: 0, length: tag.length))
                 output.append(tag)
@@ -202,8 +219,8 @@ public enum MarkdownAttributedBuilder {
 
             let block = NSMutableAttributedString(string: codeText + "\n")
             let paragraph = baseParagraph(indent: indent)
-            paragraph.firstLineHeadIndent += 10
-            paragraph.headIndent += 10
+            paragraph.firstLineHeadIndent += 12
+            paragraph.headIndent += 12
             // No paragraphSpacing here: every newline inside the block ends a
             // paragraph, so spacing would open a gap under every single line
             // (the block looked double-spaced). The gap below the block goes
@@ -217,19 +234,56 @@ public enum MarkdownAttributedBuilder {
                 // Paints edge to edge instead of hugging the glyphs, so the head
                 // indent and the tail of every short line are tinted too. See
                 // `BlockBackgroundLayoutManager`. Inline code deliberately does
-                // not carry this, even though it shares `codeBackground`.
-                .qlBlockBackground: true,
+                // not carry this; it gets its own chip, see `qlInlineCodeChip`.
+                .qlBlockBackground: blockID,
                 .paragraphStyle: paragraph,
             ], range: NSRange(location: 0, length: block.length))
             highlight(codeText, language: language, in: block)
 
             let ns = block.string as NSString
             let lastLine = ns.lineRange(for: NSRange(location: max(0, ns.length - 1), length: 0))
-            if let last = paragraph.mutableCopy() as? NSMutableParagraphStyle {
-                last.paragraphSpacing = bodySize * 0.7
+            if !hasTag,
+               let first = paragraph.mutableCopy() as? NSMutableParagraphStyle {
+                first.paragraphSpacingBefore = Self.bandPadding
+                block.addAttribute(.paragraphStyle, value: first,
+                                   range: ns.lineRange(for: NSRange(location: 0, length: 0)))
+            }
+            if let last = (block.attribute(.paragraphStyle, at: lastLine.location,
+                                           effectiveRange: nil) as? NSParagraphStyle)?
+                .mutableCopy() as? NSMutableParagraphStyle {
+                last.paragraphSpacing = blockGap + Self.bandPadding
                 block.addAttribute(.paragraphStyle, value: last, range: lastLine)
             }
+            applyHangingIndent(to: block, base: paragraph.firstLineHeadIndent)
             output.append(block)
+        }
+
+        /// Wrapped lines of a code block continue under the indentation of
+        /// their first line, instead of snapping back to the left edge.
+        private func applyHangingIndent(to block: NSMutableAttributedString, base: CGFloat) {
+            let font = monospace(size: bodySize - 1)
+            let charWidth = font.maximumAdvancement.width
+            let ns = block.string as NSString
+            var location = 0
+            while location < ns.length {
+                let line = ns.lineRange(for: NSRange(location: location, length: 0))
+                var spaces = 0
+                var index = line.location
+                while index < NSMaxRange(line) {
+                    let unit = ns.character(at: index)
+                    if unit == 0x20 { spaces += 1 } else if unit == 0x09 { spaces += 4 } else { break }
+                    index += 1
+                }
+                if spaces > 0,
+                   let style = block.attribute(.paragraphStyle, at: line.location,
+                                               effectiveRange: nil) as? NSParagraphStyle,
+                   let mutable = style.mutableCopy() as? NSMutableParagraphStyle {
+                    let hang = min(CGFloat(spaces) * charWidth, Self.tableWidth / 2)
+                    mutable.headIndent = base + hang
+                    block.addAttribute(.paragraphStyle, value: mutable, range: line)
+                }
+                location = NSMaxRange(line)
+            }
         }
 
         /// Paints token colours over an already-styled fenced block.
@@ -273,7 +327,6 @@ public enum MarkdownAttributedBuilder {
             if let label {
                 let tag = NSMutableAttributedString(string: label + "\n")
                 let paragraph = baseParagraph(indent: indent + 1)
-                paragraph.paragraphSpacingBefore = bodySize * 0.4
                 tag.addAttributes([
                     .font: NSFont.systemFont(ofSize: bodySize - 1, weight: .semibold),
                     .foregroundColor: theme.accent.nsColor,
@@ -286,11 +339,19 @@ public enum MarkdownAttributedBuilder {
             for child in children { appendBlock(child, to: output, indent: indent + 1) }
             guard output.length > start else { return }
 
-            // Tint the quoted run so it reads as an aside even without a bar.
+            // Vertical bar in the margin, drawn by `BlockBackgroundLayoutManager`.
+            // Nested quotes add their own level to the same run.
+            let whole = NSRange(location: start, length: output.length - start)
+            output.enumerateAttribute(.qlBlockquoteLevels, in: whole) { value, subrange, _ in
+                let levels = (value as? [Int] ?? []) + [indent]
+                output.addAttribute(.qlBlockquoteLevels, value: levels, range: subrange)
+            }
+
+            // Dim the quoted text a little, as the bar alone is easy to miss.
             let range = NSRange(location: start, length: output.length - start)
             output.enumerateAttribute(.foregroundColor, in: range) { value, subrange, _ in
                 if (value as? NSColor) == theme.foreground.nsColor {
-                    output.addAttribute(.foregroundColor, value: theme.secondary.nsColor,
+                    output.addAttribute(.foregroundColor, value: theme.foreground.withAlpha(0.76).nsColor,
                                         range: subrange)
                 }
             }
@@ -337,7 +398,7 @@ public enum MarkdownAttributedBuilder {
                 if let style = output.attribute(.paragraphStyle, at: last.location,
                                                 effectiveRange: nil) as? NSParagraphStyle,
                    let mutable = style.mutableCopy() as? NSMutableParagraphStyle {
-                    mutable.paragraphSpacing = bodySize * 0.7
+                    mutable.paragraphSpacing = blockGap
                     output.addAttribute(.paragraphStyle, value: mutable, range: last)
                 }
             }
@@ -351,8 +412,7 @@ public enum MarkdownAttributedBuilder {
                 return
             }
             let paragraph = baseParagraph(indent: indent)
-            paragraph.paragraphSpacingBefore = bodySize * 0.4
-            paragraph.paragraphSpacing = bodySize * 0.7
+            paragraph.paragraphSpacing = blockGap
             // The multiple scales the whole line, image included, and opened
             // a gap above the table as tall as a third of the table itself.
             paragraph.lineHeightMultiple = 1
@@ -389,7 +449,7 @@ public enum MarkdownAttributedBuilder {
 
             let font = NSFont.systemFont(ofSize: size)
             let style = MarkdownTableImage.Style(
-                border: theme.secondary.withAlpha(0.35).nsColor,
+                border: theme.foreground.withAlpha(0.14).nsColor,
                 headerFill: theme.foreground.withAlpha(0.05).nsColor,
                 lineHeight: ceil(font.ascender - font.descender + font.leading)
             )
@@ -499,8 +559,7 @@ public enum MarkdownAttributedBuilder {
 
             let block = NSMutableAttributedString(string: body.joined(separator: "\n") + "\n")
             let paragraph = baseParagraph(indent: indent)
-            paragraph.paragraphSpacingBefore = bodySize * 0.4
-            paragraph.paragraphSpacing = bodySize * 0.7
+            paragraph.paragraphSpacing = blockGap
             paragraph.lineBreakMode = .byClipping
             block.addAttributes([
                 .font: cellFont,
@@ -545,6 +604,9 @@ public enum MarkdownAttributedBuilder {
 
         /// Widest the grid may be, in points: the preview's 820 pt minus its
         /// 28 pt insets, with slack for a rounded-up glyph advance.
+        /// Matches `BlockBackgroundLayoutManager.blockPaddingY`.
+        private static let bandPadding: CGFloat = 6
+
         private static let tableWidth: CGFloat = 750
 
         /// How many characters of *cell content* fit on one line, once the
@@ -632,13 +694,12 @@ public enum MarkdownAttributedBuilder {
         private func appendRule(to output: NSMutableAttributedString, indent: Int) {
             let rule = NSMutableAttributedString(string: " \n")
             let paragraph = baseParagraph(indent: indent)
-            paragraph.paragraphSpacingBefore = bodySize * 0.6
-            paragraph.paragraphSpacing = bodySize * 0.8
+            paragraph.paragraphSpacing = blockGap
             rule.addAttributes([
                 .font: NSFont.systemFont(ofSize: 3),
                 .paragraphStyle: paragraph,
                 .underlineStyle: NSUnderlineStyle.single.rawValue,
-                .underlineColor: theme.secondary.withAlpha(0.4).nsColor,
+                .underlineColor: theme.foreground.withAlpha(0.14).nsColor,
             ], range: NSRange(location: 0, length: rule.length))
             output.append(rule)
         }
@@ -665,8 +726,9 @@ public enum MarkdownAttributedBuilder {
                 return NSAttributedString(string: "\u{2028}", attributes: attributes(for: style))
             case let code as InlineCode:
                 var attributes = attributes(for: style)
-                attributes[.font] = monospace(size: style.size - 1)
-                attributes[.backgroundColor] = codeBackground
+                attributes[.font] = monospace(size: style.size * 0.92)
+                attributes[.backgroundColor] = inlineCodeBackground
+                attributes[.qlInlineCodeChip] = true
                 return NSAttributedString(string: code.code, attributes: attributes)
             case let emphasis as Emphasis:
                 return inline(of: emphasis, style: style.italic())
@@ -738,6 +800,10 @@ public enum MarkdownAttributedBuilder {
 
         private func newline() -> NSAttributedString {
             NSAttributedString(string: "\n")
+        }
+
+        private var inlineCodeBackground: NSColor {
+            theme.foreground.withAlpha(0.10).nsColor
         }
 
         private var codeBackground: NSColor {
@@ -822,10 +888,15 @@ public enum MarkdownAttributedBuilder {
                   let image = NSImage(contentsOf: url),
                   image.size.width > 0
             else { return nil }
+            let size = Self.fit(image.size, within: Self.maximumWidth)
+            let rounded = NSImage(size: size, flipped: false) { rect in
+                NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10).addClip()
+                image.draw(in: rect)
+                return true
+            }
             let attachment = NSTextAttachment()
-            attachment.image = image
-            attachment.bounds = CGRect(origin: .zero,
-                                       size: Self.fit(image.size, within: Self.maximumWidth))
+            attachment.image = rounded
+            attachment.bounds = CGRect(origin: .zero, size: size)
             return attachment
         }
 

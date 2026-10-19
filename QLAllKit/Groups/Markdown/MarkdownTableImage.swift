@@ -23,8 +23,8 @@ enum MarkdownTableImage {
         var lineHeight: CGFloat
     }
 
-    private static let cellHPadding: CGFloat = 12
-    private static let cellVPadding: CGFloat = 6
+    private static let cellHPadding: CGFloat = 10
+    private static let cellVPadding: CGFloat = 7.5
     private static let borderWidth: CGFloat = 1
     private static let minColumnContentWidth: CGFloat = 16
 
