@@ -141,17 +141,21 @@ public enum ThumbnailGeometry {
     /// proportioned smaller box is what makes Finder render the thumbnail
     /// without letterboxing or stretching it.
     public static func fit(aspectRatio: CGFloat, in maximumSize: CGSize) -> CGSize {
-        guard aspectRatio > 0, maximumSize.width > 0, maximumSize.height > 0 else {
+        guard aspectRatio > 0, aspectRatio.isFinite,
+              maximumSize.width > 0, maximumSize.height > 0 else {
             return maximumSize
         }
         let boxAspect = maximumSize.width / maximumSize.height
         if aspectRatio > boxAspect {
             // Wider than the box: width-bound.
             return CGSize(width: maximumSize.width,
-                          height: (maximumSize.width / aspectRatio).rounded(.down))
+                          height: max(1, (maximumSize.width / aspectRatio).rounded(.down)))
         } else {
             // Taller than the box: height-bound.
-            return CGSize(width: (maximumSize.height * aspectRatio).rounded(.down),
+            return CGSize(width: max(1, (maximumSize.height * aspectRatio).rounded(.down)),
+    ///
+    /// Neither side goes below one point: the ratio comes from a file, and a
+    /// 1 × 10000 picture would otherwise round to a zero-width canvas.
                           height: maximumSize.height)
         }
     }

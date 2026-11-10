@@ -2,6 +2,7 @@ import CFFmpeg
 import Foundation
 import OSLog
 import QLAllKit
+import os
 
 /// Sends FFmpeg's own diagnostics to the unified log.
 ///
@@ -13,6 +14,12 @@ enum FFmpegLog {
 
     private static let logger = Logger(subsystem: QLAllLog.subsystem, category: "ffmpeg")
 
+    /// A broken stream repeats the same complaint for every packet, so a line
+    /// identical to the previous one is dropped. `AV_LOG_SKIP_REPEATED` would
+    /// be the obvious way, but FFmpeg only honours it in its default callback,
+    /// which this one replaces.
+    private static let lastLine = OSAllocatedUnfairLock(initialState: "")
+
     /// Installs the callback once per process; later calls are free.
     static func install() { _ = installed }
 
@@ -23,11 +30,9 @@ enum FFmpegLog {
         #else
         av_log_set_level(AV_LOG_WARNING)
         #endif
-        // A broken stream repeats the same complaint for every packet.
-        av_log_set_flags(AV_LOG_SKIP_REPEATED)
 
         // A C callback captures nothing; it reaches the logger through the
-        // static above. FFmpeg calls it from decoder threads, which is fine:
+        // statics above. FFmpeg calls it from decoder threads, which is fine:
         // `Logger` is thread-safe and the format buffer is local.
         av_log_set_callback { context, level, format, arguments in
             guard level <= av_log_get_level(), let format, let arguments else { return }
@@ -37,6 +42,13 @@ enum FFmpegLog {
             let bytes = line.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
             let text = String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return }
+
+            let isRepeat = FFmpegLog.lastLine.withLock { last in
+                if last == text { return true }
+                last = text
+                return false
+            }
+            guard !isRepeat else { return }
 
             switch level {
             case ...AV_LOG_ERROR: FFmpegLog.logger.error("\(text, privacy: .public)")

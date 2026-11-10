@@ -60,7 +60,14 @@ public final class MediaFile {
     /// give up. Containers without an index make a generic seek read forward
     /// through the file, and a network volume can stall any read; the
     /// packet-level deadline in `frame(at:)` cannot reach inside those calls.
-    private static let openBudget: Duration = .seconds(5)
+    public static let defaultOpenBudget: Duration = .seconds(5)
+
+    /// Most pixels a decoder may be asked to allocate for one picture.
+    /// FFmpeg's own default is `INT_MAX`, and the size comes from a header
+    /// the file controls: a few hundred bytes declaring 16000×16000 make the
+    /// decoder allocate and zero over a gigabyte before the first frame.
+    /// 8K (7680×4320) is half of this.
+    private static let maxDecodePixels: Int64 = 8192 * 8192
 
     /// Read by FFmpeg's interrupt callback, on the thread of whatever
     /// FFmpeg call is blocking — the same thread that set it.
@@ -69,7 +76,9 @@ public final class MediaFile {
 
         var shouldAbort: Bool {
             // The callback runs synchronously inside the caller's task, so
-            // cancelling the preview or thumbnail request reaches FFmpeg too.
+            // cancelling a preview reaches FFmpeg too. A thumbnail request
+            // is never cancelled (Quick Look has no API for it); there the
+            // deadline is the only bound.
             if Task.isCancelled { return true }
             if let deadline, ContinuousClock.now >= deadline { return true }
             return false
@@ -82,10 +91,10 @@ public final class MediaFile {
     private var codec: UnsafeMutablePointer<AVCodecContext>?
     private var scaler: UnsafeMutablePointer<SwsContext>?
     /// What the current scaler was built for; it is rebuilt when any of it changes.
-    private var scalerKey: (Int32, Int32, Int32, Int32) = (0, 0, 0, 0)
+    private var scalerKey: (Int32, Int32, Int32, Int32, Int32) = (0, 0, 0, 0, 0)
     private var scalerIsHDR: Bool = false
 
-    public init(url: URL) throws {
+    public init(url: URL, openBudget: Duration = MediaFile.defaultOpenBudget) throws {
         try TransportStreamGuard.check(url)
         let interrupt = InterruptState()
         self.interrupt = interrupt
@@ -100,7 +109,7 @@ public final class MediaFile {
             return Unmanaged<InterruptState>.fromOpaque(opaque).takeUnretainedValue().shouldAbort ? 1 : 0
         }
         context.pointee.interrupt_callback.opaque = Unmanaged.passUnretained(interrupt).toOpaque()
-        interrupt.deadline = .now + Self.openBudget
+        interrupt.deadline = .now + openBudget
 
         // On failure avformat_open_input frees the context and nils it.
         var format: UnsafeMutablePointer<AVFormatContext>? = context
@@ -114,7 +123,20 @@ public final class MediaFile {
 
         // Stream probing: needed for codec parameters on containers that do
         // not declare them up front (MPEG-PS/TS). Cheap on the rest.
-        guard avformat_find_stream_info(format, nil) >= 0 else {
+        //
+        // Probing may decode a frame, so its decoders get the same picture
+        // cap as ours. The array covers the streams known now; one that only
+        // shows up while probing (MPEG-PS/TS) is probed without it, and is
+        // still refused by `openDecoder` before we decode it ourselves.
+        var probeOptions = [OpaquePointer?](repeating: nil, count: Int(format.pointee.nb_streams))
+        for index in probeOptions.indices {
+            av_dict_set_int(&probeOptions[index], "max_pixels", Self.maxDecodePixels, 0)
+        }
+        let probed = probeOptions.withUnsafeMutableBufferPointer { options in
+            avformat_find_stream_info(format, options.baseAddress)
+        }
+        for index in probeOptions.indices { av_dict_free(&probeOptions[index]) }
+        guard probed >= 0 else {
             avformat_close_input(&self.format)
             throw QLAllError.malformed("cannot read stream info")
         }
@@ -124,6 +146,14 @@ public final class MediaFile {
         guard videoIndex >= 0 else {
             avformat_close_input(&self.format)
             throw QLAllError.unsupported("no video stream")
+        }
+
+        // Only the video stream is ever decoded. Telling the demuxer so
+        // spares it reading and handing over every audio and subtitle packet
+        // on the way to the next keyframe. Attached pictures are kept on the
+        // stream itself, so cover art is unaffected.
+        for index in 0..<Int(format.pointee.nb_streams) where Int32(index) != videoIndex {
+            format.pointee.streams[index]?.pointee.discard = AVDISCARD_ALL
         }
 
         info = Self.probe(format, videoIndex: videoIndex)
@@ -153,7 +183,9 @@ public final class MediaFile {
     /// and, within a priority, in file order.
     public func coverArt(maxPixels: Int = 2048) -> CGImage? {
         guard let format else { return nil }
-        var candidates: [(priority: Int, index: Int, data: Data)] = []
+        // Pointers into the open container, not copies: a file can carry many
+        // pictures of up to `maxCoverBytes` each, and usually the first works.
+        var candidates: [(priority: Int, index: Int, bytes: UnsafeMutablePointer<UInt8>, size: Int)] = []
         for index in 0..<Int(format.pointee.nb_streams) {
             guard let stream = format.pointee.streams[index] else { continue }
             let par = stream.pointee.codecpar.pointee
@@ -170,11 +202,12 @@ public final class MediaFile {
                 continue
             }
             guard let bytes, size > 0, size <= Self.maxCoverBytes else { continue }
-            candidates.append((Self.coverPriority(of: stream), index, Data(bytes: bytes, count: size)))
+            candidates.append((Self.coverPriority(of: stream), index, bytes, size))
         }
 
         for candidate in candidates.sorted(by: { ($0.priority, -$0.index) > ($1.priority, -$1.index) }) {
-            guard let source = CGImageSourceCreateWithData(candidate.data as CFData, nil) else { continue }
+            let data = Data(bytes: candidate.bytes, count: candidate.size)
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { continue }
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
@@ -203,9 +236,12 @@ public final class MediaFile {
 
     /// How many blank keyframes to step over before giving up and showing one.
     private static let maxBlankSkips = 4
-    /// Packet budget for one `frame(at:)` call, across all keyframe attempts.
-    /// Non-key packets are skipped without decoding, so this is cheap: it
-    /// bounds demuxing, not decoding, and covers ~40 s of interleaved 24 fps.
+    /// Video-packet budget for one `frame(at:)` call, across all keyframe
+    /// attempts. Non-key packets are skipped without decoding, so this is
+    /// cheap: it bounds demuxing, not decoding, and covers over two minutes
+    /// of 30 fps — enough to step over several long GOPs. Other streams are
+    /// discarded by the demuxer and do not count; time is bounded by the
+    /// deadline, not by this.
     private static let packetBudget = 4000
 
     /// A keyframe at or after `seconds` that is not a black or white card, or
@@ -228,6 +264,7 @@ public final class MediaFile {
     /// inside `sws_scale` keeps each one at tile size from the start.
     public func frame(at seconds: Double,
                       maxWidth: Int = .max,
+                      maxHeight: Int = MediaFile.maxOutputHeight,
                       deadline: ContinuousClock.Instant = .now + .seconds(3)) -> CGImage? {
         guard let format, ContinuousClock.now < deadline, let codec = openDecoder() else { return nil }
         let stream = format.pointee.streams[Int(videoIndex)]!
@@ -248,11 +285,14 @@ public final class MediaFile {
         guard av_seek_frame(format, videoIndex, timestamp, AVSEEK_FLAG_BACKWARD) >= 0 else { return nil }
         avcodec_flush_buffers(codec)
 
-        guard let packet = av_packet_alloc(), let frame = av_frame_alloc() else { return nil }
+        guard let packet = av_packet_alloc() else { return nil }
         defer {
             var packet: UnsafeMutablePointer<AVPacket>? = packet
-            var frame: UnsafeMutablePointer<AVFrame>? = frame
             av_packet_free(&packet)
+        }
+        guard let frame = av_frame_alloc() else { return nil }
+        defer {
+            var frame: UnsafeMutablePointer<AVFrame>? = frame
             av_frame_free(&frame)
         }
 
@@ -260,7 +300,8 @@ public final class MediaFile {
         var lastBlank: CGImage?
         for attempt in 0...Self.maxBlankSkips {
             guard let picture = nextKeyframe(codec: codec, packet: packet, frame: frame,
-                                             maxWidth: maxWidth, deadline: deadline, inspected: &inspected)
+                                             maxWidth: maxWidth, maxHeight: maxHeight,
+                                             deadline: deadline, inspected: &inspected)
             else { return lastBlank }
             if !picture.isBlank || attempt == Self.maxBlankSkips { return picture.image }
             lastBlank = picture.image
@@ -273,7 +314,7 @@ public final class MediaFile {
     private func nextKeyframe(codec: UnsafeMutablePointer<AVCodecContext>,
                               packet: UnsafeMutablePointer<AVPacket>,
                               frame: UnsafeMutablePointer<AVFrame>,
-                              maxWidth: Int, deadline: ContinuousClock.Instant,
+                              maxWidth: Int, maxHeight: Int, deadline: ContinuousClock.Instant,
                               inspected: inout Int) -> (image: CGImage, isBlank: Bool)? {
         guard let format else { return nil }
         while inspected < Self.packetBudget, ContinuousClock.now < deadline {
@@ -283,12 +324,12 @@ public final class MediaFile {
                 _ = avcodec_send_packet(codec, nil)
                 guard avcodec_receive_frame(codec, frame) == 0 else { return nil }
                 defer { av_frame_unref(frame) }
-                return image(from: frame, maxWidth: maxWidth)
+                return image(from: frame, maxWidth: maxWidth, maxHeight: maxHeight)
             }
             defer { av_packet_unref(packet) }
+            guard packet.pointee.stream_index == videoIndex else { continue }
             inspected += 1
-            guard packet.pointee.stream_index == videoIndex,
-                  packet.pointee.flags & Int32(AV_PKT_FLAG_KEY) != 0 else { continue }
+            guard packet.pointee.flags & Int32(AV_PKT_FLAG_KEY) != 0 else { continue }
 
             // Each keyframe is decoded standalone, so drop whatever the
             // decoder buffered from the previous one.
@@ -304,7 +345,7 @@ public final class MediaFile {
             }
             guard received == 0 else { continue }
             defer { av_frame_unref(frame) }
-            if let picture = image(from: frame, maxWidth: maxWidth) { return picture }
+            if let picture = image(from: frame, maxWidth: maxWidth, maxHeight: maxHeight) { return picture }
         }
         return nil
     }
@@ -318,9 +359,18 @@ public final class MediaFile {
         else { return nil }
         var contextPointer: UnsafeMutablePointer<AVCodecContext>? = context
 
+        // The header's own claim first: no point opening a decoder for a
+        // picture that will be refused.
+        let par = stream.pointee.codecpar.pointee
+        guard Int64(par.width) * Int64(par.height) <= Self.maxDecodePixels else {
+            avcodec_free_context(&contextPointer); return nil
+        }
         guard avcodec_parameters_to_context(context, stream.pointee.codecpar) >= 0 else {
             avcodec_free_context(&contextPointer); return nil
         }
+        // And the bitstream's: the decoder checks this against the size its
+        // own headers declare before it allocates a picture.
+        context.pointee.max_pixels = Self.maxDecodePixels
         context.pointee.pkt_timebase = stream.pointee.time_base
         // Frame threading is wasted on one picture; slice threading helps
         // H.264/HEVC keyframes and costs nothing to ask for. Capped rather
@@ -369,19 +419,27 @@ public final class MediaFile {
     }
 
     /// Maps an AVColorSpace to the nearest SWS_CS_* coefficient table index.
-    private static func swsColorspace(for avColorspace: AVColorSpace) -> Int32 {
+    ///
+    /// A stream that does not say gets what players assume: BT.709 for HD,
+    /// BT.601 for SD. Treating untagged HD as BT.601 shifts its colours.
+    private static func swsColorspace(for avColorspace: AVColorSpace, width: Int32, height: Int32) -> Int32 {
         switch avColorspace {
         case AVCOL_SPC_BT709:                   return SWS_CS_ITU709
         case AVCOL_SPC_BT2020_NCL, AVCOL_SPC_BT2020_CL: return SWS_CS_BT2020
+        case AVCOL_SPC_UNSPECIFIED:
+            return width >= 1280 || height > 576 ? SWS_CS_ITU709 : SWS_CS_DEFAULT
         default:                                return SWS_CS_DEFAULT
         }
     }
 
+    /// Tallest picture `frame(at:)` hands back, whatever the caller asks for.
+    public static let maxOutputHeight = 4096
+
     /// Converts a decoded picture to BGRA (SDR) or X2RGB10LE (HDR) —
-    /// downscaled to `maxWidth` if wider — wraps it as a `CGImage`, and
-    /// measures whether it is blank.
+    /// downscaled to fit `maxWidth` × `maxHeight` — wraps it as a `CGImage`,
+    /// and measures whether it is blank.
     private func image(from frame: UnsafeMutablePointer<AVFrame>,
-                       maxWidth: Int) -> (image: CGImage, isBlank: Bool)? {
+                       maxWidth: Int, maxHeight: Int) -> (image: CGImage, isBlank: Bool)? {
         let sourceWidth  = frame.pointee.width
         let sourceHeight = frame.pointee.height
         guard sourceWidth > 0, sourceHeight > 0 else { return nil }
@@ -394,33 +452,37 @@ public final class MediaFile {
         }
         // A tall, narrow frame slips under the width cap: 16 × 1.8M pixels is
         // a legal size and 115 MB of BGRA. Bound the height as well.
-        let maxHeight: Int32 = 4096
-        if height > maxHeight {
-            width  = max(2, Int32((Double(width) * Double(maxHeight) / Double(height)).rounded())) & ~1
-            height = maxHeight
+        let heightCap = Int32(min(max(maxHeight, 2), Self.maxOutputHeight))
+        if height > heightCap {
+            width  = max(2, Int32((Double(width) * Double(heightCap) / Double(height)).rounded())) & ~1
+            height = heightCap
         }
 
         let hdr = Self.frameIsHDR(frame)
 
         // Rebuild the scaler when geometry, source format, or HDR mode changes.
-        if scaler == nil
-            || scalerKey != (sourceWidth, sourceHeight, sourceFormat, width)
-            || scalerIsHDR != hdr
-        {
+        let key = (sourceWidth, sourceHeight, sourceFormat, width, height)
+        if scaler == nil || scalerKey != key || scalerIsHDR != hdr {
             if let scaler { sws_freeContext(scaler) }
             // Area averaging when shrinking: bilinear aliases badly at 4:1.
-            let flags = width < sourceWidth ? SWS_AREA : SWS_BILINEAR
+            var flags = (width < sourceWidth ? SWS_AREA : SWS_BILINEAR).rawValue
+            // Same size in and out sends 8-bit 4:2:0/4:2:2 down swscale's
+            // unscaled converter, whose C version works in pixel pairs and
+            // never writes the last column of an odd width. Accurate rounding
+            // opts out of that converter.
+            if width == sourceWidth, sourceWidth & 1 == 1 { flags |= SWS_ACCURATE_RND.rawValue }
             let dstFmt = hdr ? AV_PIX_FMT_X2RGB10LE : AV_PIX_FMT_BGRA
             scaler = sws_getContext(sourceWidth, sourceHeight, AVPixelFormat(rawValue: sourceFormat),
                                     width, height, dstFmt,
-                                    Int32(flags.rawValue), nil, nil, nil)
-            scalerKey   = (sourceWidth, sourceHeight, sourceFormat, width)
+                                    Int32(flags), nil, nil, nil)
+            scalerKey   = key
             scalerIsHDR = hdr
 
             // Apply the correct colour matrix so BT.601 / BT.709 / BT.2020
             // content each map to the right sRGB primaries.
             if let scaler {
-                let srcCS  = Self.swsColorspace(for: frame.pointee.colorspace)
+                let srcCS  = Self.swsColorspace(for: frame.pointee.colorspace,
+                                                width: sourceWidth, height: sourceHeight)
                 let srcRange: Int32 = frame.pointee.color_range == AVCOL_RANGE_JPEG ? 1 : 0
                 let srcTable = sws_getCoefficients(srcCS)
                 let dstTable = sws_getCoefficients(SWS_CS_DEFAULT) // sRGB
@@ -436,6 +498,9 @@ public final class MediaFile {
         let stride = Int(width) * 4
         let length = stride * Int(height)
         let buffer = UnsafeMutableRawPointer.allocate(byteCount: length, alignment: 64)
+        // Whatever a converter leaves unwritten shows as black, not as
+        // whatever the heap held.
+        buffer.initializeMemory(as: UInt8.self, repeating: 0, count: length)
 
         var destinations: [UnsafeMutablePointer<UInt8>?] = [
             buffer.assumingMemoryBound(to: UInt8.self), nil, nil, nil
@@ -508,16 +573,19 @@ public final class MediaFile {
         let bitmapInfo = CGBitmapInfo(alpha: .noneSkipFirst, component: .integer,
                                       byteOrder: .order32Little, pixelFormat: .RGB101010)
 
-        // Derive content headroom (in stops above SDR white = 100 nits).
-        // MaxCLL takes priority; mastering display max luminance is the
-        // fallback.  Both are divided by 100 to convert nits → headroom.
+        // Derive content headroom: peak luminance as a multiple of reference
+        // white. MaxCLL takes priority; mastering display max luminance is
+        // the fallback. CoreGraphics puts reference white at 203 nits for
+        // both PQ and HLG (an untagged PQ image reports a headroom of
+        // 4.926 = 1000 / 203), so dividing by 100 claimed twice the range.
+        let referenceWhite: Float = 203
         var headroom: Float = 0
         if let sd = av_frame_get_side_data(frame, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL),
            sd.pointee.size >= MemoryLayout<AVContentLightMetadata>.size,
            let ptr = sd.pointee.data {
             let cll = ptr.withMemoryRebound(to: AVContentLightMetadata.self, capacity: 1) { $0.pointee }
             if cll.MaxCLL > 0 {
-                headroom = max(1, Float(cll.MaxCLL) / 100.0)
+                headroom = max(1, Float(cll.MaxCLL) / referenceWhite)
             }
         }
         if headroom == 0,
@@ -528,7 +596,7 @@ public final class MediaFile {
             if mdm.has_luminance != 0, mdm.max_luminance.den > 0 {
                 let maxNits = Double(mdm.max_luminance.num) / Double(mdm.max_luminance.den)
                 if maxNits > 0 {
-                    headroom = max(1, Float(maxNits) / 100.0)
+                    headroom = max(1, Float(maxNits) / referenceWhite)
                 }
             }
         }
@@ -659,7 +727,15 @@ public final class MediaFile {
         var displayAspect = 0.0
         if par.width > 0, par.height > 0 {
             displayAspect = Double(par.width) / Double(par.height)
-            if sar.num > 0, sar.den > 0 { displayAspect *= Double(sar.num) / Double(sar.den) }
+            // Real pixel shapes sit between 8:9 and 2:1. The header can
+            // claim 1:100000, and layout divides by the result: a canvas or
+            // tile then rounds to zero width. Ignore a claim that far out,
+            // and keep the shape itself drawable.
+            if sar.num > 0, sar.den > 0 {
+                let pixelAspect = Double(sar.num) / Double(sar.den)
+                if (0.1...10).contains(pixelAspect) { displayAspect *= pixelAspect }
+            }
+            displayAspect = min(max(displayAspect, 1.0 / 16), 16)
         }
 
         let transfer: String

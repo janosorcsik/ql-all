@@ -13,14 +13,23 @@ public struct VideoThumbnailRenderer: ThumbnailRenderer {
 
     public init() {}
 
-    /// Wall-clock budget for the whole seek/decode ladder. ThumbnailsAgent kills
-    /// extensions that overstay, and one stuck video takes every other pending
-    /// tile down with it. Checked cooperatively between packets — the decoder
-    /// itself is not cancellable.
-    private static let budget: Duration = .seconds(3)
+    /// Wall-clock budget for one thumbnail, opening the container included.
+    /// ThumbnailsAgent kills extensions that overstay, and one stuck video
+    /// takes every other pending tile down with it. Checked cooperatively
+    /// between packets and inside blocking reads — a decode call itself is
+    /// not cancellable.
+    private static let budget: Duration = .seconds(5)
+    /// The part of `budget` opening may use; the rest is left for decoding.
+    private static let openBudget: Duration = .seconds(3)
+    /// Held back from the first rung of the seek ladder. The fallback rungs
+    /// exist for files where the first seek is the slow part (a Matroska
+    /// without cues, a partial download); sharing one deadline, they got no
+    /// time in exactly that case.
+    private static let fallbackReserve: Duration = .seconds(1)
 
     public func plan(url: URL, maximumSize: CGSize, scale: CGFloat) async throws -> ThumbnailPlan {
-        let file = try MediaFile(url: url)
+        let deadline = ContinuousClock.now + Self.budget
+        let file = try MediaFile(url: url, openBudget: Self.openBudget)
         let info = file.info
 
         // 1. Cover art. MKV rips very often carry a poster, and it is both the
@@ -36,7 +45,6 @@ public struct VideoThumbnailRenderer: ThumbnailRenderer {
         }
 
         // 2. A real frame.
-        let deadline = ContinuousClock.now + Self.budget
         // Decode no wider than the tile needs in device pixels.
         let maxWidth = Int((maximumSize.width * scale).rounded(.up))
         guard let frame = Self.extractFrame(using: file, duration: info.duration,
@@ -53,13 +61,21 @@ public struct VideoThumbnailRenderer: ThumbnailRenderer {
 
     /// The seek ladder: the representative time, then 5 s, then the very start.
     /// The 5 s and 0 s rungs exist for clips too short or too broken to seek.
+    /// Each rung stops a little earlier than the next, so a slow one cannot
+    /// spend the time of those after it.
     private static func extractFrame(using file: MediaFile, duration: Double,
                                      maxWidth: Int, deadline: ContinuousClock.Instant) -> CGImage? {
-        let positions: [Double] = [RepresentativeFrame.time(duration: duration), 5.0, 0.0]
-        for position in positions {
+        let rungs: [(position: Double, deadline: ContinuousClock.Instant)] = [
+            (RepresentativeFrame.time(duration: duration), deadline - fallbackReserve),
+            (5.0, deadline - fallbackReserve / 2),
+            (0.0, deadline),
+        ]
+        for rung in rungs {
             // A seek past the end fails; skip rather than burn a rung on it.
-            if position > 0, duration > 0, position >= duration { continue }
-            if let image = file.frame(at: position, maxWidth: maxWidth, deadline: deadline) { return image }
+            if rung.position > 0, duration > 0, rung.position >= duration { continue }
+            if let image = file.frame(at: rung.position, maxWidth: maxWidth, deadline: rung.deadline) {
+                return image
+            }
         }
         return nil
     }
