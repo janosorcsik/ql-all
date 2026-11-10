@@ -29,8 +29,8 @@ public struct TabularDocument: Sendable {
     public let isTruncated: Bool
     public let summary: String
 
-    /// Same ceiling as the Code group; nothing here is refused for size alone
-    /// below that.
+    /// Same ceiling as the Code group for a whole-file read. Bigger files
+    /// are read through `windowBytes`, so nothing is refused for size alone.
     public static let sizeLimit = CodeDocument.sizeLimit
     /// Past this many data rows a table view stops being useful and starts
     /// being a scrollbar exercise.
@@ -46,14 +46,11 @@ public struct TabularDocument: Sendable {
     public init(url: URL) throws {
         let size = try TextFileReader.fileSize(of: url)
         guard size > 0 else { throw QLAllError.empty }
-        guard size <= Self.sizeLimit else {
-            throw QLAllError.fileTooLarge(actual: size, limit: Self.sizeLimit)
-        }
         var windowed = false
         let data: Data
         if size > Self.windowBytes {
             windowed = true
-            data = TextFileReader.droppingRaggedLastLine(
+            data = CodeDocument.trimmingRaggedEnd(
                 try TextFileReader.head(of: url, count: Self.windowBytes))
         } else {
             data = try TextFileReader.data(at: url, limit: Self.sizeLimit)

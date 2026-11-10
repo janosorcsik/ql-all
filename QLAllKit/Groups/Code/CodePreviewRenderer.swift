@@ -195,7 +195,9 @@ final class CodeReaderView: ThemedBackgroundView {
         // out with spaces. Horizontal scrolling is the lesser evil. Prose —
         // a README with no extension, a `.txt` of paragraphs — is the
         // opposite case: nobody wants to scroll sideways through a sentence.
-        let wraps = document.isPlainProse
+        // Nor through a minified bundle, which TextKit would also redraw
+        // whole, one line half a megabyte long, on every scroll step.
+        let wraps = document.isPlainProse || document.wrapsLongLines
         textView.isHorizontallyResizable = !wraps
         textView.isVerticallyResizable = true
         textView.minSize = NSSize(width: 0, height: 0)

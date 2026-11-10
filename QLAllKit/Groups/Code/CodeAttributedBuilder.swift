@@ -38,7 +38,8 @@ public enum CodeAttributedBuilder {
         let font = theme.nsFont(size: 14)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineHeightMultiple = 1.45
-        paragraph.lineBreakMode = document.isPlainProse ? .byWordWrapping : .byClipping
+        paragraph.lineBreakMode = document.isPlainProse ? .byWordWrapping
+            : document.wrapsLongLines ? .byCharWrapping : .byClipping
         // Tabs every four characters. Without explicit stops AppKit uses its
         // 28-point default, which puts tab-indented code at the wrong depth.
         let advance = font.maximumAdvancement.width

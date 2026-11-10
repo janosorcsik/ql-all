@@ -136,8 +136,10 @@ public enum LogHighlighter {
             // — pid and tid, then the letter, then a tag and a colon.
             rule(#"\s\d+\s+\d+\s+([VDIWEF])\s+[^\s:]+:"#, .keyword),
             // TeamCity: `[03:14:15]W: message` — the letter sits between the
-            // closing bracket of the clock and the colon.
-            rule(#"^\[[^\]]+\]([IWEVD])\s*:"#, .keyword, [.anchorsMatchLines]),
+            // closing bracket of the clock and the colon. The bracket must
+            // close on its own line: `[^\]]+` alone runs on through the
+            // file looking for one, once for every line that opens with `[`.
+            rule(#"^\[[^\]\r\n]+\]([IWEVD])[ \t]*:"#, .keyword, [.anchorsMatchLines]),
 
             // Severity words, as whole words so a level is caught wherever it
             // stands alone — `[error]`, `ERROR`, `error:`, `, Info,`.
