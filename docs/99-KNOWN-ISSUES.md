@@ -102,7 +102,7 @@ context 200x168 px, normalise x2.000000     ← a valódi bitmap, CTM = identit�
 nem hard-kódolja: `factor = (context.width / logicalSize.width) / sqrt(|det(ctm)|)`, és csak akkor
 skáláz, ha a faktor érdemben ≠ 1. Így no-op, ha az Apple valaha a dokumentált viselkedést szállítja,
 flip-agnosztikus, és megadja a tile teljes felbontását.
-Hívása a **`ThumbnailHostProvider`-ben** van, a plan draw-blokkja előtt → **mind a 7 csoport
+Hívása a **`ThumbnailHostProvider`-ben** van, a plan draw-blokkja előtt → **minden thumbnail extension
 automatikusan örökli**.
 
 ---
@@ -159,13 +159,13 @@ Mérés (`/tmp/utidump <ext> ...`, mind a 14 UTI deklarálva és `lsregister -f`
 
 | | Kiterjesztések |
 |---|---|
-| ✅ **A miénkre oldódik** | `mkv mk3d divx m1v vob mod m2t nsv nuv wtv y4m amv vro tod rec` |
+| ✅ **A miénkre oldódik** | `mkv mk3d divx m1v vob m2t nsv nuv wtv y4m amv vro tod rec` |
 | ❌ **Rendszer-UTI nyer** | `webm`→`org.webmproject.webm` · `avi`→`public.avi` · `mp4`→`public.mpeg-4` · `m4v`→`com.apple.m4v-video` · `mov`/`qt`→`com.apple.quicktime-movie` · `wmv`→`com.microsoft.windows-media-wmv` · `asf`→`com.microsoft.advanced-systems-format` · `flv`/`f4v`→`com.adobe.flash.video` · `rm`→`com.real.realmedia` · `rmvb`→`com.real.realmedia-vbr` · `mpg`/`mpeg`/`mpe`→`public.mpeg` · `m2v`→`public.mpeg-2-video` · `m2ts`/`mts`→`public.avchd-mpeg-2-transport-stream` · `ogv`/`ogm`→`org.xiph.ogv` · `mxf`→`org.smpte.mxf` · `3gp`→`public.3gpp` · `3g2`→`public.3gpp2` |
 
 **Következmény a Video csoportra:**
 - **Preview: minden formátumon működik** (a preview appex `public.movie`-ot is claimel, és a
   preview pontnak nincs privát `.secure` párja).
-- **Thumbnail: csak a bal oszlop 15 kiterjesztésén.** A jobb oszlop az Apple
+- **Thumbnail: csak a bal oszlop 14 kiterjesztésén.** A jobb oszlop az Apple
   `AudiovisualThumbnailExtension`-jéhez tartozik. `mp4`/`mov`/`m4v`/`3gp` esetén ez rendben
   van (AVFoundation jól rendereli); `avi`/`wmv`/`flv`/`rm`/`mpg`/`ogv`/`mxf` esetén az
   Apple-nek nincs demuxere → **generikus ikon marad**. Ez platform-korlát, nem a mi hibánk.
@@ -173,6 +173,13 @@ Mérés (`/tmp/utidump <ext> ...`, mind a 14 UTI deklarálva és `lsregister -f`
   thumbnail macOS-en.
 - A nem-nyerő deklarációk **bent maradnak** az `App/Info.plist`-ben: ártalmatlanok (nem
   nyernek), és más gépen / jövőbeli OS-en, ahol nincs beépített típus, működni fognak.
+
+> **🔄 2026-11-10 — a `mod` kikerült.** A mérés idején a `.mod` is a miénkre oldódott
+> (`dev.local.qlall.video.mpeg`), és pont ez volt a baj: a `go.mod` így MPEG videónak
+> számított (`mdimport -t go.mod` → `dev.local.qlall.video.mpeg`), a Video preview hibát
+> dobott rá, szöveges előnézet nem volt. Ugyanaz az osztály, mint a `.ts`: a kiterjesztés
+> sokkal gyakrabban forrásfájl, mint JVC kamerafelvétel. A `mod` ezért nincs többé az
+> `App/Info.plist`-ben; a `.mod` fájlok a Code csoport `public.data` catch-alljára esnek.
 
 **Általánosítás a többi csoportra:** minden csoportnál előbb `/tmp/utidump`-pal mérni kell,
 hogy a saját UTI-nk *tényleg* elnyeri-e a kiterjesztést. Ahol a macOS-nek van beépített
@@ -244,7 +251,7 @@ Ez egységesen magyarázza minden korábbi leletet:
 
 | Csoport | Helyzet |
 |---|---|
-| **Video** | `Movie` (`public.movie`) útban. ✅ a 15 saját-UTI-s ext (`mkv mk3d divx m1v vob mod m2t nsv nuv wtv y4m amv vro tod rec`) · ❌ a 23 rendszer-UTI-s (`mp4 mov m4v avi webm wmv flv rm rmvb mpg mpeg mpe m2v ogv ogm mxf 3gp 3g2 m2ts mts asf f4v qt`) |
+| **Video** | `Movie` (`public.movie`) útban. ✅ a 14 saját-UTI-s ext (`mkv mk3d divx m1v vob m2t nsv nuv wtv y4m amv vro tod rec`) · ❌ a 23 rendszer-UTI-s (`mp4 mov m4v avi webm wmv flv rm rmvb mpg mpeg mpe m2v ogv ogm mxf 3gp 3g2 m2ts mts asf f4v qt`) |
 | **NFO** | `Text` útban → megoldva `public.data`-only UTI-val ✅ |
 | **Code** | `Text` (`public.plain-text`/`xml`/`json`/`property-list`) + `Web` (`public.html`/`xhtml`/`svg-image`) útban → **saját `public.data`-only UTI kötelező minden kiterjesztésre**, és előbb `/tmp/utidump`-pal mérni kell melyiket nyerjük el |
 | **Markdown** | `net.daringfireball.markdown` → `public.plain-text` → `Text` útban → saját UTI kell |
@@ -253,12 +260,16 @@ Ez egységesen magyarázza minden korábbi leletet:
 | **EPUB** | **NINCS → SZABAD** ✅ |
 
 ### `.mp4` — mit lát a felhasználó
-A `Movie.qlgenerator` fut, ami maga is AVKit-alapú playert ad → van player, csak a mi
-`VideoInfoBar` overlay-ünk nélkül. **Platform-korlát, nem javítható.**
-Következmény: a kétsávos player (`AVPlayerView` natív / VidCore fallback) gyakorlatilag
-csak a 15 saját-UTI-s konténerre él, ahol a `NativePlaybackProbe.canPlay()` szinte mindig
-`false` (mkv/webm/avi) → **a VidCore ág fut szinte mindig**. A
-`VideoPreviewRenderer.usesNativePlayerWhenPossible` kapcsoló marad, de a hatása minimális.
+A `Movie.qlgenerator` fut, ami AVKit-alapú playert ad — a mi contact sheetünk helyett.
+**Platform-korlát, nem javítható.** A contact sheet így csak a 14 saját-UTI-s konténeren él.
+
+### `.json` — macOS 27-en már a miénk (2026-11-10)
+
+macOS 27.2.1-en a `.json` fájlra a QLAll Code preview jön be (felhasználói megfigyelés a
+Quick Look panelen), holott a fenti tábla szerint a `Text` generator claimeli a
+`public.json`-t. A legacy generatorok elsőbbsége tehát legalább erre a típusra már nem áll.
+A tábla többi sora macOS 27-en **nincs újramérve** — a Code appex `public.plain-text` /
+`public.xml` / `public.json` claimjei ezért maradnak.
 
 ### `.csv` — ugyanez a jelenség, harmadik variáns (2026-07-27)
 
@@ -359,99 +370,19 @@ platform-korlát, ugyanaz az osztály, mint a `.mp4`/`.csv` fent.** Nincs új wo
 
 ---
 
-## ✅ ISSUE-6 — A legacy `.mdimporter` nem töltődött be — **MEGOLDVA (2026-07-27)**
+## 🗑 ISSUE-6 / ISSUE-7 — Spotlight importer — **TÁRGYTALAN, az importer nincs a projektben**
 
-A P8 (Spotlight metadata) csoportnál a `QLAllVideoMetadata.mdimporter` regisztrálva volt
-(`lsregister -dump` → `library items:` + `delegate:` + `bindings:` mind a 14 saját UTI-val),
-de a `GetMetadataForFile` soha nem futott le. **Két, egymástól független gyökér-ok.**
+Mindkettő a `QLAllVideoMetadata.mdimporter`-ről szólt (a videók Finder „Show item info"
+sora). Az importer nincs a `project.yml`-ben és a telepített appban sem, így a betöltési
+hibája (ISSUE-6) és a Spotlight elavult `.mkv` UTI-cache-e (ISSUE-7) sem él többé. A számok
+megmaradnak, mert a régebbi doksik (`06`, `08`) hivatkoznak rájuk.
 
-### Gyökér-ok A — `CFPlugInDynamicRegistration` STRING kell, nem boolean
+Az egyetlen tanulság, ami a projekten túl is érvényes:
 
-`plutil -p` összehasonlítás az Apple `/System/Library/Spotlight/CoreMedia.mdimporter` és az
-`/Applications/Xcode.app/Contents/Library/Spotlight/uuid.mdimporter` Info.plistjével:
-
-| Kulcs | Apple / Xcode | A miénk (hibás) |
-|---|---|---|
-| `CFPlugInDynamicRegistration` | **`"NO"` (STRING)** | `<false/>` (boolean) |
-| `CFPlugInUnloadFunction` | `""` (jelen van) | hiányzott |
-
-A CFPlugIn loader stringként olvassa ezt a kulcsot; egy valódi `<false/>` boolean nem
-ismerhető fel ugyanúgy. Fix: `<string>NO</string>` + `CFPlugInUnloadFunction` = `""`.
-Ezután az `mdimport -t -d2` már `with plugIn …QLAllVideoMetadata.mdimporter`-t írt
-(előtte `with no plugIn`) — de még mindig 27 attribútum, azaz a factory nem futott.
-
-### Gyökér-ok B — `@loader_path`, NEM `@executable_path`
-
-Diagnosztika: `python3 -c "import ctypes; ctypes.CDLL('<a bináris>')"` →
-`Library not loaded: @rpath/QLAllKit.framework/… tried: '/opt/homebrew/Cellar/python@3.14/…/Frameworks/QLAllKit.framework/…'`
-— a keresett utak a **host processz** binárisához relatívak voltak.
-
-Egy `.mdimporter` **plug-in bundle**, amit más processz (`mdworker`, `mdimport`, Finder)
-tölt be → az `@executable_path` *annak* a binárisára oldódik és az rpath-keresés csendben
-elhasal. Az appexeknél az `@executable_path` helyes, mert azok önálló processzek.
-
-Fix a `project.yml` `QLAllVideoMetadata` targetjében:
-```yaml
-LD_RUNPATH_SEARCH_PATHS:
-  - "$(inherited)"
-  - "@loader_path/../../../../../Frameworks"
-```
-Öt szint: a bináris `QLAll.app/Contents/Library/Spotlight/X.mdimporter/Contents/MacOS/X`,
-tehát MacOS → Contents → X.mdimporter → Spotlight → Library → `Contents/Frameworks`.
-
-> ⭐ **Általános szabály: minden plug-in bundle-nél (`.mdimporter`, és általában bármi,
-> amit `CFPlugIn`/`dlopen` tölt) `@loader_path` kell, soha `@executable_path`.**
-> Ezt sem a build, sem a `codesign`, sem az `otool` nem jelzi.
-
-### Eredmény
-```
-mdimport -t -d2 <friss .mk3d>
-→ Imported '…/p8.mk3d' of type 'dev.local.qlall.video.matroska' with plugIn
-    /Applications/QLAll.app/Contents/Library/Spotlight/QLAllVideoMetadata.mdimporter.
-  35 attributes returned            ← volt 27
-    kMDItemDurationSeconds = 5;  kMDItemPixelWidth = 854;  kMDItemPixelHeight = 480;
-    kMDItemCodecs = (…);  kMDItemMediaTypes = (…);
-```
-
-### Amit tudni kell róla
-- ⚠️ **Az `.mdimporter` SZÁNDÉKOSAN nem jelenik meg a System Settings › Login Items &
-  Extensions listájában.** Legacy `CFPlugIn`, nem ExtensionKit/pluginkit extension — a
-  Spotlight importereknek soha nem volt user-toggle-ja (az Apple 18 saját importere sem
-  látszik ott). A hiánya tehát **nem** hibajel.
-- ⚠️ `mdimport -t -d3` a maximum debug szint (nem `-d4`).
-- ⚠️ A `log show --predicate 'subsystem == "dev.local.qlall"'` **üres** az `mdimport`
-  kontextusából (az os_log `.info` nem kerül a persistent store-ba onnan). A működést az
-  `mdimport -t` / `mdls` kimenete igazolja, nem a log.
-
----
-
-## 🔴 ISSUE-7 — A Spotlight elavult UTI-cache-t tart (`.mkv`) — **NYITOTT, sudo kell**
-
-Az importer hibátlanul működik, de a `.mkv` kiterjesztésen nem hat, mert a Spotlight a
-**saját, elavult UTI-cache-éből** dolgozik:
-
-| | LaunchServices (`/tmp/utidump`) | Spotlight (`mdimport -t`) |
-|---|---|---|
-| `.mkv` | `dev.local.qlall.video.matroska` ✅ | **`uk.tarun.vidcore.mkv` → „with no plugIn”** ❌ |
-| `.mk3d` | `dev.local.qlall.video.matroska` ✅ | `dev.local.qlall.video.matroska` → 35 attr ✅ |
-
-Az `uk.tarun.vidcore.mkv` a **Kukába dobott VidPreview** típusa. A LaunchServices-ből már
-ki van vezetve (`lsregister -u` a Kukában lévő app-okra — ez **adatbázis-tisztítás, nem
-app-törlés**), és az LS már helyesen felel. A Spotlight store viszont külön cache-t tart.
-
-**Miért nem tudom megjavítani:** `launchctl kickstart -k gui/$UID/com.apple.corespotlightd`
-→ `150: Operation not permitted while System Integrity Protection is engaged`.
-`mdutil -i off /` root nélkül → `Error: unable to perform operation. Try as root. (-1)`.
-
-**A felhasználónak kell futtatnia:**
-```bash
-sudo mdutil -i off / && sudo mdutil -i on /     # gyors, nem törli az indexet
-sudo mdutil -E /                                # ha az előző nem elég: teljes újraindexelés
-```
-
-**Teszteléshez addig `.mk3d`-t használjunk** — azt a VidPreview soha nem deklarálta
-(a `uk.tarun.vidcore.mkv` tagjei csak `.mkv` és `video/x-matroska`), ezért kerüli a stale
-cache-t és bizonyítottan a mi UTI-nkra oldódik.
+> ⭐ **Minden plug-in bundle-nél (`.mdimporter`, és általában bármi, amit `CFPlugIn`/`dlopen`
+> tölt be egy idegen processzbe) `@loader_path` kell az rpath-ban, soha `@executable_path`**
+> — az utóbbi a *betöltő* processz binárisára oldódik. Ezt sem a build, sem a `codesign`,
+> sem az `otool` nem jelzi. Az appexek önálló processzek, náluk az `@executable_path` helyes.
 
 ---
 
@@ -473,7 +404,7 @@ Ott a győztes **nemdeterminisztikus, és nem befolyásolható.**
 ### A mérés (EPUB)
 
 A `QLAllEPUBThumbnail` appex `QLSupportedContentTypes = [org.idpf.epub-container,
-com.apple.ibooks.epub]`, `pluginkit`-ben `+` (enabled). `make finder-test F=TestFiles/sample.epub`:
+com.apple.ibooks.epub]`, `pluginkit`-ben `+` (enabled). `make finder-test F=<egy .epub>`:
 
 ```
 rtk grep -aoE "bundleID: [a-zA-Z0-9._-]+" build/finder-test.log | sort | uniq -c
@@ -519,6 +450,40 @@ a versenyt nem lehet megnyerni a publikus ponton. Ilyenkor kérdezd meg:
 
 ---
 
+## ⚖️ ISSUE-9 — A `public.data`-only ár a kód / felirat / markdown típusokon — **KIMÉRVE (2026-11-10)**
+
+Az ISSUE-3 az árat csak a videóra írja le. Ugyanez a csere a szöveges csoportokon is megvan:
+amit saját `public.data`-only UTI-ra veszünk át, az a rendszer szemében **nem szöveg többé**.
+
+Mérés (macOS 27.2.1, `mdimport -t -d1 <fájl>`):
+
+| Fájl | Típus | Spotlight importer |
+|---|---|---|
+| `probe.txt` | `public.plain-text` | `/System/Library/Spotlight/RichText.mdimporter` |
+| `probe.go` | `dev.local.qlall.code.go` | **with no plugIn** |
+| `probe.zzqq` (ismeretlen) | `dyn.*` | with no plugIn |
+
+Következmény a 36 saját kód-UTI-ra (go, rs, cs, kt, lua, zig, vue, scss, tf, proto, tex…),
+a felirat- és a markdown-variáns típusokra:
+- ❌ a tartalmukat a Spotlight **nem indexeli** (nincs importer);
+- ❌ nem `public.source-code` / `public.plain-text`, tehát az „Open With" és a típusra szűrő
+  keresések nem szövegként kezelik őket;
+- ⚠️ a veszteség csak ott valós, ahol egy másik app (pl. Xcode) egyébként szövegként
+  deklarálná a kiterjesztést — egy sehol nem deklarált kiterjesztés (`dyn.*`) ugyanígy
+  importer nélkül marad;
+- ✅ ahol a rendszernek saját típusa van, ott az nyer (ISSUE-4), pl. `cfg` → `public.toml`.
+
+Az ár tudatos: `public.plain-text` conformance-szel a preview és a thumbnail is elveszne
+(ISSUE-1/5). Egy kiterjesztés visszaadásához a hozzá tartozó blokkot kell törölni az
+`App/Info.plist`-ből, majd `make install`.
+
+**Kapcsolódó csapda — kétértelmű kiterjesztések.** Egy kiterjesztés egyetlen típusra oldódik,
+ezért amit videónak deklarálunk, az minden ilyen nevű fájlra igaz lesz. Így lett a `go.mod`
+MPEG videó (lásd ISSUE-4), és ezért nincs a listán a `.ts` sem. Új videó-kiterjesztés
+felvétele előtt nézd meg, nem forrásfájl-kiterjesztés-e.
+
+---
+
 ## 📜 ISSUE-1 nyomozás — történeti jegyzet (tömörítve)
 
 A gyökér-ok megtalálása előtt hét hipotézis dőlt meg, mindegyik **kizárva**:
@@ -539,7 +504,7 @@ A `@objc(ThumbnailProvider)` + bare `NSExtensionPrincipalClass` kísérlet vissz
 
 | Eszköz | Verdikt |
 |---|---|
-| `qlmanage -t -s 512` | ❌ **NEM alkalmas** thumbnail extension tesztelésére. Mindig „produced one thumbnail"-t ír és a **rendszer** renderjét adja. A dark mode-os fekete hátterű kimenet félrevezető — nem a mi renderünk. Bizonyíték: a `fittingSize` + stem-darkening javítás után a PNG-k **bit-azonosak** maradtak (47258 / 27038 bájt). |
+| `qlmanage -t -s 512` | ❌ **NEM alkalmas** thumbnail extension tesztelésére. macOS 26-on mindig „produced one thumbnail"-t írt és a **rendszer** renderjét adta; macOS 27.2.1-en pedig **lefagy** minden olyan fájlon, amire a rendszernek nincs saját thumbnailje (`.go`, `.mkv`, ismeretlen kiterjesztés — mérve, 10 s után ki kellett lőni). A dark mode-os fekete hátterű kimenet félrevezető — nem a mi renderünk. Bizonyíték: a `fittingSize` + stem-darkening javítás után a PNG-k **bit-azonosak** maradtak (47258 / 27038 bájt). |
 | `QLThumbnailGenerator.generateBestRepresentation` (saját `/tmp/thumbtest`, `/tmp/ThumbTest.app`) | ❌ Harmadik feles thumbnail providert **nem hív**. A QuickNFO-t sem hívta, a VidPreview-ra `Code 102`. Mindig **44979 bájt** = a rendszer text-thumbnailer aláírása 512px-en. |
 | **Finder ikon-nézet + `pgrep` + `log stream`** | ✅ **Az egyetlen érvényes tesztelő.** |
 | `screencapture` | ❌ Nincs Screen Recording jogosultság → nem tudok screenshotot készíteni. A vizuális ellenőrzés a felhasználón. |
@@ -549,11 +514,8 @@ A `@objc(ThumbnailProvider)` + bare `NSExtensionPrincipalClass` kísérlet vissz
 | `log stream` predikátum `&&`-elt zsh egysorosban | ❌ `zsh:log:2: too many arguments` → külön `.sh` scriptbe. |
 | `rtk err` xcodebuild kimeneten | ❌ Hamis „no errors". Használd: `grep -E "error:\|ARCHIVE\|BUILD"`. |
 | plist szerkesztés szöveges kereséssel | ❌ Elhasal az indentálás miatt → `plutil -replace <keypath> -json '...' <file>`. |
-| **`python3 -c "import ctypes; ctypes.CDLL('<bináris>')"`** | ⭐ Azonnali dyld-diagnosztika bármilyen bundle/dylib binárisra. A hibaüzenet **felsorolja az ÖSSZES kipróbált rpath utat** → így derült ki az `@executable_path` vs `@loader_path` hiba (ISSUE-6), amit sem a build, sem a `codesign`, sem az `otool` nem jelzett. |
-| `mdimport -t -d2\|-d3 <file>` | ✅ A legacy `.mdimporter` **egyetlen** érvényes tesztelője. Kiírja hogy `with plugIn <path>` vagy `with no plugIn`, és az attribútum-számot. `-d3` a maximum (nem `-d4`). |
-| `mdimport -L` | ⚠️ Cache-elt listát ad, a friss importer nem feltétlenül szerepel benne. A `lsregister -dump` (`library items:` / `delegate:` / `bindings:`) a hitelesebb. |
-| `mdimport <file>` / `-m -y <uti> -u` / `-r <appex>` | ❌ Egyik sem hívja meg a modern `CSImportExtension`-t. |
-| `mdutil -i off\|on\|-E /` | ⚠️ **root kell** (`Try as root. (-1)`). `launchctl kickstart` a Spotlight daemonokra SIP-tiltott. |
+| **`python3 -c "import ctypes; ctypes.CDLL('<bináris>')"`** | ⭐ Azonnali dyld-diagnosztika bármilyen bundle/dylib binárisra. A hibaüzenet **felsorolja az ÖSSZES kipróbált rpath utat** → így derült ki egy `@executable_path` vs `@loader_path` hiba (ISSUE-6), amit sem a build, sem a `codesign`, sem az `otool` nem jelzett. |
+| `mdimport -t -d1\|-d3 <file>` | ✅ Megmutatja, milyen UTI-t lát a **Spotlight** a fájlon (nem mindig ugyanazt, mint a LaunchServices), és hogy van-e rá importer: `with plugIn <path>` vagy `with no plugIn`. `-d3` a maximum (nem `-d4`). |
 | Apple doksi `webfetch`-csel | ❌ JS-renderelt („This page requires JavaScript"). Helyette: `curl https://developer.apple.com/tutorials/data/documentation/<path>.json`. |
 | `rtk grep -n "a\|b"` | ⚠️ A kiterjesztett `|` alternatíva nem működik → `\|` escape-elt forma. Log-fájlokhoz `rtk grep -a`, pontos tartalomhoz `sed -n 'N,Mp' \| cut -c1-200`. |
 
@@ -561,49 +523,14 @@ A `@objc(ThumbnailProvider)` + bare `NSExtensionPrincipalClass` kísérlet vissz
 
 ## 📋 Újrahasználható eljárások
 
-### Build + telepítés
-```bash
-cd ql-all && xcodegen generate && xcodebuild -project QLAll.xcodeproj -scheme QLAll \
-  -configuration Release -destination 'generic/platform=macOS' \
-  -archivePath build/QLAll.xcarchive \
-  CODE_SIGN_IDENTITY="-" CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="" SKIP_INSTALL=NO archive \
-  2>&1 | grep -E "error:|ARCHIVE"
+A kézi receptek helyett a `Makefile` a mérvadó — a targetek kommentjei leírják, mit miért
+csinálnak (stale LaunchServices regisztrációk kivezetése, az archive törlése telepítés után,
+`ThumbnailsAgent` újraindítása).
 
-for p in /Applications/QLAll.app/Contents/PlugIns/*.appex; do pluginkit -r "$p"; done
-rm -rf /Applications/QLAll.app
-cp -R build/QLAll.xcarchive/Products/Applications/QLAll.app /Applications/
-xattr -cr /Applications/QLAll.app
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/QLAll.app
-for p in /Applications/QLAll.app/Contents/PlugIns/*.appex; do pluginkit -a "$p"; done
-qlmanage -r; qlmanage -r cache
-killall -q QuickLookUIService thumbnaild QuickLookSatellite
-```
-
-### Finder ikon-nézet teszt (az egyetlen érvényes)
-```bash
-STAMP=$(date +%s); DIR="$HOME/Desktop/qlt-$STAMP"; mkdir -p "$DIR"
-cp ql-all/TestFiles/sample.nfo "$DIR/alpha-$STAMP.nfo"   # egyedi név = cache-kerülés
-qlmanage -r; qlmanage -r cache
-killall -q thumbnaild QuickLookSatellite QuickLookUIService Finder; sleep 3
-: > /tmp/qlall-logs/live.log; /tmp/qlall-logs/w.sh & WPID=$!; sleep 2
-osascript -e "tell application \"Finder\"" -e "activate" \
-  -e "set w to make new Finder window to (POSIX file \"$DIR\" as alias)" \
-  -e "set current view of w to icon view" \
-  -e "set icon size of icon view options of w to 128" -e "end tell"
-sleep 8; pgrep -lf "QLAllNFO"; kill $WPID; cat /tmp/qlall-logs/live.log
-```
-`/tmp/qlall-logs/w.sh` tartalma:
-```sh
-log stream --style compact --level debug \
-  --predicate 'subsystem == "dev.local.qlall"' > /tmp/qlall-logs/live.log 2>&1
-```
-
----
-
-## Teszt-fájlok
-
-| Fájl | Leírás |
+| Cél | Parancs |
 |---|---|
-| `ql-all/TestFiles/sample.nfo` | 1545 B, CP437, CRLF, dupla keret + `█` logó + `░▒▓` shade + rács |
-| `ql-all/TestFiles/sample-sauce.nfo` | 1674 B, ugyanaz + `0x1A` EOF + 128 B SAUCE trailer |
-| `~/Downloads/torrent/Hokum.2026.…HUN-FULCRUM/fulcrum-hokum.2026.1080p.web.nfo` | **igazi scene NFO**: 10670 B, 152 sor, 78 kolumna, CP437, nincs SAUCE |
+| Build + telepítés | `make build && make install` |
+| Preview egy fájlra | `make preview F=<fájl>` |
+| Thumbnail a Finder ikon-nézetében (az egyetlen érvényes teszt) | `make finder-test F=<fájl>` |
+| Élő log | `make logs` |
+| Regisztrált / engedélyezett extensionök | `make status` |

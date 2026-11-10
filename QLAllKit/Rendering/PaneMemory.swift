@@ -21,9 +21,9 @@ public enum PaneMemory {
         UserDefaults.standard.set(Double(width), forKey: "pane.\(key).width")
     }
 
-    /// Places the divider at the remembered width once the split has real
-    /// size, and writes the width back whenever the user drags it. Call from
-    /// `layout()`.
+    /// Places the divider at the remembered width. Call once the split has
+    /// real size; writing the width back when the user drags the divider is
+    /// the caller's job (`remember`, from its split-view delegate).
     public static func restore(_ split: NSSplitView, key: String,
                                range: ClosedRange<CGFloat>, fallback: CGFloat) {
         let width = self.width(for: key, in: range, fallback: fallback)

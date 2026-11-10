@@ -202,7 +202,7 @@ targets:
         codeSign: true
 
   # -------------------------------------------------------------------------
-  # NFO — group 1 of 8. Preview + Thumbnail. This pair is the smoke test for
+  # NFO — group 4. Preview + Thumbnail. This pair is the smoke test for
   # the whole pipeline (docs/06 §7, P1).
   # -------------------------------------------------------------------------
   QLAllNFOPreview:
@@ -290,9 +290,6 @@ targets:
       - sdk: QuickLookUI.framework
         link: true
 
-  # EPUB — group 7 (docs/06 §5.7). Container reading is libarchive through
-  # QLAllKit; the thumbnail is simply the book's cover art.
-  # -------------------------------------------------------------------------
   # Code — group 3 (docs/06 §5.3). The catch-all: it claims public.data, so
   # every file nothing more specific handles lands here and CodeDocument
   # decides at runtime whether it is readable text. Preview only.
@@ -337,6 +334,8 @@ targets:
       - sdk: QuickLookUI.framework
         link: true
 
+  # EPUB — group 7 (docs/06 §5.7). Container reading is libarchive through
+  # QLAllKit. Preview only; see below for why there is no thumbnail.
   QLAllEPUBPreview:
     type: app-extension
     platform: macOS
@@ -392,7 +391,7 @@ targets:
 
   # -------------------------------------------------------------------------
   # Subtitle — group 5 (docs/06 §5.5). Parsing comes from SwiftSubtitles via
-  # QLAllKit, so these two are as thin as the NFO pair.
+  # QLAllKit, so the extension is as thin as the NFO pair. Preview only.
   # -------------------------------------------------------------------------
   QLAllSubtitlePreview:
     type: app-extension
@@ -420,7 +419,7 @@ targets:
   # already say. Space-bar preview is where subtitles are actually useful.
 
   # -------------------------------------------------------------------------
-  # Video — group 2. Both extensions link QLAllVideoKit (which carries the
+  # Video — group 1. Both extensions link QLAllVideoKit (which carries the
   # static FFmpeg); the framework itself is embedded once by the host app.
   # -------------------------------------------------------------------------
   QLAllVideoPreview:
