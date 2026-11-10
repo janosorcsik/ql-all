@@ -15,13 +15,25 @@ public enum ThumbnailCanvas {
     public struct MonospaceLayout: Sendable {
         /// The lines to draw, already trimmed to `columns`.
         public let lines: [String]
-        /// The widest line in characters — the grid width the art was authored for.
+        /// The widest line in characters — the grid width the art was authored
+        /// for, up to `maximumColumns`.
         public let columns: Int
         /// Width of one character cell on the canvas.
         public let advance: CGFloat
         /// Height of one character cell (baseline to baseline) on the canvas.
         public let lineHeight: CGFloat
+        /// The grid drawn at the theme's native size, ready to be scaled into
+        /// the tile. `nil` when the bitmap could not be made.
+        public let raster: CGImage?
     }
+
+    /// Widest and tallest grid a thumbnail keeps. Art is authored for 80
+    /// columns and the widest ANSI canvases for 160; past that a cell is under
+    /// two pixels on any tile. Both numbers come from the file, and the raster
+    /// is one glyph cell per character, so without the cap a single long line
+    /// in a few kilobytes of text asks for gigabytes of bitmap.
+    public static let maximumColumns = 200
+    public static let maximumRows = 300
 
     /// The context size that exactly fits `rows` × `columns` of monospaced text.
     ///
@@ -42,7 +54,7 @@ public enum ThumbnailCanvas {
         inset: CGFloat = 4,
         maximumFontSize: CGFloat = 14
     ) -> CGSize {
-        let columns = max(columns, 1)
+        let columns = min(max(columns, 1), maximumColumns)
         let rows = max(rows, 1)
         let width = max(maximumSize.width, 16)
 
@@ -85,7 +97,7 @@ public enum ThumbnailCanvas {
         let usableWidth = max(size.width - inset * 2, 1)
         let usableHeight = max(size.height - inset * 2, 1)
 
-        let columns = max(lines.reduce(0) { max($0, $1.count) }, 1)
+        let columns = min(max(lines.reduce(0) { max($0, $1.count) }, 1), maximumColumns)
 
         let metrics = Metrics(theme: theme)
 
@@ -98,20 +110,24 @@ public enum ThumbnailCanvas {
         // Exact pitch, same as the glyph cell — rows must tile like the preview's.
         let lineHeight = metrics.lineHeightRatio * fontSize
 
-        let fittingLines = max(Int(usableHeight / max(lineHeight, 1)), 1)
+        let fittingLines = min(max(Int(usableHeight / max(lineHeight, 1)), 1), maximumRows)
+        // Wider lines are cropped, the same way taller art is.
+        let visible = lines.prefix(fittingLines).map { String($0.prefix(columns)) }
         return MonospaceLayout(
-            lines: Array(lines.prefix(fittingLines)),
+            lines: visible,
             columns: columns,
             advance: advance,
-            lineHeight: lineHeight
+            lineHeight: lineHeight,
+            // Rasterised here, with the layout, so that drawing only paints.
+            raster: renderNative(lines: visible, columns: columns, theme: theme)
         )
     }
 
     /// Draws a monospaced layout into `context`.
     ///
-    /// The art is rendered once at the theme's native size (where a cell is a
-    /// whole number of pixels, e.g. 8×16 for the VGA face), then scaled down
-    /// into the target rectangle. Drawing glyphs directly at a fractional
+    /// The art was rendered once at the theme's native size (where a cell is a
+    /// whole number of pixels, e.g. 8×16 for the VGA face) and is scaled down
+    /// into the target rectangle here. Drawing glyphs directly at a fractional
     /// thumbnail size put cell edges between pixels, and antialiasing left a
     /// faint grid of seams between block glyphs; downscaling a seamless bitmap
     /// averages pixels instead, so block and box-drawing art stays solid.
@@ -119,7 +135,6 @@ public enum ThumbnailCanvas {
         _ layout: MonospaceLayout,
         in context: CGContext,
         size: CGSize,
-        theme: Theme,
         inset: CGFloat = 4
     ) {
         let blockWidth = layout.advance * CGFloat(layout.columns)
@@ -129,18 +144,18 @@ public enum ThumbnailCanvas {
                             y: size.height - inset - blockHeight,
                             width: blockWidth, height: blockHeight)
 
-        guard let image = renderNative(layout, theme: theme) else { return }
+        guard let image = layout.raster else { return }
         context.saveGState()
         defer { context.restoreGState() }
         context.interpolationQuality = .high
         context.draw(image, in: target)
     }
 
-    /// The layout drawn at `theme.monospaceSize`, one pixel per point, glyph by
+    /// The lines drawn at `theme.monospaceSize`, one pixel per point, glyph by
     /// glyph on an exact grid. Positioning each character explicitly rather than
     /// letting CoreText shape a run guarantees a perfect cell grid, so box-drawing
     /// and block glyphs tile seamlessly.
-    private static func renderNative(_ layout: MonospaceLayout, theme: Theme) -> CGImage? {
+    private static func renderNative(lines: [String], columns: Int, theme: Theme) -> CGImage? {
         let metrics = Metrics(theme: theme)
         let fontSize = theme.monospaceSize
         let font = theme.ctFont(size: fontSize)
@@ -148,8 +163,8 @@ public enum ThumbnailCanvas {
         let lineHeight = metrics.lineHeightRatio * fontSize
         let ascent = CTFontGetAscent(font)
 
-        let width = Int((advance * CGFloat(layout.columns)).rounded(.up))
-        let height = Int((lineHeight * CGFloat(layout.lines.count)).rounded(.up))
+        let width = Int((advance * CGFloat(columns)).rounded(.up))
+        let height = Int((lineHeight * CGFloat(lines.count)).rounded(.up))
         guard width > 0, height > 0,
               let context = CGContext(data: nil, width: width, height: height,
                                       bitsPerComponent: 8, bytesPerRow: 0,
@@ -166,7 +181,7 @@ public enum ThumbnailCanvas {
         context.setFillColor(theme.foreground.cgColor)
         context.textMatrix = .identity
 
-        for (index, line) in layout.lines.enumerated() where !line.isEmpty {
+        for (index, line) in lines.enumerated() where !line.isEmpty {
             // CoreGraphics origin is bottom-left; line 0 goes at the top.
             let baselineY = size.height - CGFloat(index) * lineHeight - ascent
             draw(line: line, font: font, at: CGPoint(x: 0, y: baselineY),

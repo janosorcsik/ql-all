@@ -26,7 +26,8 @@ public struct NFOThumbnailRenderer: ThumbnailRenderer {
             theme: theme,
             inset: inset
         )
-        // Lay out once, here, while we still have time. The draw block must only paint.
+        // Lay out and rasterise once, here, while we still have time. The draw
+        // block must only paint.
         let layout = ThumbnailCanvas.layoutMonospace(
             lines: document.lines,
             in: size,
@@ -36,8 +37,7 @@ public struct NFOThumbnailRenderer: ThumbnailRenderer {
 
         return ThumbnailPlan(contextSize: size) { context in
             ThumbnailCanvas.fillBackground(context, size: size, theme: theme)
-            ThumbnailCanvas.drawMonospace(layout, in: context, size: size,
-                                          theme: theme, inset: inset)
+            ThumbnailCanvas.drawMonospace(layout, in: context, size: size, inset: inset)
             return true
         }
     }
