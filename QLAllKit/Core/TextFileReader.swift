@@ -20,17 +20,26 @@ public enum TextFileReader {
         )
     )
 
+    /// Files up to this size are read into memory rather than mapped. A
+    /// mapping can fault (SIGBUS, which nothing can catch) when another
+    /// process truncates the file while it is being parsed. APFS did not
+    /// when tried, but that is the file system's choice, and at these sizes
+    /// reading costs nothing. Every text group's limit is below this; only a
+    /// large book is still mapped, where reading it whole for a cover would
+    /// cost more than the risk is worth.
+    static let mappingThreshold = 16 * 1024 * 1024
+
     /// Reads `url`, refusing files above `limit` bytes.
     ///
-    /// Uses `mappedIfSafe` so large files cost virtual address space rather than
-    /// resident memory; the extension's footprint stays small.
+    /// Above `mappingThreshold` this uses `mappedIfSafe`, so a large file costs
+    /// virtual address space rather than resident memory.
     public static func data(at url: URL, limit: Int) throws -> Data {
         let size = try fileSize(of: url)
         guard size <= limit else {
             throw QLAllError.fileTooLarge(actual: size, limit: limit)
         }
         guard size > 0 else { throw QLAllError.empty }
-        let data = try Data(contentsOf: url, options: [.mappedIfSafe])
+        let data = try Data(contentsOf: url, options: size > mappingThreshold ? [.mappedIfSafe] : [])
         // The file can grow between the size check and the read.
         guard data.count <= limit else {
             throw QLAllError.fileTooLarge(actual: data.count, limit: limit)
