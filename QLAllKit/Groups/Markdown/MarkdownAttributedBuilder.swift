@@ -2,6 +2,7 @@ import AppKit
 import MermaidRender
 import Foundation
 import Markdown
+import UniformTypeIdentifiers
 
 /// Turns a swift-markdown tree into an `NSAttributedString` for TextKit.
 ///
@@ -13,10 +14,23 @@ import Markdown
 /// The tree is walked recursively rather than through `MarkupWalker`, because
 /// the walker's `mutating` visit methods make it awkward to thread an inline
 /// style stack through nested emphasis, and recursion reads better.
-@MainActor
+///
+/// Not main-actor isolated: the preview builds the whole document off the
+/// main thread and hands the string over (`buildOffMain`). What is made here
+/// are model objects — strings, fonts, colours, paragraph styles, attachments
+/// around an already decoded image. Text is measured (tables) but never laid
+/// out in a view, and the one thing that needs the main thread, the panel's
+/// appearance for Mermaid diagrams, comes in already resolved.
 public enum MarkdownAttributedBuilder {
     public static func build(_ document: Document, theme: Theme, baseURL: URL?) -> NSAttributedString {
-        let context = Context(theme: theme, baseURL: baseURL)
+        build(document, theme: theme, baseURL: baseURL, diagrams: nil)
+    }
+
+    /// `diagrams` is the Mermaid theme from `diagramTheme(for:)`; without one
+    /// a Mermaid block stays source.
+    static func build(_ document: Document, theme: Theme, baseURL: URL?,
+                      diagrams: DiagramTheme?) -> NSAttributedString {
+        let context = Context(theme: theme, baseURL: baseURL, diagrams: diagrams)
         let output = NSMutableAttributedString()
         for child in document.children {
             context.appendBlock(child, to: output, indent: 0)
@@ -27,11 +41,45 @@ public enum MarkdownAttributedBuilder {
 
     // MARK: Context
 
+    /// Schemes a click on a link may leave the preview through. Anything
+    /// else in a document — `x-apple.systempreferences:`, `ssh:`, a custom
+    /// app scheme — stays text.
+    static let webSchemes: Set<String> = ["http", "https", "mailto"]
+
+    /// How far above the document's own folder an image or a linked file
+    /// may live (`../assets/logo.png`, `../../images/x.png`), and the
+    /// shallowest folder that climb may reach: `/Users/name/Projects`,
+    /// never the home folder, a volume's root or anything above them.
+    private static let fileRootClimb = 2
+    private static let fileRootMinimumDepth = 3
+
+    /// The folder local images and file links are confined to: the
+    /// document's own, widened by up to `fileRootClimb` parents so that
+    /// `../assets/logo.png` in `docs/guide.md` still shows.
+    ///
+    /// The sandbox exception that makes relative images readable at all
+    /// covers every user's files and every volume; this is what keeps a
+    /// document from reaching for more of that than its own project.
+    static func fileRoot(for document: URL?) -> String? {
+        guard let document, document.isFileURL else { return nil }
+        var root = document.resolvingSymlinksInPath().standardizedFileURL.deletingLastPathComponent()
+        for _ in 0..<fileRootClimb {
+            let parent = root.deletingLastPathComponent()
+            // `pathComponents` counts the leading "/" too.
+            guard parent.pathComponents.count > fileRootMinimumDepth, parent.path != root.path else { break }
+            root = parent
+        }
+        return root.path.hasSuffix("/") ? root.path : root.path + "/"
+    }
+
     /// Carries the theme and the running list state through the recursion.
-    @MainActor
     private final class Context {
         let theme: Theme
         let baseURL: URL?
+        let diagrams: DiagramTheme?
+        /// Directory, with a trailing slash, that local images and file
+        /// links must lie inside. See `fileRoot(for:)`.
+        let fileRoot: String?
 
         /// Body text size. Headings and code derive from it.
         let bodySize: CGFloat = 16
@@ -48,18 +96,60 @@ public enum MarkdownAttributedBuilder {
         /// after the previous block's own bottom spacing.
         func collapsedBefore(_ margin: CGFloat, _ output: NSAttributedString) -> CGFloat {
             guard output.length > 0, !suppressTop,
-                  let prev = output.attribute(.paragraphStyle, at: output.length - 1,
+                  let prev = output.attribute(.paragraphStyle, at: lastParagraph(of: output).location,
                                               effectiveRange: nil) as? NSParagraphStyle
             else { return 0 }
             return max(0, margin - prev.paragraphSpacing)
         }
 
-        /// Recursion guard. cmark itself caps nesting far below this, but
-        /// `BlockDirective` / unknown nodes recurse through `children` and a
-        /// hostile document must not be able to blow the stack of a sandboxed
-        /// extension. Past the limit the subtree is dropped.
+        /// The last paragraph in `output`. Its style is read at its first
+        /// character: the newline that ends a paragraph is appended bare, and
+        /// TextKit takes a paragraph's style from where it starts.
+        private func lastParagraph(of output: NSAttributedString) -> NSRange {
+            (output.string as NSString).paragraphRange(for: NSRange(location: output.length - 1, length: 0))
+        }
+
+        /// Recursion guard. `MarkdownDocument` never parses a tree deeper
+        /// than this (cmark itself only caps lists), so for the preview it is
+        /// a backstop; for any other caller it is what keeps a hostile
+        /// document from blowing the stack of a sandboxed extension. Past
+        /// the limit the subtree is dropped.
+        ///
+        /// A count alone is not enough off the main thread: one level here is
+        /// several frames, a few kilobytes of stack each in a debug build,
+        /// and a background thread has 512 KB in all. So the recursion also
+        /// stops while this much stack is still left for whatever a leaf
+        /// then calls — text measuring, image decoding, a diagram.
         private var depth = 0
-        private static let maxDepth = 128
+        private static let maxDepth = MarkdownDocument.maxNestingDepth
+        private static let minimumStackHeadroom = 128 * 1024
+
+        /// Bytes of stack left on the current thread, or `Int.max` when the
+        /// thread's bounds make no sense of where this frame is.
+        private static func stackHeadroom() -> Int {
+            let thread = pthread_self()
+            // The stack grows down from its address.
+            let top = UInt(bitPattern: pthread_get_stackaddr_np(thread))
+            let size = UInt(pthread_get_stacksize_np(thread))
+            var marker = 0
+            let here = withUnsafePointer(to: &marker) { UInt(bitPattern: $0) }
+            guard size <= top, here <= top, here >= top - size else { return .max }
+            return Int(here - (top - size))
+        }
+
+        /// Local images shown per document, the size of one file and of all
+        /// of them, and the pixels they may hold once decoded (about 4 bytes
+        /// each). A README with a hundred screenshots fits; past any of
+        /// these an image is its `🖼 name` placeholder.
+        private static let maxImages = 100
+        private static let maxImageBytes = 32 * 1024 * 1024
+        private static let maxImageBytesTotal = 128 * 1024 * 1024
+        private static let maxImagePixelsTotal = 128_000_000
+        private var imageCount = 0
+        private var imageBytes = 0
+        private var imagePixels = 0
+        /// Decoded images by path, so one used ten times is read once.
+        private var images: [String: EPUBImages.Decoded?] = [:]
 
         /// Mermaid render budget per document. Each diagram is laid out and
         /// rasterised synchronously while the attributed string is built, so
@@ -71,15 +161,19 @@ public enum MarkdownAttributedBuilder {
         private static let mermaidBudget: Duration = .milliseconds(1500)
         private static let mermaidMaxSourceBytes = 16 * 1024
 
-        init(theme: Theme, baseURL: URL?) {
+        init(theme: Theme, baseURL: URL?, diagrams: DiagramTheme?) {
             self.theme = theme
             self.baseURL = baseURL
+            self.diagrams = diagrams
+            self.fileRoot = MarkdownAttributedBuilder.fileRoot(for: baseURL)
         }
 
         /// Runs `body` one level deeper, or skips it once the tree is
         /// implausibly deep.
         private func nested<T>(_ fallback: T, _ body: () -> T) -> T {
-            guard depth < Self.maxDepth else { return fallback }
+            guard depth < Self.maxDepth, Self.stackHeadroom() > Self.minimumStackHeadroom else {
+                return fallback
+            }
             depth += 1
             defer { depth -= 1 }
             return body()
@@ -254,7 +348,6 @@ public enum MarkdownAttributedBuilder {
                 .qlBlockBackground: blockID,
                 .paragraphStyle: paragraph,
             ], range: NSRange(location: 0, length: block.length))
-            highlight(codeText, language: language, in: block)
 
             let ns = block.string as NSString
             let lastLine = ns.lineRange(for: NSRange(location: max(0, ns.length - 1), length: 0))
@@ -270,17 +363,27 @@ public enum MarkdownAttributedBuilder {
                 last.paragraphSpacing = 24 + Self.bandPadding
                 block.addAttribute(.paragraphStyle, value: last, range: lastLine)
             }
-            applyHangingIndent(to: block, base: paragraph.firstLineHeadIndent)
+            applyHangingIndent(to: block, base: paragraph.firstLineHeadIndent,
+                               colours: tokenColours(codeText, language: language, limit: block.length))
             output.append(block)
         }
 
         /// Wrapped lines of a code block continue under the indentation of
         /// their first line, instead of snapping back to the left edge.
-        private func applyHangingIndent(to block: NSMutableAttributedString, base: CGFloat) {
+        ///
+        /// The token colours go on in the same pass, line by line. Every
+        /// attribute change splits a run, and the runs after it are moved up
+        /// to make room: colouring the whole block first and styling its
+        /// lines afterwards moved every colour run once per line, which took
+        /// 23 s for a 100,000-line block. Working from the top down there is
+        /// never more than the unstyled rest behind the edit.
+        private func applyHangingIndent(to block: NSMutableAttributedString, base: CGFloat,
+                                        colours: [(range: NSRange, colour: NSColor)]) {
             let font = monospace(size: bodySize - 2)
             let charWidth = font.maximumAdvancement.width
             let ns = block.string as NSString
             var location = 0
+            var next = 0
             while location < ns.length {
                 let line = ns.lineRange(for: NSRange(location: location, length: 0))
                 var spaces = 0
@@ -298,29 +401,33 @@ public enum MarkdownAttributedBuilder {
                     mutable.headIndent = base + hang
                     block.addAttribute(.paragraphStyle, value: mutable, range: line)
                 }
+                while next < colours.count, colours[next].range.location < NSMaxRange(line) {
+                    block.addAttribute(.foregroundColor, value: colours[next].colour,
+                                       range: colours[next].range)
+                    next += 1
+                }
                 location = NSMaxRange(line)
             }
         }
 
-        /// Paints token colours over an already-styled fenced block.
+        /// The token colours of a fenced block, in source order.
         ///
-        /// Runs after the base attributes so the background tint and paragraph
-        /// style survive; only the foreground colour is overwritten, and only
-        /// where the tokeniser actually found something. An unknown or absent
-        /// info string leaves the block plain, which is the honest outcome —
-        /// guessing the language from the body would colour prose as code.
-        private func highlight(_ code: String, language: String?,
-                               in block: NSMutableAttributedString) {
+        /// They are painted over the base attributes so the background tint
+        /// and paragraph style survive; only the foreground colour is
+        /// overwritten, and only where the tokeniser actually found something.
+        /// An unknown or absent info string leaves the block plain, which is
+        /// the honest outcome — guessing the language from the body would
+        /// colour prose as code.
+        private func tokenColours(_ code: String, language: String?,
+                                  limit: Int) -> [(range: NSRange, colour: NSColor)] {
             guard let language, !language.isEmpty,
-                  let spec = Languages.spec(forLanguageName: language) else { return }
+                  let spec = Languages.spec(forLanguageName: language) else { return [] }
 
             let palette = CodePalette.adaptive
-            let limit = block.length
-            for token in SyntaxHighlighter.tokenize(code, spec: spec) {
-                guard let colour = palette.color(for: token.kind) else { continue }
+            return SyntaxHighlighter.tokenize(code, spec: spec).compactMap { token in
+                guard let colour = palette.color(for: token.kind) else { return nil }
                 let range = NSRange(location: token.location, length: token.length)
-                guard NSMaxRange(range) <= limit else { continue }
-                block.addAttribute(.foregroundColor, value: colour, range: range)
+                return NSMaxRange(range) <= limit ? (range, colour) : nil
             }
         }
 
@@ -387,7 +494,10 @@ public enum MarkdownAttributedBuilder {
             adjust(at: output.length - 1) { $0.paragraphSpacing = max($0.paragraphSpacing, 25.6) }
 
             // Curly quotes around the first and last paragraph, as prose does.
-            if children.first is Paragraph, children.last is Paragraph {
+            // Only around something: paragraphs can render to nothing (an
+            // empty link, a stray tag), and then there may be no character
+            // before the final newline to take the closing quote's style from.
+            if children.first is Paragraph, children.last is Paragraph, output.length - start >= 2 {
                 func plain(_ at: Int) -> [NSAttributedString.Key: Any] {
                     var attrs = output.attributes(at: at, effectiveRange: nil)
                     attrs[.backgroundColor] = nil
@@ -411,8 +521,7 @@ public enum MarkdownAttributedBuilder {
             output.enumerateAttribute(.font, in: whole) { value, subrange, _ in
                 guard let font = value as? NSFont,
                       !font.fontDescriptor.symbolicTraits.contains(.monoSpace) else { return }
-                let italic = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
-                output.addAttribute(.font, value: italic, range: subrange)
+                output.addAttribute(.font, value: font.adding(.italic), range: subrange)
             }
         }
 
@@ -451,13 +560,14 @@ public enum MarkdownAttributedBuilder {
                 for rest in children { appendBlock(rest, to: output, indent: indent + 1) }
             }
 
-            // Close the list with the normal paragraph gap.
+            // Close the list with the normal paragraph gap, unless what ends
+            // it (a code band, a table) already keeps more room than that.
             if output.length > 0 {
-                let last = NSRange(location: output.length - 1, length: 1)
+                let last = lastParagraph(of: output)
                 if let style = output.attribute(.paragraphStyle, at: last.location,
                                                 effectiveRange: nil) as? NSParagraphStyle,
                    let mutable = style.mutableCopy() as? NSMutableParagraphStyle {
-                    mutable.paragraphSpacing = indent > 0 ? 12 : blockGap
+                    mutable.paragraphSpacing = max(style.paragraphSpacing, indent > 0 ? 12 : blockGap)
                     output.addAttribute(.paragraphStyle, value: mutable, range: last)
                 }
             }
@@ -616,6 +726,8 @@ public enum MarkdownAttributedBuilder {
             body.append(widths.map { String(repeating: "─", count: $0) }
                 .joined(separator: Self.tableRule))
             for row in rows.dropFirst() { body.append(contentsOf: lines(of: row)) }
+            let hidden = table.body.childCount - Self.maxTableRows
+            if hidden > 0 { body.append("… \(Human.integer(hidden)) more rows not shown") }
 
             let block = NSMutableAttributedString(string: body.joined(separator: "\n") + "\n")
             let paragraph = baseParagraph(indent: indent)
@@ -809,7 +921,7 @@ public enum MarkdownAttributedBuilder {
                 let output = inline(of: link, style: linked)
                 output.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue,
                                     range: NSRange(location: 0, length: output.length))
-                if let destination = link.destination, let url = resolve(destination) {
+                if let destination = link.destination, let url = linkTarget(destination) {
                     let whole = NSRange(location: 0, length: output.length)
                     output.addAttribute(.link, value: url, range: whole)
                     // The tooltip shows where the click will actually go, which
@@ -846,7 +958,7 @@ public enum MarkdownAttributedBuilder {
         private func attributes(for style: InlineStyle) -> [NSAttributedString.Key: Any] {
             var font = NSFont.systemFont(ofSize: style.size, weight: style.weight)
             if style.isItalic {
-                font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+                font = font.adding(.italic)
             }
             return [.font: font, .foregroundColor: style.color]
         }
@@ -876,9 +988,8 @@ public enum MarkdownAttributedBuilder {
         }
 
         private func monospaceBold(size: CGFloat) -> NSFont {
-            NSFont(name: theme.monospaceName, size: size).map {
-                NSFontManager.shared.convert($0, toHaveTrait: .boldFontMask)
-            } ?? .monospacedSystemFont(ofSize: size, weight: .bold)
+            NSFont(name: theme.monospaceName, size: size)?.adding(.bold)
+                ?? .monospacedSystemFont(ofSize: size, weight: .bold)
         }
 
         private func resolve(_ destination: String) -> URL? {
@@ -889,6 +1000,31 @@ public enum MarkdownAttributedBuilder {
             if let url = URL(string: destination), url.scheme != nil { return url }
             guard let baseURL else { return nil }
             return URL(string: destination, relativeTo: baseURL)?.absoluteURL
+        }
+
+        /// Where a click on a link may go: the web, or a document or folder
+        /// in the tree this file belongs to. The preview is handed files
+        /// nobody has read yet, and one click on `[Documentation]` must not
+        /// be able to run `install.command` or open another app's URL.
+        private func linkTarget(_ destination: String) -> URL? {
+            guard let url = resolve(destination) else { return nil }
+            if let scheme = url.scheme?.lowercased(), MarkdownAttributedBuilder.webSchemes.contains(scheme) {
+                return url
+            }
+            guard let file = confined(url),
+                  let type = try? file.resourceValues(forKeys: [.contentTypeKey]).contentType,
+                  type.conforms(to: .folder) || type.conforms(to: .image) || type.conforms(to: .pdf)
+                    || (type.conforms(to: .text) && !type.conforms(to: .script))
+            else { return nil }
+            return file
+        }
+
+        /// `url` as a plain file URL with symlinks and `..` resolved, if that
+        /// lands inside `fileRoot`.
+        private func confined(_ url: URL) -> URL? {
+            guard url.isFileURL, let fileRoot else { return nil }
+            let file = URL(fileURLWithPath: url.path).resolvingSymlinksInPath().standardizedFileURL
+            return file.path.hasPrefix(fileRoot) ? file : nil
         }
 
         func trimTrailingNewlines(_ output: NSMutableAttributedString) {
@@ -942,18 +1078,44 @@ public enum MarkdownAttributedBuilder {
         /// back to the `🖼 name` placeholder. Remote images stay placeholders:
         /// the sandbox has no network entitlement on purpose.
         private func imageAttachment(source: String?) -> NSTextAttachment? {
-            guard let source,
-                  let url = resolve(source),
-                  url.isFileURL,
-                  let image = NSImage(contentsOf: url),
-                  image.size.width > 0
-            else { return nil }
-            let size = Self.fit(image.size, within: Self.maximumWidth)
-            let rounded = image
+            guard let source, let url = resolve(source), let file = confined(url) else { return nil }
+            let decoded: EPUBImages.Decoded?
+            if let known = images[file.path] {
+                decoded = known
+            } else {
+                decoded = loadImage(file)
+                images[file.path] = .some(decoded)
+            }
+            guard let decoded else { return nil }
             let attachment = NSTextAttachment()
-            attachment.image = rounded
-            attachment.bounds = CGRect(origin: .zero, size: size)
+            attachment.image = decoded.image
+            attachment.bounds = CGRect(origin: .zero, size: decoded.size)
             return attachment
+        }
+
+        /// Reads and decodes one image file, within the budgets above. Only
+        /// a regular file with an image's extension is opened at all, and it
+        /// is decoded by ImageIO straight to the size it is shown at rather
+        /// than by whatever `NSImage` would make of its bytes.
+        private func loadImage(_ file: URL) -> EPUBImages.Decoded? {
+            guard imageCount < Self.maxImages,
+                  let type = UTType(filenameExtension: file.pathExtension), type.conforms(to: .image),
+                  let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true,
+                  let size = values.fileSize, size > 0,
+                  size <= min(Self.maxImageBytes, Self.maxImageBytesTotal - imageBytes),
+                  // No more than the size just checked, should the file grow.
+                  let data = try? TextFileReader.head(of: file, count: size), !data.isEmpty
+            else { return nil }
+            imageCount += 1
+            imageBytes += data.count
+            guard let decoded = EPUBImages.decode(
+                data, isVector: type.conforms(to: .svg),
+                fitting: CGSize(width: Self.maximumWidth, height: Self.maximumImageHeight),
+                usesDPI: true, pixelBudget: Self.maxImagePixelsTotal - imagePixels
+            ) else { return nil }
+            imagePixels += decoded.pixels
+            return decoded
         }
 
         // MARK: Mermaid
@@ -965,40 +1127,19 @@ public enum MarkdownAttributedBuilder {
         /// guard — so the caller falls back to the plain syntax-highlighted
         /// block rather than showing a hole.
         private func mermaidAttachment(for source: String) -> NSTextAttachment? {
-            guard source.utf8.count <= Self.mermaidMaxSourceBytes,
+            guard let diagrams,
+                  source.utf8.count <= Self.mermaidMaxSourceBytes,
                   mermaidSpent < Self.mermaidBudget
             else { return nil }
             let started = mermaidClock.now
             defer { mermaidSpent += mermaidClock.now - started }
 
-            // Build the diagram theme out of ours instead of naming one of
-            // MermaidKit's presets. Two reasons: the diagram then sits on the
-            // page rather than in a differently-coloured card, and — less
-            // obviously — MermaidKit draws edge labels on a `canvas`-coloured
-            // chip that masks the line running underneath, so a canvas that
-            // does not match the page shows those chips as rectangles.
-            // The diagram is rasterised once, so it cannot follow a later
-            // appearance change the way dynamic text colours do. Resolve
-            // everything against the appearance in force right now.
-            let appearance = NSApp?.effectiveAppearance ?? NSAppearance.currentDrawing()
-            let resolve = { (colour: Theme.Color) in appearance.resolving(colour.nsColor) }
-            let canvas = resolve(theme.background)
-            let diagram = DiagramTheme(
-                ink: resolve(theme.foreground),
-                secondaryTextColor: resolve(theme.secondary),
-                tertiaryTextColor: resolve(theme.secondary),
-                canvas: canvas,
-                accent: resolve(theme.accent),
-                hairline: resolve(theme.secondary.withAlpha(0.35)),
-                prefersDark: appearance.isDark
-            )
-
             guard let rendered = MermaidRenderer.image(source: Self.normalise(source),
-                                                       theme: diagram),
+                                                       theme: diagrams),
                   let cg = rendered.cgImage(forProposedRect: nil, context: nil, hints: nil),
                   // The raster backend leaves the canvas transparent — only the
                   // PDF and Linux paths fill it — so paint it in ourselves.
-                  let opaque = Self.flatten(cg, over: canvas)
+                  let opaque = Self.flatten(cg, over: diagrams.canvas)
             else { return nil }
 
             let pointSize = rendered.size
@@ -1074,11 +1215,43 @@ public enum MarkdownAttributedBuilder {
         /// Widest a diagram may be: the preview's 820 pt minus its 28 pt insets,
         /// with a little slack so a rounded-up glyph advance cannot clip it.
         private static let maximumWidth: CGFloat = 750
+        /// Tallest a local image is shown. A long page capture still fits;
+        /// what it bounds is the bitmap one image may decode to.
+        private static let maximumImageHeight: CGFloat = 10_000
 
         private static func fit(_ size: CGSize, within width: CGFloat) -> CGSize {
             guard size.width > width, size.width > 0 else { return size }
             return CGSize(width: width, height: size.height * width / size.width)
         }
+    }
+
+    // MARK: Diagram colours
+
+    /// The Mermaid theme for a preview in `theme`, resolved against the
+    /// appearance in force right now — which is why this half stays on the
+    /// main actor while the diagrams themselves are drawn off it.
+    @MainActor
+    static func diagramTheme(for theme: Theme) -> DiagramTheme {
+        // Build the diagram theme out of ours instead of naming one of
+        // MermaidKit's presets. Two reasons: the diagram then sits on the
+        // page rather than in a differently-coloured card, and — less
+        // obviously — MermaidKit draws edge labels on a `canvas`-coloured
+        // chip that masks the line running underneath, so a canvas that
+        // does not match the page shows those chips as rectangles.
+        // The diagram is rasterised once, so it cannot follow a later
+        // appearance change the way dynamic text colours do. Resolve
+        // everything against the appearance in force right now.
+        let appearance = NSApp?.effectiveAppearance ?? NSAppearance.currentDrawing()
+        let resolve = { (colour: Theme.Color) in appearance.resolving(colour.nsColor) }
+        return DiagramTheme(
+            ink: resolve(theme.foreground),
+            secondaryTextColor: resolve(theme.secondary),
+            tertiaryTextColor: resolve(theme.secondary),
+            canvas: resolve(theme.background),
+            accent: resolve(theme.accent),
+            hairline: resolve(theme.secondary.withAlpha(0.35)),
+            prefersDark: appearance.isDark
+        )
     }
 
     // MARK: Inline style
