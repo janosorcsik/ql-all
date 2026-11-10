@@ -17,18 +17,23 @@ import Markdown
 /// Markup it rejects — Mobipocket's HTML always, and EPUBs that use `&nbsp;`
 /// or leave a tag open — goes through libxml2's forgiving HTML parser, with
 /// networking disabled. Plain text is the last resort (see `build`).
-@MainActor
+///
+/// Not main-actor isolated, so a chapter is built off the main thread and
+/// handed over whole (`buildOffMain`). Everything made here is a model
+/// object — strings, fonts, colours, paragraph styles, attachments holding an
+/// already decoded image; nothing touches a view, a layout manager or a
+/// graphics context.
 public enum XHTMLAttributedBuilder {
     /// Elements whose entire subtree is thrown away. (`svg` is thrown away too,
     /// except for the `image` elements inside it: that is how most covers are
     /// wrapped.)
-    nonisolated private static let ignored: Set<String> = [
+    private static let ignored: Set<String> = [
         "script", "style", "head", "title", "meta", "link", "svg"
     ]
 
     /// What the builder needs to know about the book around a chapter. Without
     /// one (Mobipocket) images stay as `[alt]` labels and links stay inert.
-    public struct Context {
+    public struct Context: Sendable {
         /// Archive path of the chapter being built; relative `src` and `href`
         /// values resolve against its directory.
         public var chapterPath: String
@@ -62,9 +67,10 @@ public enum XHTMLAttributedBuilder {
         parser.shouldResolveExternalEntities = false
         let ok = parser.parse()
 
-        let result = delegate.finish()
-        if ok, result.length > 0 {
-            return Rendered(text: result, anchors: delegate.anchors)
+        // A well-formed document with nothing to show is an empty page, not
+        // a failure: the fallbacks below would print its `<title>` and CSS.
+        if ok {
+            return Rendered(text: delegate.finish(), anchors: delegate.anchors)
         }
 
         let html = Delegate(theme: theme, context: context)
@@ -98,6 +104,26 @@ public enum XHTMLAttributedBuilder {
         private static let maxImageTableCharacters = 600
         private static let maxImageTableColumns = 12
         private static let maxImageTableRows = 400
+        /// Most tables drawn as pictures in one chapter; each is measured
+        /// cell by cell. The rest read as running text.
+        private static let maxImageTables = 100
+        /// Most cells kept apart in one row. A picture has twelve columns at
+        /// most; past this a row is running text, and `colspan` could
+        /// otherwise pad every row out to thousands of empty cells.
+        private static let maxRowCells = 64
+        /// Longest text built for one document, in UTF-16 units. A chapter
+        /// within the archive's 32 MB entry limit stays below it; what it
+        /// stops is markup that expands, and a book delivered as one file
+        /// (Mobipocket) far larger than any real one.
+        private static let maxOutputLength = 32 * 1024 * 1024
+        /// Deepest element nesting that is styled. Every run of text walks
+        /// the open elements for its style, so depth multiplies the cost of
+        /// the whole chapter, and `XMLParser` puts no limit on it. No book
+        /// comes near this; deeper elements only pass their text through.
+        private static let maxElementDepth = 128
+        /// Deepest list indentation, in levels: more would push the text
+        /// out of the reading column.
+        private static let maxListIndent = 16
 
         private let theme: Theme
         private let context: Context?
@@ -108,6 +134,8 @@ public enum XHTMLAttributedBuilder {
         private var outputStack: [NSMutableAttributedString] = []
         private var stack: [String] = []
         private var ignoreDepth = 0
+        /// Open elements beyond `maxElementDepth`.
+        private var overDepth = 0
         private var insideSVG = false
         /// Ordered-list counters, one per nesting level.
         private var listCounters: [Int] = []
@@ -116,6 +144,9 @@ public enum XHTMLAttributedBuilder {
         /// reader does not follow.
         private var linkStack: [URL?] = []
         private var imageCount = 0
+        private var imageTableCount = 0
+        /// Set once `maxOutputLength` is reached; nothing more is taken in.
+        private var isFull = false
         /// Fragment identifier -> character offset in `output`.
         private(set) var anchors: [String: Int] = [:]
 
@@ -141,6 +172,12 @@ public enum XHTMLAttributedBuilder {
             while endsWithNewlines(2) {
                 output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1))
             }
+            if isFull {
+                append("\n\nThe rest is too long to show here.", attributes: [
+                    .font: NSFont.systemFont(ofSize: 16 * scale),
+                    .foregroundColor: theme.secondary.nsColor
+                ])
+            }
             return output
         }
 
@@ -160,6 +197,16 @@ public enum XHTMLAttributedBuilder {
             characters(string)
         }
 
+        /// Asked for every entity the document does not declare, which with
+        /// an XHTML 1.1 DOCTYPE is all of HTML's: `&nbsp;`, `&mdash;`,
+        /// `&eacute;`. `XMLParser` would drop each one silently and report
+        /// success; stop instead, so `build` goes on to the HTML parser,
+        /// which knows them.
+        func parser(_ parser: XMLParser, resolveExternalEntityName name: String, systemID: String?) -> Data? {
+            parser.abortParsing()
+            return nil
+        }
+
         func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
             guard let text = String(data: CDATABlock, encoding: .utf8) else { return }
             characters(text)
@@ -176,8 +223,11 @@ public enum XHTMLAttributedBuilder {
 
         func start(_ elementName: String, attributes: [String: String]) {
             let tag = elementName.lowercased()
-            if ignoreDepth > 0 || ignored.contains(tag) {
-                if ignoreDepth == 0, tag == "svg" {
+            if !isFull, outputStack.isEmpty, output.length >= Self.maxOutputLength { isFull = true }
+            if ignoreDepth > 0 || isFull || ignored.contains(tag) {
+                if isFull {
+                    // Skipped whole, like an ignored element.
+                } else if ignoreDepth == 0, tag == "svg" {
                     insideSVG = true
                 } else if insideSVG, tag == "image" {
                     // `xlink:href` through XMLParser, bare `href` through libxml2.
@@ -187,12 +237,19 @@ public enum XHTMLAttributedBuilder {
                 ignoreDepth += 1
                 return
             }
+            guard stack.count < Self.maxElementDepth else {
+                overDepth += 1
+                return
+            }
             flushText()
             stack.append(tag)
 
             switch tag {
-            case "p", "div", "section", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre":
+            case "p", "div", "section", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre",
+                 "article", "aside", "header", "footer", "figure", "figcaption", "dl", "address":
                 breakParagraph()
+            case "dt", "dd":
+                breakLine()
             case "br":
                 append("\n", attributes: inlineAttributes())
             case "hr":
@@ -249,7 +306,7 @@ public enum XHTMLAttributedBuilder {
         }
 
         func characters(_ string: String) {
-            guard ignoreDepth == 0 else { return }
+            guard ignoreDepth == 0, !isFull else { return }
             pendingText += string
         }
 
@@ -260,12 +317,19 @@ public enum XHTMLAttributedBuilder {
                 if ignoreDepth == 0 { insideSVG = false }
                 return
             }
+            if overDepth > 0 {
+                overDepth -= 1
+                return
+            }
             flushText()
             if stack.last == tag { stack.removeLast() }
 
             switch tag {
-            case "p", "div", "section", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre":
+            case "p", "div", "section", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre",
+                 "article", "aside", "header", "footer", "figure", "figcaption", "dl", "address":
                 breakParagraph()
+            case "dt", "dd":
+                breakLine()
             case "ul", "ol":
                 if !listCounters.isEmpty { listCounters.removeLast() }
                 breakParagraph()
@@ -351,8 +415,7 @@ public enum XHTMLAttributedBuilder {
                 ? monoFont(theme, size - 1)
                 : .systemFont(ofSize: size, weight: weight)
             if italic {
-                let manager = NSFontManager.shared
-                font = manager.convert(font, toHaveTrait: .italicFontMask)
+                font = font.adding(.italic)
             }
 
             var attributes: [NSAttributedString.Key: Any] = [
@@ -374,7 +437,7 @@ public enum XHTMLAttributedBuilder {
             style.lineHeightMultiple = 1.4
             style.paragraphSpacing = size * 0.5
             // Indent list items so nesting reads at a glance.
-            let depth = stack.filter { $0 == "ul" || $0 == "ol" }.count
+            let depth = min(stack.filter { $0 == "ul" || $0 == "ol" }.count, Self.maxListIndent)
             if depth > 0 {
                 style.firstLineHeadIndent = CGFloat(depth) * 18
                 style.headIndent = CGFloat(depth) * 18 + 14
@@ -474,9 +537,21 @@ public enum XHTMLAttributedBuilder {
             let cell = output
             output = outer
             guard !tables.isEmpty else { return }
-            if tables[tables.count - 1].row == nil { tables[tables.count - 1].row = [] }
-            tables[tables.count - 1].row?.append(cell)
-            for _ in 1..<span { tables[tables.count - 1].row?.append(NSAttributedString()) }
+            var row = tables[tables.count - 1].row ?? []
+            if row.count < Self.maxRowCells {
+                row.append(cell)
+                // The columns a `colspan` covers, so the ones below line up.
+                let padding = min(span - 1, Self.maxRowCells - row.count)
+                row += [NSAttributedString](repeating: NSAttributedString(), count: padding)
+            } else if cell.length > 0 {
+                // Past the cap the words are kept, at the end of the row.
+                let last = row[row.count - 1] as? NSMutableAttributedString
+                    ?? NSMutableAttributedString(attributedString: row[row.count - 1])
+                if last.length > 0 { last.append(NSAttributedString(string: " ")) }
+                last.append(cell)
+                row[row.count - 1] = last
+            }
+            tables[tables.count - 1].row = row
         }
 
         private func endTable() {
@@ -492,8 +567,10 @@ public enum XHTMLAttributedBuilder {
             let longest = rows.joined().map(\.length).max() ?? 0
             let asPicture = columns > 1 && columns <= Self.maxImageTableColumns
                 && rows.count <= Self.maxImageTableRows && longest <= Self.maxImageTableCharacters
+                && imageTableCount < Self.maxImageTables
 
             if asPicture, let attachment = tableAttachment(rows: rows, columns: columns) {
+                imageTableCount += 1
                 let style = paragraphStyle(size: 16 * scale)
                 style.lineHeightMultiple = 1
                 style.paragraphSpacingBefore = 4 * scale
@@ -507,10 +584,13 @@ public enum XHTMLAttributedBuilder {
 
             if columns > 1 && longest <= Self.maxImageTableCharacters {
                 // Too wide for a picture: one line per row, cells side by side.
+                // Empty cells are left out, separator and all: the columns
+                // do not line up in running text anyway, and a row padded
+                // out by `colspan` would be nothing but separators.
                 for row in rows {
                     let line = NSMutableAttributedString()
-                    for (index, cell) in row.enumerated() {
-                        if index > 0 {
+                    for cell in row where cell.length > 0 {
+                        if line.length > 0 {
                             line.append(NSAttributedString(string: "  │  ", attributes: [
                                 .font: NSFont.systemFont(ofSize: 16 * scale),
                                 .foregroundColor: theme.secondary.nsColor
@@ -518,6 +598,7 @@ public enum XHTMLAttributedBuilder {
                         }
                         line.append(cell)
                     }
+                    guard line.length > 0 else { continue }
                     breakLine()
                     output.append(line)
                     breakLine()
@@ -694,9 +775,20 @@ enum TextFallback {
 /// Monospaced face for `code`/`pre` runs.
 ///
 /// A free function rather than `Theme.nsFont(size:)` because the XML parser
-/// delegate below is not main-actor isolated, and font lookup does not need
+/// delegate above is not main-actor isolated, and font lookup does not need
 /// to be: `NSFont(name:size:)` is a plain table lookup.
 private func monoFont(_ theme: Theme, _ size: CGFloat) -> NSFont {
     NSFont(name: theme.monospaceName, size: size)
         ?? .monospacedSystemFont(ofSize: size, weight: .regular)
+}
+
+extension NSFont {
+    /// This font in italic or bold. Through the descriptor rather than
+    /// `NSFontManager.convert`, which gives the same font but goes through a
+    /// shared object that makes no promise about threads.
+    func adding(_ traits: NSFontDescriptor.SymbolicTraits) -> NSFont {
+        let descriptor = fontDescriptor
+        return NSFont(descriptor: descriptor.withSymbolicTraits(descriptor.symbolicTraits.union(traits)),
+                      size: pointSize) ?? self
+    }
 }

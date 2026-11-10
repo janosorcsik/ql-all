@@ -2,12 +2,16 @@ import AppKit
 import ImageIO
 
 /// Book images for the reader: decoded once, downsampled to the size they are
-/// shown at, and wrapped as text attachments.
+/// shown at, and wrapped as text attachments. The Markdown preview decodes
+/// its local images through here too.
 ///
 /// Decoding with ImageIO rather than `NSImage(data:)` keeps a 6000 px page scan
 /// from sitting in memory at full size to be drawn 640 pt wide, and applies
 /// the EXIF orientation. Vector images (SVG) have no pixel size, so they fall
 /// back to `NSImage`.
+///
+/// Nothing here touches a view or a graphics context, so all of it may run
+/// off the main thread: a `CGImage` is made, wrapped, and handed over.
 enum EPUBImages {
     /// The reading column minus its padding.
     static let maxWidth: CGFloat = 640
@@ -20,10 +24,10 @@ enum EPUBImages {
     /// image this system can decode.
     static func attachment(for data: Data, isVector: Bool = false,
                            fitting box: CGSize = CGSize(width: maxWidth, height: maxHeight)) -> NSTextAttachment? {
-        guard let (image, size) = decode(data, isVector: isVector, fitting: box) else { return nil }
+        guard let decoded = decode(data, isVector: isVector, fitting: box) else { return nil }
         let attachment = NSTextAttachment()
-        attachment.image = image
-        attachment.bounds = CGRect(origin: .zero, size: size)
+        attachment.image = decoded.image
+        attachment.bounds = CGRect(origin: .zero, size: decoded.size)
         return attachment
     }
 
@@ -31,7 +35,8 @@ enum EPUBImages {
     /// top of the first page.
     static func coverAttachment(for data: Data, border: NSColor) -> NSTextAttachment? {
         let box = CGSize(width: 260, height: 380)
-        guard let (image, size) = decode(data, isVector: false, fitting: box) else { return nil }
+        guard let decoded = decode(data, isVector: false, fitting: box) else { return nil }
+        let (image, size) = (decoded.image, decoded.size)
         let rounded = NSImage(size: size, flipped: false) { rect in
             let shape = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
             NSGraphicsContext.current?.saveGraphicsState()
@@ -49,42 +54,76 @@ enum EPUBImages {
         return attachment
     }
 
-    private static func decode(_ data: Data, isVector: Bool,
-                               fitting box: CGSize) -> (NSImage, CGSize)? {
+    /// A decoded picture: the image, its size in points, and how many pixels
+    /// the decode holds in memory (none for a vector image).
+    struct Decoded {
+        let image: NSImage
+        let size: CGSize
+        let pixels: Int
+    }
+
+    /// `usesDPI` sizes a bitmap the way `NSImage` does, by its resolution, so
+    /// a Retina screenshot is half its pixel size in points. `pixelBudget` is
+    /// the most pixels the decode may hold; a bitmap that needs more is
+    /// refused before it is decoded.
+    static func decode(_ data: Data, isVector: Bool, fitting box: CGSize,
+                       usesDPI: Bool = false, pixelBudget: Int = .max) -> Decoded? {
         if !isVector, let source = CGImageSourceCreateWithData(data as CFData, nil),
-           let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-           var width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
-           var height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
-           width > 0, height > 0, width * height <= maxPixels {
+           CGImageSourceGetCount(source) > 0 {
+            // A bitmap is decoded here or not at all. Falling through to
+            // `NSImage` with one that is over the limit would decode it at
+            // full size the first time it is drawn.
+            guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  var width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+                  var height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+                  width > 0, height > 0, width <= maxPixels / height
+            else { return nil }
             // EXIF orientations 5...8 turn the picture on its side.
             if let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue,
                (5...8).contains(orientation) {
                 swap(&width, &height)
             }
-            let scale = min(1, box.width / CGFloat(width), box.height / CGFloat(height))
-            let size = CGSize(width: max(1, (CGFloat(width) * scale).rounded()),
-                              height: max(1, (CGFloat(height) * scale).rounded()))
+            var points: CGFloat = 1
+            if usesDPI, let dpi = (properties[kCGImagePropertyDPIWidth] as? NSNumber)?.doubleValue,
+               dpi.isFinite, dpi >= 1 {
+                points = 72 / CGFloat(dpi)
+            }
+            let natural = CGSize(width: CGFloat(width) * points, height: CGFloat(height) * points)
+            let scale = min(1, box.width / natural.width, box.height / natural.height)
+            let size = CGSize(width: max(1, (natural.width * scale).rounded()),
+                              height: max(1, (natural.height * scale).rounded()))
             // Twice the point size, for Retina; never more than the original.
             let pixels = min(CGFloat(max(width, height)), max(size.width, size.height) * 2)
+            let ratio = pixels / CGFloat(max(width, height))
+            guard Int((CGFloat(width) * ratio).rounded(.up)) * Int((CGFloat(height) * ratio).rounded(.up))
+                    <= pixelBudget else { return nil }
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: pixels
             ]
-            if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
-                return (NSImage(cgImage: cgImage, size: size), size)
-            }
+            guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            else { return nil }
+            return Decoded(image: NSImage(cgImage: cgImage, size: size), size: size,
+                           pixels: cgImage.width * cgImage.height)
         }
 
-        // Vector images, or anything ImageIO would not open.
-        guard let image = NSImage(data: data), image.size.width > 0, image.size.height > 0 else {
+        // Vector images only: ImageIO does not open SVG, and a bitmap it
+        // would not open has no business being decoded some other way.
+        guard isVector || looksLikeSVG(data),
+              let image = NSImage(data: data), image.size.width > 0, image.size.height > 0 else {
             return nil
         }
         let scale = min(1, box.width / image.size.width, box.height / image.size.height)
         let size = CGSize(width: max(1, (image.size.width * scale).rounded()),
                           height: max(1, (image.size.height * scale).rounded()))
         image.size = size
-        return (image, size)
+        return Decoded(image: image, size: size, pixels: 0)
+    }
+
+    /// An SVG under another name: books do ship `image/svg+xml` as `.xml`.
+    private static func looksLikeSVG(_ data: Data) -> Bool {
+        data.prefix(1024).range(of: Data("<svg".utf8)) != nil
     }
 }
 

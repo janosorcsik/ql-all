@@ -55,6 +55,18 @@ public func parseOffMain<T: Sendable>(_ parse: @Sendable () throws -> T) async t
     return result
 }
 
+/// `parseOffMain` for a result that is not `Sendable` — an attributed string,
+/// a text attachment — but is made from scratch inside `build` and handed
+/// over whole. `sending` has the compiler check exactly that: nothing the
+/// result refers to may stay behind on the thread that built it.
+@concurrent
+public func buildOffMain<T>(_ build: @Sendable () throws -> sending T) async throws -> sending T {
+    try Task.checkCancellation()
+    let result = try build()
+    try Task.checkCancellation()
+    return result
+}
+
 /// Conform when a preview view owns something that must stop the instant it
 /// stops being the active preview — playback, a timer, a file handle — rather
 /// than waiting to notice its window went away.
@@ -140,6 +152,9 @@ public enum ThumbnailGeometry {
     /// Quick Look gives a maximum, not a target. Returning a correctly
     /// proportioned smaller box is what makes Finder render the thumbnail
     /// without letterboxing or stretching it.
+    ///
+    /// Neither side goes below one point: the ratio comes from a file, and a
+    /// 1 × 10000 picture would otherwise round to a zero-width canvas.
     public static func fit(aspectRatio: CGFloat, in maximumSize: CGSize) -> CGSize {
         guard aspectRatio > 0, aspectRatio.isFinite,
               maximumSize.width > 0, maximumSize.height > 0 else {
@@ -153,9 +168,6 @@ public enum ThumbnailGeometry {
         } else {
             // Taller than the box: height-bound.
             return CGSize(width: max(1, (maximumSize.height * aspectRatio).rounded(.down)),
-    ///
-    /// Neither side goes below one point: the ratio comes from a file, and a
-    /// 1 × 10000 picture would otherwise round to a zero-width canvas.
                           height: maximumSize.height)
         }
     }

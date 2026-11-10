@@ -20,12 +20,21 @@ public final class EPUBPreviewRenderer: PreviewRenderer {
         let ext = url.pathExtension.lowercased()
         if ["mobi", "azw", "azw3", "prc"].contains(ext) {
             let document = try await parseOffMain { try MOBIDocument(url: url) }
-            let view = MOBIReaderView(document: document, theme: theme)
+            let content = try await buildOffMain { [theme] in
+                MOBIReaderView.content(of: document, theme: theme)
+            }
+            let view = MOBIReaderView(document: document, theme: theme, content: content)
             return PreviewContent(view: view, preferredSize: PreviewContent.documentSize)
         }
 
         let document = try await parseOffMain { try EPUBDocument(url: url) }
-        let view = EPUBReaderView(document: document, theme: theme)
+        // The first page is built before there is a view to show it in, so
+        // the panel never waits on the main thread for a chapter.
+        let textScale = EPUBReaderView.storedTextScale
+        let opening = try await buildOffMain { [theme] in
+            EPUBReaderView.opening(of: document, theme: theme, textScale: textScale)
+        }
+        let view = EPUBReaderView(document: document, theme: theme, textScale: textScale, opening: opening)
         return PreviewContent(view: view, preferredSize: PreviewContent.documentSize)
     }
 }
@@ -69,12 +78,28 @@ final class EPUBReaderView: ThemedBackgroundView {
     }
     private var segments: [Segment] = []
     private var isAppending = false
+    /// Spine index of the last document read into the view. Reading on
+    /// continues after it; an index rather than a path, because a spine may
+    /// name the same document twice.
+    private var loadedThrough: Int?
+    /// Counts the requests to show a chapter. A chapter is built off the
+    /// main thread, and one that arrives after a newer request is dropped.
+    private var showToken = 0
+    /// True from a chapter being asked for until it is on screen. The text
+    /// still showing is the old one, and its reading position must not pull
+    /// the outline's selection back to where it was.
+    private var isLoadingChapter = false
+    /// The cover, decoded once, for the top of the first page.
+    private let cover: NSTextAttachment?
     /// Past this many chapters loaded, the next one replaces them instead of
     /// being added: a book's images are decoded, and memory is not unlimited.
     private static let maxSegments = 10
     /// Appending starts when fewer than this many characters lie below the
     /// bottom edge of the view.
     private static let appendLookahead = 1500
+    /// Longest stretch laid out in one go to place a jump exactly: a quarter
+    /// of a second, and more than a chapter of any ordinary book.
+    private static let exactLayoutLength = 500_000
     /// Every table-of-contents entry, grouped by the document it points into,
     /// for following the reading position through the outline.
     private let nodesByPath: [String: [Node]]
@@ -91,9 +116,24 @@ final class EPUBReaderView: ThemedBackgroundView {
     private static let scaleSteps: [CGFloat] = [0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2]
     private static let scaleKey = "epub.textScale"
 
-    init(document: EPUBDocument, theme: Theme) {
+    /// What `opening(of:theme:textScale:)` prepares off the main thread: the
+    /// document the book opens on, already built, and the decoded cover.
+    struct Opening {
+        let path: String?
+        let rendered: XHTMLAttributedBuilder.Rendered?
+        let cover: NSTextAttachment?
+    }
+
+    /// The text size the reader last used.
+    static var storedTextScale: CGFloat {
+        let stored = CGFloat(UserDefaults.standard.double(forKey: scaleKey))
+        return scaleSteps.contains(stored) ? stored : 1
+    }
+
+    init(document: EPUBDocument, theme: Theme, textScale: CGFloat, opening: Opening) {
         self.document = document
         self.theme = theme
+        self.cover = opening.cover
         let roots = Self.tree(from: document.chapters)
         self.roots = roots
         var byPath: [String: [Node]] = [:]
@@ -105,8 +145,7 @@ final class EPUBReaderView: ThemedBackgroundView {
         }
         collect(roots)
         self.nodesByPath = byPath
-        let stored = CGFloat(UserDefaults.standard.double(forKey: Self.scaleKey))
-        self.textScale = Self.scaleSteps.contains(stored) ? stored : 1
+        self.textScale = textScale
         super.init(background: theme.background)
 
         split.isVertical = true
@@ -140,7 +179,7 @@ final class EPUBReaderView: ThemedBackgroundView {
         // source has been asked once.
         outline.reloadData()
         expandAll()
-        showFirstChapter()
+        showFirstChapter(opening)
     }
 
     @available(*, unavailable)
@@ -312,31 +351,45 @@ final class EPUBReaderView: ThemedBackgroundView {
         walk(roots)
     }
 
-    private func render(_ path: String) -> XHTMLAttributedBuilder.Rendered? {
+    /// Builds one chapter. Synchronous, and not main-actor isolated: callers
+    /// go through `buildOffMain`.
+    private nonisolated static func render(_ path: String, of document: EPUBDocument, theme: Theme,
+                                           textScale: CGFloat) -> XHTMLAttributedBuilder.Rendered? {
         guard let data = document.documents[path] else { return nil }
         return XHTMLAttributedBuilder.build(
             data, theme: theme,
             context: .init(chapterPath: path, images: document.images, textScale: textScale))
     }
 
-    private func showFirstChapter() {
+    /// Chooses the document the book opens on, and builds it.
+    nonisolated static func opening(of document: EPUBDocument, theme: Theme, textScale: CGFloat) -> Opening {
         // The first spine document is the reliable "beginning of the book" —
         // but it is very often the cover: an XHTML wrapper around one image
         // and no text at all, which used to render as an empty pane and looked
         // like the preview failed. Walk forward to the first document with real
         // prose (title/copyright pages are short, so ask for a few hundred
         // characters), falling back to the first spine item if nothing has.
-        guard let fallback = document.spine.first else { return }
         var probed: (path: String, rendered: XHTMLAttributedBuilder.Rendered)?
-        let first = document.spine.prefix(8).first { path in
-            guard let rendered = render(path) else { return false }
+        var fallback: XHTMLAttributedBuilder.Rendered?
+        let first = document.spine.prefix(8).enumerated().first { index, path in
+            guard !Task.isCancelled,
+                  let rendered = render(path, of: document, theme: theme, textScale: textScale) else { return false }
             probed = (path, rendered)
+            // Kept, so a book with no prose at all does not build it twice.
+            if index == 0 { fallback = rendered }
             let text = rendered.text.string.trimmingCharacters(in: .whitespacesAndNewlines)
             return text.count >= 400
-        } ?? fallback
+        }?.element ?? document.spine.first
+        let cover = document.coverImage.flatMap {
+            EPUBImages.coverAttachment(for: $0, border: theme.secondary.withAlpha(0.35).nsColor)
+        }
+        return Opening(path: first, rendered: probed?.path == first ? probed?.rendered : fallback, cover: cover)
+    }
+
+    private func showFirstChapter(_ opening: Opening) {
+        guard let first = opening.path else { return }
         coverPath = first
-        // The probe already built the chosen chapter; do not build it twice.
-        show(path: first, fragment: nil, prebuilt: probed?.path == first ? probed?.rendered : nil)
+        display(path: first, rendered: opening.rendered, fragment: nil, localOffset: nil, spineIndex: nil)
 
         // Highlight the TOC entry pointing at that document, if there is one.
         if let node = nodesByPath[first]?.first ?? roots.first {
@@ -347,15 +400,12 @@ final class EPUBReaderView: ThemedBackgroundView {
     /// The cover as a block above the first page, unless that page already
     /// opens with a picture (a cover wrapper document, say).
     private func coverPrefix(for text: NSAttributedString) -> NSAttributedString? {
-        guard let data = document.coverImage else { return nil }
+        guard let attachment = cover else { return nil }
         var opensWithPicture = false
         text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: min(text.length, 64))) { value, _, stop in
             if value != nil { opensWithPicture = true; stop.pointee = true }
         }
-        guard !opensWithPicture,
-              let attachment = EPUBImages.coverAttachment(
-                for: data, border: theme.secondary.withAlpha(0.35).nsColor)
-        else { return nil }
+        guard !opensWithPicture else { return nil }
         let style = NSMutableParagraphStyle()
         style.alignment = .center
         style.paragraphSpacing = 28
@@ -366,54 +416,88 @@ final class EPUBReaderView: ThemedBackgroundView {
     }
 
     /// Shows a chapter: scrolls to it if it is already loaded (the first, or
-    /// one appended on the way down), otherwise replaces the text with it.
+    /// one appended on the way down), otherwise builds it off the main thread
+    /// and replaces the text with it when it is ready.
     /// `localOffset` is a character offset inside the chapter, for putting the
-    /// reader back at the same word after a rebuild.
+    /// reader back at the same word after a rebuild. `spineIndex` says which
+    /// occurrence of `path` this is, when the caller knows. `completion` runs
+    /// once the chapter is on screen.
     private func show(path: String, fragment: String?,
-                      prebuilt: XHTMLAttributedBuilder.Rendered? = nil,
-                      localOffset: Int? = nil) {
-        // The place to scroll to as an offset into the whole text; `nil` is
-        // the very top (with the cover, if there is one).
-        var target: Int?
-
+                      localOffset: Int? = nil, spineIndex: Int? = nil,
+                      then completion: (() -> Void)? = nil) {
+        showToken += 1
         if let index = segments.firstIndex(where: { $0.path == path }) {
+            isLoadingChapter = false
+            // The place to scroll to as an offset into the whole text; `nil`
+            // is the very top (with the cover, if there is one).
+            var target: Int?
             let segment = segments[index]
             if let local = localOffset ?? fragment.flatMap({ segment.anchors[$0] }) {
                 target = segment.start + local
             } else if index > 0 {
                 target = segment.start
             }
-        } else {
-            flashToken += 1
-            let rendered = prebuilt ?? render(path)
-            var text: NSAttributedString = rendered?.text ?? NSAttributedString(
+            reveal(target, flashes: localOffset == nil)
+            completion?()
+            return
+        }
+
+        let token = showToken
+        isLoadingChapter = true
+        let (document, theme, textScale) = (self.document, self.theme, self.textScale)
+        Task { [weak self] in
+            let rendered = try? await buildOffMain {
+                Self.render(path, of: document, theme: theme, textScale: textScale)
+            }
+            guard let self, token == self.showToken else { return }
+            self.display(path: path, rendered: rendered, fragment: fragment,
+                         localOffset: localOffset, spineIndex: spineIndex)
+            completion?()
+        }
+    }
+
+    /// Replaces the text with one chapter and moves to the place asked for.
+    private func display(path: String, rendered: XHTMLAttributedBuilder.Rendered?,
+                         fragment: String?, localOffset: Int?, spineIndex: Int?) {
+        flashToken += 1
+        var text: NSAttributedString = rendered?.text ?? NSAttributedString()
+        var start = 0
+        if rendered != nil, path == coverPath, let prefix = coverPrefix(for: text) {
+            let joined = NSMutableAttributedString(attributedString: prefix)
+            joined.append(text)
+            text = joined
+            start = prefix.length
+        }
+        if text.length == 0 {
+            text = NSAttributedString(
                 string: "This section has no text.",
                 attributes: [
                     .font: Human.font(.body),
                     .foregroundColor: theme.secondary.nsColor
                 ]
             )
-            var start = 0
-            if rendered != nil, path == coverPath, let prefix = coverPrefix(for: text) {
-                let joined = NSMutableAttributedString(attributedString: prefix)
-                joined.append(text)
-                text = joined
-                start = prefix.length
-            }
-            textView.textStorage?.setAttributedString(text)
-            let segment = Segment(path: path, start: start, anchors: rendered?.anchors ?? [:])
-            segments = [segment]
-            // Even when the chapter was already on screen the fragment may
-            // differ: many books put every section of a part into one XHTML
-            // file and point the table of contents at anchors inside it.
-            if let local = localOffset ?? fragment.flatMap({ segment.anchors[$0] }) {
-                target = start + local
-            }
         }
+        textView.textStorage?.setAttributedString(text)
+        let segment = Segment(path: path, start: start, anchors: rendered?.anchors ?? [:])
+        segments = [segment]
+        loadedThrough = spineIndex ?? document.spine.firstIndex(of: path)
+        // Only now: replacing the text moves the view, and until `segments`
+        // describes the new text the reading position means nothing.
+        isLoadingChapter = false
+        // Even when the chapter was already on screen the fragment may
+        // differ: many books put every section of a part into one XHTML
+        // file and point the table of contents at anchors inside it.
+        var target: Int?
+        if let local = localOffset ?? fragment.flatMap({ segment.anchors[$0] }) {
+            target = start + local
+        }
+        reveal(target, flashes: localOffset == nil)
+    }
 
+    private func reveal(_ target: Int?, flashes: Bool) {
         beginNavigation()
         scroll(to: target)
-        if localOffset == nil, let target, target > 0 { flash(at: target) }
+        if flashes, let target, target > 0 { flash(at: target) }
         scheduleAppendCheck()
     }
 
@@ -441,8 +525,15 @@ final class EPUBReaderView: ThemedBackgroundView {
         // The glyph range has to be laid out before it has a position — but only
         // up to the anchor. Laying out the whole container stalled on long
         // chapters, and TextKit lays the rest out lazily as the user scrolls.
-        let clamped = min(offset, max(0, textView.string.utf16.count - 1))
-        layoutManager.ensureLayout(forCharacterRange: NSRange(location: 0, length: clamped + 1))
+        //
+        // Far into a very long document even that is seconds of layout on
+        // the main thread (about half a second per million characters), so
+        // past `exactLayoutLength` only the anchor's own stretch is laid out.
+        // Its position is then the layout manager's estimate of what lies
+        // above; the text shown there is the right text.
+        let clamped = min(offset, max(0, (textView.textStorage?.length ?? 0) - 1))
+        let start = clamped <= Self.exactLayoutLength ? 0 : clamped
+        layoutManager.ensureLayout(forCharacterRange: NSRange(location: start, length: clamped - start + 1))
         let glyphs = layoutManager.glyphRange(
             forCharacterRange: NSRange(location: clamped, length: 0),
             actualCharacterRange: nil
@@ -516,26 +607,29 @@ final class EPUBReaderView: ThemedBackgroundView {
     }
 
     @objc private func readingPositionChanged() {
-        appendWhileNearEnd()
-        guard !isNavigating, let here = position(at: characterIndex(atFraction: 0.28)) else { return }
+        appendWhileNearEnd(mayStartOver: !isNavigating)
+        guard !isNavigating, !isLoadingChapter,
+              let here = position(at: characterIndex(atFraction: 0.28)) else { return }
         syncOutline(path: segments[here.segment].path, local: here.local)
     }
 
     /// Follows a link inside the book.
     fileprivate func navigate(to target: (path: String, fragment: String?)) {
         guard document.documents[target.path] != nil else { return }
-        show(path: target.path, fragment: target.fragment)
-        let anchors = segments.first(where: { $0.path == target.path })?.anchors
-        syncOutline(path: target.path, local: target.fragment.flatMap { anchors?[$0] } ?? 0)
+        show(path: target.path, fragment: target.fragment) { [weak self] in
+            guard let self else { return }
+            let anchors = self.segments.first(where: { $0.path == target.path })?.anchors
+            self.syncOutline(path: target.path, local: target.fragment.flatMap { anchors?[$0] } ?? 0)
+        }
     }
 
     // MARK: Reading on
 
-    /// The next document in reading order after the last one loaded.
-    private func nextPath() -> String? {
-        guard let last = segments.last?.path,
-              let index = document.spine.firstIndex(of: last) else { return nil }
-        return document.spine[(index + 1)...].first { document.documents[$0] != nil }
+    /// Spine index of the next document in reading order after the last one
+    /// loaded.
+    private func nextSpineIndex() -> Int? {
+        guard let last = loadedThrough, last + 1 < document.spine.count else { return nil }
+        return document.spine[(last + 1)...].firstIndex { document.documents[$0] != nil }
     }
 
     /// A chapter that fits the view leaves nothing to scroll, so no scroll
@@ -549,32 +643,55 @@ final class EPUBReaderView: ThemedBackgroundView {
 
     /// Reading to the end of a chapter carries on into the next one: its text
     /// is added below, behind a small separator, as the end comes into view.
-    private func appendWhileNearEnd() {
-        guard !isAppending else { return }
-        isAppending = true
-        defer { isAppending = false }
-
-        var added = 0
-        while added < 4, let storage = textView.textStorage, let next = nextPath(),
-              characterIndex(atFraction: 1) >= storage.length - Self.appendLookahead {
-            if segments.count >= Self.maxSegments {
-                // Start over from the next chapter rather than grow without bound.
-                segments = []
-                show(path: next, fragment: nil)
-                if let node = nodesByPath[next]?.first { select(node) }
-                return
+    /// One chapter at a time, built off the main thread; when it is in, the
+    /// question is asked again, so short chapters keep coming until the view
+    /// is full.
+    ///
+    /// `mayStartOver` is for the reader's own scrolling. Filling the view
+    /// stops at `maxSegments`; only someone reading on past them replaces
+    /// what is loaded, or a run of very short chapters would be swapped out
+    /// from under the one that was just asked for.
+    private func appendWhileNearEnd(mayStartOver: Bool = false) {
+        guard !isAppending, !segments.isEmpty, let storage = textView.textStorage,
+              let next = nextSpineIndex(),
+              characterIndex(atFraction: 1) >= storage.length - Self.appendLookahead else { return }
+        let path = document.spine[next]
+        if segments.count >= Self.maxSegments {
+            guard mayStartOver else { return }
+            // Start over from the next chapter rather than grow without bound.
+            segments = []
+            show(path: path, fragment: nil, spineIndex: next) { [weak self] in
+                if let node = self?.nodesByPath[path]?.first { self?.select(node) }
             }
-            guard let rendered = render(next) else { return }
-            storage.beginEditing()
-            storage.append(chapterSeparator())
-            let start = storage.length
-            storage.append(rendered.text)
-            storage.endEditing()
-            segments.append(Segment(path: next, start: start, anchors: rendered.anchors))
-            added += 1
-            // The next look at the bottom edge needs the new text laid out.
-            textView.layoutManager?.ensureLayout(
-                forCharacterRange: NSRange(location: start, length: min(rendered.text.length, 4000)))
+            return
+        }
+
+        isAppending = true
+        let token = showToken
+        let (document, theme, textScale) = (self.document, self.theme, self.textScale)
+        Task { [weak self] in
+            let rendered = try? await buildOffMain {
+                Self.render(path, of: document, theme: theme, textScale: textScale)
+            }
+            guard let self else { return }
+            self.isAppending = false
+            // Another chapter was asked for in the meantime.
+            guard token == self.showToken, let storage = self.textView.textStorage else { return }
+            self.loadedThrough = next
+            // A document with nothing in it adds nothing, not even a
+            // separator; reading simply goes on past it.
+            if let rendered, rendered.text.length > 0 {
+                storage.beginEditing()
+                storage.append(self.chapterSeparator())
+                let start = storage.length
+                storage.append(rendered.text)
+                storage.endEditing()
+                self.segments.append(Segment(path: path, start: start, anchors: rendered.anchors))
+                // The next look at the bottom edge needs the new text laid out.
+                self.textView.layoutManager?.ensureLayout(
+                    forCharacterRange: NSRange(location: start, length: min(rendered.text.length, 4000)))
+            }
+            self.appendWhileNearEnd()
         }
     }
 
@@ -664,6 +781,10 @@ final class CenteredColumnTextView: NSTextView {
     convenience init(textKit1 _: Void) {
         let container = NSTextContainer()
         let layoutManager = NSLayoutManager()
+        // Lay out what is read, not the whole chapter: a book delivered as
+        // one long document otherwise keeps the main thread laying out the
+        // rest behind the first page, seconds at a time.
+        layoutManager.allowsNonContiguousLayout = true
         layoutManager.addTextContainer(container)
         let storage = NSTextStorage()
         storage.addLayoutManager(layoutManager)

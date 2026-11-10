@@ -55,6 +55,10 @@ public struct EPUBDocument: Sendable {
     /// this budget, so a picture book cannot crowd the words out.
     static let imageEntryLimit = 16 * 1024 * 1024
     static let imageTotalLimit = 96 * 1024 * 1024
+    /// Time allowed for reading the archive, all four passes together. A
+    /// real book takes a fraction of a second; four separate budgets would
+    /// let an archive built to be slow hold the preview four times as long.
+    static let openBudget: Duration = .seconds(10)
 
     public init(url: URL) throws {
         let size = try TextFileReader.fileSize(of: url)
@@ -62,22 +66,36 @@ public struct EPUBDocument: Sendable {
             throw QLAllError.fileTooLarge(actual: size, limit: Self.sizeLimit)
         }
 
-        // Pass 1 — the container tells us where the package document lives.
-        guard let containerData = try LibArchive.extract(
-            at: url,
-            paths: ["META-INF/container.xml"],
-            maxEntryBytes: 1024 * 1024
-        )["META-INF/container.xml"] else {
-            throw QLAllError.malformed("EPUB: META-INF/container.xml is missing")
+        // One deadline for every pass below. A pass that runs into it
+        // returns what it has; whatever it did not reach counts as missing.
+        let deadline = ContinuousClock.now + Self.openBudget
+        func missing(_ what: String) -> QLAllError {
+            ContinuousClock.now >= deadline
+                ? .malformed("EPUB: the archive took too long to read")
+                : .malformed("EPUB: \(what) is missing")
         }
+
+        // Pass 1 — the container tells us where the package document lives,
+        // and `encryption.xml`, when there is one, which files are ciphertext.
+        let meta = try LibArchive.extract(
+            at: url,
+            paths: ["META-INF/container.xml", "META-INF/encryption.xml"],
+            maxEntryBytes: 1024 * 1024,
+            deadline: deadline
+        )
+        guard let containerData = meta["META-INF/container.xml"] else {
+            throw missing("META-INF/container.xml")
+        }
+        let encrypted = meta["META-INF/encryption.xml"].map(EncryptionParser.encryptedPaths) ?? []
         guard let opfPath = ContainerParser.rootfile(in: containerData) else {
             throw QLAllError.malformed("EPUB: the container names no package document")
         }
 
         // Pass 2 — the package document.
         guard let opfData = try LibArchive.extract(at: url, paths: [opfPath],
-                                                   maxEntryBytes: 16 * 1024 * 1024)[opfPath] else {
-            throw QLAllError.malformed("EPUB: \(opfPath) is missing")
+                                                   maxEntryBytes: 16 * 1024 * 1024,
+                                                   deadline: deadline)[opfPath] else {
+            throw missing(opfPath)
         }
         let package = PackageParser.parse(opfData)
         guard !package.spine.isEmpty else {
@@ -91,6 +109,11 @@ public struct EPUBDocument: Sendable {
         }
 
         let spinePaths = package.spine.compactMap { package.manifest[$0]?.href }.map(resolve)
+        // Font obfuscation lists fonts only. When the text itself is listed
+        // the book is DRM-protected, and its chapters would show as noise.
+        if !spinePaths.isEmpty, spinePaths.allSatisfy(encrypted.contains) {
+            throw QLAllError.unsupported("DRM-protected EPUB")
+        }
         let navPath = package.navigationHref.map(resolve)
         let coverPath = package.coverHref.map(resolve)
 
@@ -101,7 +124,8 @@ public struct EPUBDocument: Sendable {
         try Task.checkCancellation()
         let payload = try LibArchive.extract(at: url, paths: wanted,
                                              maxEntryBytes: 32 * 1024 * 1024,
-                                             maxTotalBytes: 256 * 1024 * 1024)
+                                             maxTotalBytes: 256 * 1024 * 1024,
+                                             deadline: deadline)
 
         var chapters: [Chapter] = []
         if let navPath, let navData = payload[navPath] {
@@ -131,9 +155,11 @@ public struct EPUBDocument: Sendable {
         let imagePaths = Set(package.manifest.values
             .filter { $0.mediaType.hasPrefix("image/") }
             .map { resolve($0.href) })
+            .subtracting(encrypted)
         let imagePayload = try LibArchive.extract(at: url, paths: imagePaths,
                                                   maxEntryBytes: Self.imageEntryLimit,
-                                                  maxTotalBytes: Self.imageTotalLimit)
+                                                  maxTotalBytes: Self.imageTotalLimit,
+                                                  deadline: deadline)
 
         // No file-name fallback: the Quick Look panel already shows it.
         self.title = package.title ?? ""
@@ -146,7 +172,7 @@ public struct EPUBDocument: Sendable {
         self.spine = spinePaths
         self.coverImage = coverPath.flatMap { payload[$0] }
         let spineSet = Set(spinePaths)
-        self.documents = payload.filter { spineSet.contains($0.key) }
+        self.documents = payload.filter { spineSet.contains($0.key) && !encrypted.contains($0.key) }
         self.images = imagePayload
     }
 
@@ -212,6 +238,37 @@ private enum ContainerParser {
                 path = (full.removingPercentEncoding ?? full)
                 parser.abortParsing()
             }
+        }
+    }
+}
+
+// MARK: - encryption.xml
+
+private enum EncryptionParser {
+    /// Archive paths of everything the book declares encrypted:
+    /// `<EncryptedData><CipherData><CipherReference URI="OEBPS/ch1.xhtml"/>`.
+    /// The URIs are relative to the archive root.
+    static func encryptedPaths(in data: Data) -> Set<String> {
+        let delegate = Delegate()
+        let parser = XMLParser(data: data)
+        parser.delegate = delegate
+        parser.shouldProcessNamespaces = true
+        parser.parse()
+        return delegate.paths
+    }
+
+    private final class Delegate: NSObject, XMLParserDelegate {
+        var paths = Set<String>()
+
+        func parser(
+            _ parser: XMLParser,
+            didStartElement elementName: String,
+            namespaceURI: String?,
+            qualifiedName: String?,
+            attributes: [String: String]
+        ) {
+            guard elementName == "CipherReference", let uri = attributes["URI"] else { return }
+            paths.insert(EPUBDocument.archivePath(uri.removingPercentEncoding ?? uri, relativeTo: ""))
         }
     }
 }
@@ -465,7 +522,9 @@ enum NavigationParser {
                 collecting = true
                 text = ""
             case "content":
-                guard let src = attributes["src"], let title = label else { return }
+                // Only inside a `navPoint`: the `pageList` and `navList`
+                // that follow the map have `content` elements of their own.
+                guard depth >= 0, let src = attributes["src"], let title = label else { return }
                 let target = NavigationParser.resolve(src, base: base)
                 chapters.append(EPUBDocument.Chapter(
                     title: title,
@@ -495,6 +554,7 @@ enum NavigationParser {
                 if label == nil, !value.isEmpty { label = value }
             case "navPoint":
                 depth -= 1
+                label = nil
             default:
                 break
             }
