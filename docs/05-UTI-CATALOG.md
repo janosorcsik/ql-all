@@ -396,8 +396,11 @@ Listázni még: `public.srt`, `cz.wz.zuggy.subrip`, `com.firecore.fileformat.srt
   Hiányzik belőle: `cbz`, `cbr` → **nekünk hozzá kell adni**.
 - ⚠️ `dmg` → `com.apple.disk-image-udif`: **NE claimeld**, a libarchive nem tud HFS+/APFS
   disk image-et olvasni. Csak a `.cdr` (`com.apple.disk-image-cdr`) megy.
-- ⚠️ macOS-en nem működő formátumok (a rendszer libarchive külső binárist hívna):
-  `.lrz`, `.lz4`, `.zst`.
+- ⚠️ macOS-en nem működő tömörítések (a rendszer libarchive külső binárist hívna, ami a
+  sandboxban nincs): `.lrz`, `.lz4`, `.zst`, `.lzo`, `.grz`. 2026-11-10 óta a `LibArchive.swift`
+  csak a folyamaton belüli szűrőket engedi (bzip2, compress, gzip, lzip, lzma, xz, rpm), a
+  fentieket pedig az első bájtokból felismeri és érthető üzenettel utasítja el — ez a claimelt
+  `.tzst`-re is igaz. A formátumlista is explicit: `mtree` és `warc` nincs benne.
 
 ### 7. EPUB
 

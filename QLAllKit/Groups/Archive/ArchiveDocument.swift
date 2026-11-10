@@ -63,7 +63,13 @@ public struct ArchiveDocument: Sendable {
     /// and the tree keeps a string per directory.
     static let maxDepth = 64
     static let maxPathBytes = 1024
+    /// Rows the tree builds, synthesised folders included. A real archive
+    /// has fewer folders than files; a crafted one puts each entry under
+    /// dozens of its own, and every folder is a node and an index entry.
+    static let rowLimit = 2 * entryLimit
 
+    /// How many of the listed entries made it into `roots`.
+    public let shownEntryCount: Int
     public private(set) var isTruncated: Bool
     /// A damaged header ended the listing early.
     public let isDamaged: Bool
@@ -92,11 +98,11 @@ public struct ArchiveDocument: Sendable {
         var symlinks = 0
         var bytes: Int64 = 0
         for entry in entries {
-            if entry.isSymlink { symlinks += 1 }
             if entry.isDirectory {
                 directories += 1
             } else {
-                files += 1
+                // A link is a link, not a file as well.
+                if entry.isSymlink { symlinks += 1 } else { files += 1 }
                 if entry.size > 0 { bytes = bytes.saturatingAdd(entry.size) }
             }
         }
@@ -105,7 +111,8 @@ public struct ArchiveDocument: Sendable {
         symlinkCount = symlinks
         uncompressedSize = bytes
         format = Self.formatName(for: url)
-        roots = Self.buildTree(from: entries)
+        (roots, shownEntryCount) = Self.buildTree(from: entries)
+        if shownEntryCount < entries.count { isTruncated = true }
     }
 
     /// Turns the flat path list into a tree.
@@ -113,7 +120,7 @@ public struct ArchiveDocument: Sendable {
     /// Intermediate directories are synthesised: plenty of archives list
     /// `src/main.c` without ever listing `src/`, and a tree that only shows
     /// what the writer happened to record is a confusing tree.
-    private static func buildTree(from entries: [LibArchive.Entry]) -> [Node] {
+    private static func buildTree(from entries: [LibArchive.Entry]) -> (roots: [Node], shown: Int) {
         let root = Node(name: "", path: "", isDirectory: true)
         var index: [String: Node] = ["": root]
 
@@ -129,20 +136,35 @@ public struct ArchiveDocument: Sendable {
             return node
         }
 
-        for entry in entries {
+        var rows = 0
+        var shown = entries.count
+        for (offset, entry) in entries.enumerated() {
             // Archives write `./foo` and trailing slashes inconsistently.
             var path = Self.bounded(entry.path)
             while path.hasPrefix("./") { path.removeFirst(2) }
             while path.hasSuffix("/") { path.removeLast() }
             guard !path.isEmpty, path != "." else { continue }
 
+            let slash = path.lastIndex(of: "/")
+            let parentPath = slash.map { String(path[path.startIndex..<$0]) } ?? ""
+            // Count the rows this entry would add before adding any.
+            var missing = entry.isDirectory ? 0 : 1
+            var ancestor = Substring(entry.isDirectory ? path : parentPath)
+            while index[String(ancestor)] == nil {
+                missing += 1
+                ancestor = ancestor.lastIndex(of: "/").map { ancestor[..<$0] } ?? ""
+            }
+            guard rows + missing <= rowLimit else {
+                shown = offset
+                break
+            }
+            rows += missing
+
             if entry.isDirectory {
                 _ = directory(at: path)
                 continue
             }
 
-            let slash = path.lastIndex(of: "/")
-            let parentPath = slash.map { String(path[path.startIndex..<$0]) } ?? ""
             let name = slash.map { String(path[path.index(after: $0)...]) } ?? path
             let node = Node(name: name, path: path, isDirectory: false,
                             size: max(0, entry.size), modified: entry.modified,
@@ -152,7 +174,7 @@ public struct ArchiveDocument: Sendable {
 
         accumulate(root)
         sort(root)
-        return root.children
+        return (root.children, shown)
     }
 
     /// Rolls file sizes up into their directories, depth first.
@@ -246,13 +268,15 @@ public extension ArchiveDocument {
             if saved > 0 { parts.append("\(saved)% smaller") }
         }
         if isDamaged {
-            parts.append("damaged after \(Human.count(fileCount + directoryCount, "entry", plural: "entries"))")
+            parts.append("damaged after \(Human.count(entryCount, "entry", plural: "entries"))")
         } else if isTruncated {
-            parts.append("showing the first \(Human.count(fileCount + directoryCount, "entry", plural: "entries"))")
+            parts.append("showing the first \(Human.count(shownEntryCount, "entry", plural: "entries"))")
         }
 
         return Human.fields(parts)
     }
+
+    private var entryCount: Int { fileCount + directoryCount + symlinkCount }
 
     static func bytes(_ value: Int64) -> String {
         guard value > 0 else { return "—" }
