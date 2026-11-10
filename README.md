@@ -76,6 +76,9 @@ Quick Look extension, which claims `.torrent` too.
 - **`.ts` is not claimed as video.** macOS maps it to MPEG-TS, but it is far
   more often TypeScript. The video preview sniffs the sync bytes instead
   (`TransportStreamGuard`).
+- **An exported UTI is keyed on the extension alone.** Declaring `.mod` as
+  MPEG video turned every `go.mod` into a video, so it is no longer declared.
+  Check what else uses an extension before adding it to `App/Info.plist`.
 - **Parse off the main actor.** Renderers build documents through
   `parseOffMain`. Every parser reads files someone else wrote, so every
   size, count and offset from a file is bounded or clamped.

@@ -77,7 +77,7 @@ a közvetlen claim gyakran nyer, és akkor nem kell saját UTI-t deklarálni.
 
 | Csoport | Helyzet |
 |---|---|
-| **Video** | 15 kiterjesztés saját UTI-val ✅ (`mkv mk3d divx m1v vob mod m2t nsv nuv wtv y4m amv vro tod rec`), 23 rendszer-UTI-s ❌ (`mp4 mov m4v avi webm wmv flv rm mpg ogv mxf 3gp m2ts…`). Preview mindegyiken megy (a preview appex `public.movie`-ot is claimel), thumbnail csak a 15-ön. |
+| **Video** | 14 kiterjesztés saját UTI-val ✅ (`mkv mk3d divx m1v vob m2t nsv nuv wtv y4m amv vro tod rec`; a `mod` 2026-11-10-én kikerült, mert a `go.mod`-ot is videónak vette — 99 ISSUE-4), 23 rendszer-UTI-s ❌ (`mp4 mov m4v avi webm wmv flv rm mpg ogv mxf 3gp m2ts…`). Preview mindegyiken megy (a preview appex `public.movie`-ot is claimel), thumbnail csak a 14-en. |
 | **Code** | ✅ **Megoldva, preview-ra nem is kellett trükk.** A 116 UTI-s claim (benne `public.source-code`, `public.plain-text`, `public.text`, `public.data`, `public.json`, `public.yaml`, `org.iso.sql`, `public.log`) **nyer**. A `dyn.*`-os kiterjesztésekre (`go rs cs kt scala lua ex hs zig sol svelte vue astro scss conf env tf nix graphql wasm gradle csproj podspec…) 33 saját `public.data`-only UTI. Thumbnail nincs (§0.2 a 06-ban). |
 | **Markdown** | ✅ **Megoldva.** A `net.daringfireball.markdown` közvetlen claimje nyer (mérve). A `dyn.*`-os `mdown mdwn mkd mkdn mdx rmd qmd`-re 5 saját UTI. |
 | **Subtitle** | ✅ **Megoldva.** 6 saját UTI (`srt ass/ssa sub sbv lrc ttml`) — mind elnyerve. A `.vtt` (`org.w3.webvtt`, Apple core) nem vehető át, de közvetlen claimmel **nyer**, mert csak `public.text`-re conformál. |

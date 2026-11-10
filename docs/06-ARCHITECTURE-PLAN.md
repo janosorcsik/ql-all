@@ -748,7 +748,7 @@ Mért render-idők (`qlmanage -p`, illetve `make finder-test`):
 | `.ts` ütközés (TypeScript vs MPEG-2 TS) | Tartalom-szimattal kezelve, nem UTI-val. |
 | Ha két extension ugyanazt a UTI-t claimeli **ugyanazon a ponton**, a győztes nemdeterminisztikus | Platform-korlát. Ezért kellett a konkurens Unfold/QuickNFO appexeket kikapcsolni. |
 | **Nincs thumbnail** a Subtitle / Markdown / Code / Archive / EPUB csoportnál | §0.2 — vagy nincs értelme, vagy (EPUB) az Apple Books már megcsinálja. |
-| **A `.mp4`/`.mov`/`.avi`/`.webm`/`.wmv`… nem kap tőlünk sem previewt, sem thumbnailt** | ISSUE-4/5: ezekre a macOS-nek beépített UTI-ja van, amit a legacy `Movie.qlgenerator` és az Apple `AudiovisualThumbnailExtension` birtokol. Csak a 15 saját-UTI-s konténer a miénk (`.mkv`, `.mk3d`, `.divx`, `.vob`…). |
+| **A `.mp4`/`.mov`/`.avi`/`.webm`/`.wmv`… nem kap tőlünk sem previewt, sem thumbnailt** | ISSUE-4/5: ezekre a macOS-nek beépített UTI-ja van, amit a legacy `Movie.qlgenerator` és az Apple `AudiovisualThumbnailExtension` birtokol. Csak a 14 saját-UTI-s konténer a miénk (`.mkv`, `.mk3d`, `.divx`, `.vob`…). |
 | Egy saját exported UTI **elveszíti a szemantikus umbrellát** (`public.movie`, `public.plain-text`) | Ez az ár a thumbnailért. Következmény: Spotlight `kMDItemContentTypeTree`, Finder „Kind", esetleg default-app reset. |
 | Nincs `.smi` / `.sami` / `.idx` felirat, nincs `.fb2` | A SwiftSubtitles-nek nincs codere rájuk; az fb2 harmadik feles UTI alatt van. |
 | ~~Nincs Spotlight / metadata importer~~ | **Revideálva 2026-07-27**: a Video csoport kapott egyet (§5.8), mert a Finder „Show item info" sora csak onnan táplálkozik. A többi csoportnál továbbra sincs. |

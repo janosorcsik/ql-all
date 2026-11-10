@@ -103,7 +103,7 @@
 		  ⚠️ MEASURED LIMIT (docs/99 ISSUE-4): a third-party exported type
 		  CANNOT take over an extension for which macOS already ships a
 		  built-in UTI. Only these actually resolve to us:
-		    mkv mk3d divx m1v vob mod m2t nsv nuv wtv y4m amv vro tod rec
+		    mkv mk3d divx m1v vob m2t nsv nuv wtv y4m amv vro tod rec
 		  These stay on the system type no matter what we declare, so their
 		  thumbnail belongs to Apple's AudiovisualThumbnailExtension:
 		    webm avi mp4 m4v mov qt wmv asf flv f4v rm rmvb mpg mpeg mpe
@@ -133,6 +133,12 @@
 		  genuine .ts via public.mpeg-2-transport-stream and sniffs the
 		  188-byte sync pattern (TransportStreamGuard); the thumbnail
 		  extension deliberately does not claim that type (see its plist).
+
+		  ⚠️ `.mod` is deliberately NOT here either (it used to be, under
+		  video.mpeg, for JVC camcorder files). An exported type is keyed on
+		  the extension alone, so it turned every `go.mod` into "MPEG Video":
+		  no preview, a video Kind in Finder. Undeclared, `.mod` falls to the
+		  Code group's public.data catch-all and is shown as text.
 		  ===================================================================
 		-->
 		<dict>
@@ -285,7 +291,6 @@
 					<string>m1v</string>
 					<string>m2v</string>
 					<string>vob</string>
-					<string>mod</string>
 				</array>
 			</dict>
 		</dict>

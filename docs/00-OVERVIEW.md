@@ -24,7 +24,7 @@ Egy saját, modern macOS QuickLook csomag, ami:
 
 | # | Csoport | Formátumok | Preview | Thumbnail |
 |---|---|---|:---:|:---:|
-| 1 | **Video** | mkv, mp4, mov, avi, webm, wmv, flv… | ✅ | ✅ csak a 15 saját-UTI-s konténerre (`mkv mk3d divx m1v vob mod m2t nsv nuv wtv y4m amv vro tod rec`) |
+| 1 | **Video** | mkv, mp4, mov, avi, webm, wmv, flv… | ✅ | ✅ csak a 14 saját-UTI-s konténerre (`mkv mk3d divx m1v vob m2t nsv nuv wtv y4m amv vro tod rec`) |
 | 2 | **Markdown** | md, markdown, mdx, rmd, qmd, mkd, mdown, mdwn, mkdn | ✅ | ❌ |
 | 3 | **Code** | ~200 kiterjesztés + config (json, yaml, toml, plist…) + `Makefile`/`.env` + SQL + LOG | ✅ | ❌ |
 | 4 | **NFO** | nfo, diz | ✅ | ✅ (az ASCII art képként) |
