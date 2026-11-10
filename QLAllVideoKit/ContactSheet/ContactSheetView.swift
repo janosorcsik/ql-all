@@ -25,7 +25,9 @@ public final class ContactSheetView: NSView {
     private var loadTask: Task<Void, Never>?
     private var stageTask: Task<Void, Never>?
     private var stageCache: [(index: Int, image: CGImage)] = []
+    private var stageIndex: Int?
     private var hasSelection = false
+    private var didReportNoFrames = false
 
     // Layout constants, in points. The default strip width is
     // QuickLookVideo's: 170 pt tiles, 160 pt image plus a 10 pt gutter. The
@@ -45,8 +47,8 @@ public final class ContactSheetView: NSView {
     public init(url: URL, header: ContactSheetLoader.Header) {
         self.header = header
         self.url = url
-        var items: [Item] = header.plan.slots.enumerated().map { index, slot in
-            Item(caption: Self.caption(for: slot, index: index, plan: header.plan), image: nil)
+        var items: [Item] = header.plan.slots.map { slot in
+            Item(caption: Self.caption(for: slot), image: nil)
         }
         if let cover = header.coverArt {
             items.insert(Item(caption: "Cover", image: cover), at: 0)
@@ -76,10 +78,15 @@ public final class ContactSheetView: NSView {
     /// until the sheet is actually shown, and a sheet whose decode was
     /// cancelled when the panel went away picks up where it stopped.
     public func resume() {
-        guard loadTask == nil else { return }
-        let missing = items.indices.filter { items[$0].image == nil }.map { $0 - slotOffset }
-        guard !missing.isEmpty else { return }
-        startLoading(slots: Set(missing))
+        if loadTask == nil {
+            let missing = items.indices.filter { items[$0].image == nil }.map { $0 - slotOffset }
+            if !missing.isEmpty { startLoading(slots: Set(missing)) }
+        }
+        // `cancel()` also dropped the sharp decode of the frame on the stage;
+        // without this the stage keeps the soft strip tile for good.
+        if stageTask == nil, let stageIndex, !stageCache.contains(where: { $0.index == stageIndex }) {
+            showOnStage(stageIndex)
+        }
     }
 
     /// Stops decoding. Call when the panel goes away; the view may outlive it.
@@ -110,7 +117,7 @@ public final class ContactSheetView: NSView {
         var parts = header.document.videoSummaryFields
         let audio = header.document.audioSummaryFields
         if !audio.isEmpty { parts.append(audio.joined(separator: " · ")) }
-        if header.plan.fromChapters { parts.append(Human.count(header.plan.slots.count, "chapter")) }
+        if header.plan.fromChapters { parts.append(Human.count(header.plan.chapterCount, "chapter")) }
 
         let bar = MaterialBar(theme: .asciiArt)
         bar.appearance = NSAppearance(named: .darkAqua)
@@ -128,7 +135,13 @@ public final class ContactSheetView: NSView {
         super.layout()
         if !didPlaceDivider, split.bounds.width > 400 {
             didPlaceDivider = true
-            PaneMemory.restore(split, key: "video.strip", range: Self.stripRange, fallback: Self.stripWidth)
+            if items.count > 1 {
+                PaneMemory.restore(split, key: "video.strip", range: Self.stripRange, fallback: Self.stripWidth)
+            } else {
+                // A single picture has no strip; restoring the remembered
+                // width here would open the one `init` could not yet collapse.
+                split.setPosition(0, ofDividerAt: 0)
+            }
         }
     }
 
@@ -219,9 +232,11 @@ public final class ContactSheetView: NSView {
                 delivered += 1
             }
             guard !Task.isCancelled, let self else { return }
-            if isFirstRun, delivered == 0, self.header.coverArt == nil {
+            if isFirstRun, delivered == 0, self.header.coverArt == nil, !self.didReportNoFrames {
                 // Every seek failed: a broken index or a codec this build does
                 // not carry. Say so instead of leaving a grid of grey boxes.
+                // Once: every hide and show of the panel is a "first run" again.
+                self.didReportNoFrames = true
                 self.summaryLabel?.stringValue += "  ·  no decodable frames"
             }
             self.updateStripVisibility()
@@ -252,10 +267,12 @@ public final class ContactSheetView: NSView {
         showOnStage(index)
     }
 
-    /// Widest stage picture worth decoding: a 1280 pt stage on a Retina screen.
-    /// Wider sources are scaled down inside `sws_scale`, so a 4K frame costs
-    /// 11 MB, not 33.
+    /// Largest stage picture worth decoding: a 1280 pt stage on a Retina screen.
+    /// Larger sources are scaled down inside `sws_scale`, so a 4K frame costs
+    /// 11 MB, not 33. The height cap is what bounds a portrait 2160×3840 clip,
+    /// which the width alone would let through whole.
     private nonisolated static let stageMaxWidth = 2560
+    private nonisolated static let stageMaxHeight = 1600
     private static let stageCacheLimit = 3
 
     private var isHDR: Bool { header.document.isHDR || header.document.isDolbyVision }
@@ -267,6 +284,7 @@ public final class ContactSheetView: NSView {
         stageTask?.cancel()
         stageTask = nil
         guard items.indices.contains(index) else { return }
+        stageIndex = index
 
         if let cached = stageCache.first(where: { $0.index == index }) {
             setStage(cached.image)
@@ -300,7 +318,7 @@ public final class ContactSheetView: NSView {
     @concurrent
     private nonisolated static func decodeStage(url: URL, time: Double) async -> CGImage? {
         guard let file = try? MediaFile(url: url) else { return nil }
-        return file.frame(at: time, maxWidth: stageMaxWidth,
+        return file.frame(at: time, maxWidth: stageMaxWidth, maxHeight: stageMaxHeight,
                           deadline: ContinuousClock.now + .seconds(4))
     }
 
@@ -335,10 +353,10 @@ public final class ContactSheetView: NSView {
 
     // MARK: Captions
 
-    private static func caption(for slot: ContactSheetPlan.Slot, index: Int, plan: ContactSheetPlan) -> String {
+    private static func caption(for slot: ContactSheetPlan.Slot) -> String {
         let time = VideoDocument.timecode(slot.time)
         if let title = slot.title, !title.isEmpty { return "\(time)  \(title)" }
-        if plan.fromChapters { return "\(time)  Chapter \(index + 1)" }
+        if let number = slot.chapterNumber { return "\(time)  Chapter \(number)" }
         return time
     }
 }
@@ -349,7 +367,11 @@ extension ContactSheetView: NSSplitViewDelegate {
     public func splitViewDidResizeSubviews(_ notification: Notification) {
         let width = stripScroll.bounds.width
         fitTiles(toStripWidth: width)
-        if didPlaceDivider { PaneMemory.remember(width, for: "video.strip") }
+        // A collapsed strip is not a width the user chose: a one-frame video
+        // would otherwise overwrite the dragged width with zero.
+        if didPlaceDivider, !split.isSubviewCollapsed(stripScroll), width >= Self.stripRange.lowerBound {
+            PaneMemory.remember(width, for: "video.strip")
+        }
     }
 
     public func splitView(_ splitView: NSSplitView, canCollapseSubview subview: NSView) -> Bool {

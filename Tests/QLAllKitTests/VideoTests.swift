@@ -47,6 +47,22 @@ import Testing
         #expect(VideoDocument.timecode(9e18) == "--:--")
         #expect(VideoDocument.timecode(271) == "4:31")
     }
+
+    @Test func thinnedChaptersKeepTheirOwnNumbers() {
+        let chapters = (0..<30).map { VideoChapter(start: Double($0) * 60, end: Double($0 + 1) * 60, title: "") }
+        let plan = ContactSheetPlan.make(duration: 1_800, chapters: chapters)
+        #expect(plan.fromChapters)
+        #expect(plan.chapterCount == 30)
+        #expect(plan.slots.map(\.chapterNumber) == [1, 3, 6, 8, 11, 13, 16, 18, 21, 23, 26, 28])
+        // Three seconds into the chapter, past the title card.
+        #expect(plan.slots[1].time == 123)
+    }
+
+    @Test func evenSpreadHasNoChapterNumbers() {
+        let plan = ContactSheetPlan.make(duration: 7_200, chapters: [])
+        #expect(plan.chapterCount == 0)
+        #expect(plan.slots.allSatisfy { $0.chapterNumber == nil })
+    }
 }
 
 @Suite struct ThumbnailGeometryTests {

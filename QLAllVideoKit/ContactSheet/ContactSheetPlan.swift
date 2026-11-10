@@ -9,10 +9,17 @@ public struct ContactSheetPlan: Sendable, Equatable {
         public let time: Double
         /// Chapter title, when the slot comes from a chapter marker.
         public let title: String?
+        /// The chapter's own 1-based number, when the slot comes from a
+        /// chapter marker. Not the slot's position: thinning 30 chapters to
+        /// twelve keeps chapters 1, 3, 6…, and that is what they are called.
+        public let chapterNumber: Int?
     }
 
     public let slots: [Slot]
     public let fromChapters: Bool
+    /// How many chapters the file has, which is more than `slots.count` once
+    /// they were thinned. Zero when the plan is an even spread.
+    public let chapterCount: Int
 
     /// Ceiling on frames. QuickLookVideo uses 12: a sidebar of twelve is a
     /// glance, and twelve seeks stay quick.
@@ -39,13 +46,13 @@ public struct ContactSheetPlan: Sendable, Equatable {
         let count = evenCount(duration: duration)
 
         if usable.count >= max(2, count) {
-            let picked = thin(usable, to: maximumSlots)
-            let slots = picked.map { chapter -> Slot in
+            let slots = thin(count: usable.count, to: maximumSlots).map { index -> Slot in
+                let chapter = usable[index]
                 let length = max(0, chapter.end - chapter.start)
                 let nudge = min(3, length * 0.25)
-                return Slot(time: chapter.start + nudge, title: chapter.title)
+                return Slot(time: chapter.start + nudge, title: chapter.title, chapterNumber: index + 1)
             }
-            return ContactSheetPlan(slots: slots, fromChapters: true)
+            return ContactSheetPlan(slots: slots, fromChapters: true, chapterCount: usable.count)
         }
 
         let slots = (0..<count).map { index -> Slot in
@@ -58,9 +65,9 @@ public struct ContactSheetPlan: Sendable, Equatable {
             // The few chapters there are still name the frame that falls
             // inside them; the view shows a title whenever a slot has one.
             let chapter = usable.last { $0.start <= time }
-            return Slot(time: time, title: chapter?.title)
+            return Slot(time: time, title: chapter?.title, chapterNumber: nil)
         }
-        return ContactSheetPlan(slots: slots, fromChapters: false)
+        return ContactSheetPlan(slots: slots, fromChapters: false, chapterCount: 0)
     }
 
     /// One frame per minute minus one, at most twelve, at least one.
@@ -70,10 +77,12 @@ public struct ContactSheetPlan: Sendable, Equatable {
         return min(maximumSlots, max(1, Int(duration / 60) - 1))
     }
 
-    /// Keeps every Nth chapter so the count fits, always including the first.
-    static func thin(_ chapters: [VideoChapter], to limit: Int) -> [VideoChapter] {
-        guard chapters.count > limit else { return chapters }
-        let step = Double(chapters.count) / Double(limit)
-        return (0..<limit).map { chapters[Int(Double($0) * step)] }
+    /// Indices of every Nth chapter so the count fits, always including the
+    /// first. Indices rather than chapters, so a kept chapter still knows
+    /// which one it is.
+    static func thin(count: Int, to limit: Int) -> [Int] {
+        guard count > limit else { return Array(0..<count) }
+        let step = Double(count) / Double(limit)
+        return (0..<limit).map { Int(Double($0) * step) }
     }
 }
