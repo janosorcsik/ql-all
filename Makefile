@@ -49,11 +49,11 @@ RESOLVED_IN_PROJ := $(XCODEPROJ)/project.xcworkspace/xcshareddata/swiftpm/Packag
 ## Scripts/build-ffmpeg.sh -> Vendor/FFmpeg/{include,lib}, both gitignored.
 ## Prereqs: brew install nasm meson ninja pkg-config
 FFMPEG_LIBS := Vendor/FFmpeg/lib
-## The versions build-ffmpeg.sh pins; bootstrap rebuilds when the stamp the
-## last build left behind names different ones.
-FFMPEG_WANT := $(shell awk -F'"' '/^FFMPEG_VERSION=/ {f=$$2} /^DAV1D_VERSION=/ {d=$$2} END {print "ffmpeg-" f " dav1d-" d}' Scripts/build-ffmpeg.sh)
+## The versions and build revision build-ffmpeg.sh pins; bootstrap rebuilds
+## when the stamp the last build left behind names different ones.
+FFMPEG_WANT := $(shell awk -F'"' '/^FFMPEG_VERSION=/ {f=$$2} /^DAV1D_VERSION=/ {d=$$2} /^BUILD_REVISION=/ {r=$$2} END {print "ffmpeg-" f " dav1d-" d " r" r}' Scripts/build-ffmpeg.sh)
 
-bootstrap: ## Build the project's FFmpeg (once per machine, again after a version bump)
+bootstrap: ## Build the project's FFmpeg (once per machine, again after a version or flag change)
 	@if [ -f "$(FFMPEG_LIBS)/libavcodec.a" ] && [ "$$(cat "$(FFMPEG_LIBS)/VERSION" 2>/dev/null)" = "$(FFMPEG_WANT)" ]; then \
 	  echo "==> FFmpeg already built ($(FFMPEG_WANT))"; else ./Scripts/build-ffmpeg.sh; fi
 
