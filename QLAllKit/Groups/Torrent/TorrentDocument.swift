@@ -31,9 +31,21 @@ public struct TorrentDocument: Sendable {
 
     static let sizeLimit = 8 * 1024 * 1024 // .torrent files are small; 8 MB is generous headroom
 
+    /// Files the outline shows, as `ArchiveDocument.entryLimit`: a torrent
+    /// can declare hundreds of thousands, and past this the outline stops
+    /// being useful. The header counts all of them and says where it stopped.
+    public static let fileLimit = 20_000
+    /// Rows the tree builds, folders included. A real tree has fewer folders
+    /// than files; a crafted one puts each file under dozens of its own, and
+    /// every folder is a node and an index entry.
+    static let rowLimit = 2 * fileLimit
+
     public let roots: [Node]
     public let metadata: TorrentMetadata
     public let magnetLink: String
+    /// How many of `metadata.fileCount` files made it into `roots`.
+    public let shownFileCount: Int
+    public var isTruncated: Bool { shownFileCount < metadata.fileCount }
 
     public init(url: URL) throws {
         let data = try TextFileReader.data(at: url, limit: Self.sizeLimit)
@@ -49,15 +61,17 @@ public struct TorrentDocument: Sendable {
         guard !parsed.files.isEmpty else { throw QLAllError.empty }
 
         self.metadata = parsed
-        self.roots = Self.buildTree(from: parsed.files, isMultiFile: parsed.isMultiFile, rootName: parsed.name)
+        (self.roots, self.shownFileCount) = Self.buildTree(from: parsed.files, isMultiFile: parsed.isMultiFile,
+                                                           rootName: parsed.name)
         self.magnetLink = Self.buildMagnetLink(metadata: parsed)
     }
 
-    private static func buildTree(from files: [TorrentFileEntry], isMultiFile: Bool, rootName: String) -> [Node] {
+    private static func buildTree(from files: [TorrentFileEntry], isMultiFile: Bool,
+                                  rootName: String) -> (roots: [Node], shown: Int) {
         // Single-file torrents have exactly one leaf, no synthetic root needed.
         guard isMultiFile else {
-            guard let only = files.first else { return [] }
-            return [Node(name: only.path, path: only.path, isDirectory: false, size: only.size, pieceCount: only.pieceCount)]
+            guard let only = files.first else { return ([], 0) }
+            return ([Node(name: only.path, path: only.path, isDirectory: false, size: only.size, pieceCount: only.pieceCount)], 1)
         }
 
         let synthesizedRoot = Node(name: rootName, path: "", isDirectory: true, size: 0, pieceCount: 0)
@@ -73,10 +87,22 @@ public struct TorrentDocument: Sendable {
             return node
         }
 
+        var rows = 0
+        var shown = 0
         for file in files {
             let components = file.path.split(separator: "/").map(String.init)
             guard let leafName = components.last else { continue }
             let parentPath = components.dropLast().joined(separator: "/")
+            // Count the folders this file would add before adding any.
+            var missing = 0
+            var ancestor = Substring(parentPath)
+            while index[String(ancestor)] == nil {
+                missing += 1
+                ancestor = ancestor.lastIndex(of: "/").map { ancestor[..<$0] } ?? ""
+            }
+            guard rows + missing + 1 <= rowLimit else { break }
+            rows += missing + 1
+            shown += 1
             let leaf = Node(name: leafName, path: file.path, isDirectory: false, size: file.size, pieceCount: file.pieceCount)
             directory(at: parentPath).children.append(leaf)
         }
@@ -98,11 +124,13 @@ public struct TorrentDocument: Sendable {
         }
         sort(synthesizedRoot)
 
-        return synthesizedRoot.children
+        return (synthesizedRoot.children, shown)
     }
 
     private static func buildMagnetLink(metadata: TorrentMetadata) -> String {
-        var link = "magnet:?xt=urn:btih:\(metadata.infoHash)"
+        // v2 hashes are multihashes: `1220` announces 32 bytes of SHA-256.
+        var link = metadata.isV2Only
+            ? "magnet:?xt=urn:btmh:1220\(metadata.infoHash)" : "magnet:?xt=urn:btih:\(metadata.infoHash)"
         if let encodedName = metadata.name.addingPercentEncoding(withAllowedCharacters: .urlQueryValueAllowed) {
             link += "&dn=\(encodedName)"
         }
@@ -131,13 +159,16 @@ public extension TorrentDocument {
     /// "3 files · 4.2 GB · 1 MiB pieces · private"
     var summary: String {
         var parts: [String] = []
-        parts.append(Human.count(metadata.files.count, "file"))
+        parts.append(Human.count(metadata.fileCount, "file"))
         parts.append(Self.bytes(metadata.totalSize))
         if let pieceLength = metadata.pieceLength {
             parts.append("\(Self.bytes(pieceLength)) pieces")
         }
         if metadata.isPrivate {
             parts.append("private tracker")
+        }
+        if isTruncated {
+            parts.append("showing the first \(Human.count(shownFileCount, "file"))")
         }
         return Human.fields(parts)
     }

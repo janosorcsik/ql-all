@@ -31,6 +31,7 @@ enum BencodeError: Error, LocalizedError {
     case dictionaryKeyNotAString
     case extraBytesAfterRoot
     case nestedTooDeeply
+    case tooManyElements
 
     var errorDescription: String? {
         switch self {
@@ -41,6 +42,7 @@ enum BencodeError: Error, LocalizedError {
         case .dictionaryKeyNotAString: return "Bencode dictionary key was not a byte string."
         case .extraBytesAfterRoot: return "Trailing bytes after the root bencode value."
         case .nestedTooDeeply: return "Bencode structure nested too deeply."
+        case .tooManyElements: return "Bencode data has too many elements."
         }
     }
 }
@@ -49,10 +51,18 @@ struct BencodeDecoder {
     private let bytes: [UInt8]
     private var cursor: Int = 0
     private var depth: Int = 0
+    private var nodes: Int = 0
 
     /// Real torrents nest 3–4 levels. A hostile file could nest thousands of
     /// `l`/`d` openers and blow the stack inside a sandboxed extension.
     private static let maxDepth = 64
+
+    /// Values the decoder will build. Each costs some 40 bytes of memory
+    /// however little it takes on disk (`le` is two bytes), so the file size
+    /// limit alone does not bound what a file decodes to. The densest real
+    /// structure, a flat list of one-letter files, is a value per six bytes:
+    /// 1.4 million in a torrent at `TorrentDocument.sizeLimit`.
+    private static let maxNodes = 2_000_000
 
     init(data: Data) {
         self.bytes = [UInt8](data)
@@ -69,6 +79,8 @@ struct BencodeDecoder {
 
     private mutating func decodeNode() throws -> BencodeNode {
         guard cursor < bytes.count else { throw BencodeError.truncated }
+        nodes += 1
+        guard nodes <= Self.maxNodes else { throw BencodeError.tooManyElements }
         let start = cursor
         switch bytes[cursor] {
         case UInt8(ascii: "i"):
@@ -92,6 +104,7 @@ struct BencodeDecoder {
                 guard case .string(let keyData) = keyNode.value else {
                     throw BencodeError.dictionaryKeyNotAString
                 }
+                nodes -= 1 // a key is kept as its bytes, not as a node
                 let valueNode = try decodeNode()
                 pairs.append((key: keyData, value: valueNode))
             }

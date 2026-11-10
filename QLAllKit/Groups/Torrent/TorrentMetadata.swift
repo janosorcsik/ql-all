@@ -24,8 +24,13 @@ public struct TorrentMetadata: Sendable {
     public let createdBy: String?
     public let creationDate: Date?
     public let trackers: [String]
+    /// The first `TorrentDocument.fileLimit` files; `fileCount` and
+    /// `totalSize` cover all of them.
     public let files: [TorrentFileEntry]
+    public let fileCount: Int
     public let isMultiFile: Bool
+    /// BitTorrent v2 with no v1 file list: `infoHash` is the SHA-256 one.
+    public let isV2Only: Bool
 }
 
 enum TorrentParseError: Error, LocalizedError {
