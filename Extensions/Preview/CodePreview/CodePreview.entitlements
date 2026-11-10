@@ -11,7 +11,5 @@
 	<true/>
 	<key>com.apple.security.files.downloads.read-only</key>
 	<true/>
-	<key>com.apple.security.assets.movies.read-only</key>
-	<true/>
 </dict>
 </plist>

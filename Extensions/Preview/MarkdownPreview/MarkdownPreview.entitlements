@@ -11,8 +11,6 @@
 	<true/>
 	<key>com.apple.security.files.downloads.read-only</key>
 	<true/>
-	<key>com.apple.security.assets.movies.read-only</key>
-	<true/>
 	<!-- Quick Look only extends the grant to the .md itself, so a README's
 	     relative images (`![](img/a.png)`) are denied without this. Read-only,
 	     and still no network, so a document can show a local image but not
