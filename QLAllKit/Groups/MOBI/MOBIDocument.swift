@@ -50,6 +50,22 @@ public struct MOBIDocument: Sendable {
     /// memory the way a 64 MB+ limit would for the Code group's plain text.
     public static let sizeLimit = 128 * 1024 * 1024
 
+    /// Most decompressed text kept. The header's `textLength` is only a
+    /// claim, and PalmDOC expands fivefold; a complete-works omnibus is
+    /// around 10 MB of markup.
+    static let textLimit = 32 * 1024 * 1024
+    /// EXTH records walked, authors kept, and the longest title or metadata
+    /// value decoded. A real book has a few dozen records of a few hundred
+    /// bytes; a crafted header can declare millions of either.
+    static let exthRecordLimit = 1024
+    static let authorLimit = 64
+    static let metadataLimit = 64 * 1024
+    /// Largest cover record copied out. Covers are a few megabytes at most.
+    static let coverLimit = 32 * 1024 * 1024
+    /// A UTF-8 book is repaired rather than re-read as Windows-1252 while
+    /// fewer than one byte sequence in this many is invalid.
+    static let repairableDamage = 256
+
     /// `includeText: false` skips decompressing the book, for callers that
     /// only want the metadata and cover (the thumbnail).
     public init(url: URL, includeText: Bool = true) throws {
@@ -108,19 +124,20 @@ public struct MOBIDocument: Sendable {
         var publishedDate: String?
         var firstImageIndex = -1
         var coverIndexFromEXTH: Int?
-        var textEncoding: UInt32 = 65001 // UTF-8, the common case, until proven otherwise
+        var textEncoding: UInt32? // only a MOBI header declares one
 
         if mobiStart + 4 <= data.count,
            data.subdata(in: mobiStart..<mobiStart + 4) == Data("MOBI".utf8),
            let headerLength = data.be32(at: mobiStart + 4)
         {
-            textEncoding = data.be32(at: mobiStart + 12) ?? 65001
+            textEncoding = data.be32(at: mobiStart + 12)
             let fullNameOffset = data.be32(at: mobiStart + 0x44).map(Int.init)
             let fullNameLength = data.be32(at: mobiStart + 0x48).map(Int.init)
             firstImageIndex = data.be32(at: mobiStart + 0x5C).map(Int.init) ?? -1
             let exthFlags = data.be32(at: mobiStart + 0x70) ?? 0
 
-            if let fnOffset = fullNameOffset, let fnLength = fullNameLength, fnLength > 0 {
+            if let fnOffset = fullNameOffset, let fnLength = fullNameLength,
+               fnLength > 0, fnLength <= Self.metadataLimit {
                 let start = rec0Offset + fnOffset
                 let end = start + fnLength
                 if start >= 0, end <= data.count, start <= end {
@@ -137,7 +154,7 @@ public struct MOBIDocument: Sendable {
                    let exthRecordCount = data.be32(at: exthStart + 8)
                 {
                     var cursor = exthStart + 12
-                    for _ in 0..<exthRecordCount {
+                    for _ in 0..<min(exthRecordCount, UInt32(Self.exthRecordLimit)) {
                         guard let type = data.be32(at: cursor),
                               let length = data.be32(at: cursor + 4),
                               length >= 8
@@ -145,12 +162,18 @@ public struct MOBIDocument: Sendable {
                         let payloadStart = cursor + 8
                         let payloadEnd = cursor + Int(length)
                         guard payloadEnd <= data.count, payloadStart <= payloadEnd else { break }
+                        // An oversized value is skipped rather than cut: half
+                        // a UTF-8 sequence would decode as mojibake.
+                        guard payloadEnd - payloadStart <= Self.metadataLimit else {
+                            cursor = payloadEnd
+                            continue
+                        }
                         let payload = data.subdata(in: payloadStart..<payloadEnd)
 
                         switch type {
                         case 100:
                             let author = Self.string(payload)
-                            if !author.isEmpty { authors.append(author) }
+                            if !author.isEmpty, authors.count < Self.authorLimit { authors.append(author) }
                         case 101:
                             publisher = Self.string(payload)
                         case 103:
@@ -192,7 +215,8 @@ public struct MOBIDocument: Sendable {
             if let offset = coverIndexFromEXTH, firstImageIndex >= 0 { return firstImageIndex + offset }
             return firstImageIndex >= 0 ? firstImageIndex : nil
         }()
-        if let index = resolvedCoverIndex, let range = recordRange(index), !range.isEmpty {
+        if let index = resolvedCoverIndex, let range = recordRange(index),
+           !range.isEmpty, range.count <= Self.coverLimit {
             coverImage = data.subdata(in: range)
         }
 
@@ -209,21 +233,27 @@ public struct MOBIDocument: Sendable {
         if includeText, isKnownCompression, !isEncrypted, recordCount > 0 {
             // textLength is a 32-bit claim from the file; the records it can
             // actually come from bound it far more tightly.
-            var remaining = min(Int(textLength), Int(recordCount) * Int(recordSize), data.count * 8)
+            var remaining = min(Int(textLength), Int(recordCount) * Int(recordSize),
+                                data.count * 8, Self.textLimit)
             var buffer = Data()
             buffer.reserveCapacity(remaining)
 
             for i in 1...Int(recordCount) {
                 guard remaining > 0, let range = recordRange(i) else { break }
-                let raw = [UInt8](data.subdata(in: range))
-                let decompressed: [UInt8] = compression == 2 ? Self.depalmdoc(raw) : raw
+                // The most this record may contribute, decided before any of
+                // it is copied or expanded. PalmDOC's worst case is a
+                // one-byte literal run, two input bytes per output byte, so
+                // nothing past twice the limit can be text.
+                let limit = min(Int(recordSize), remaining)
+                let raw = [UInt8](data[range].prefix(compression == 2 ? limit * 2 + 16 : limit))
+                let decompressed: [UInt8] = compression == 2 ? Self.depalmdoc(raw, limit: limit) : raw
                 // Every record's naive decode can carry a few bytes of
                 // trailing garbage from "extra flags" data this simple
                 // decoder does not parse (multibyte-char continuation
                 // markers, index entries). Clamping to the header's
                 // recordSize and the still-remaining textLength discards
                 // exactly that garbage without needing to understand it.
-                let take = min(decompressed.count, Int(recordSize), remaining)
+                let take = min(decompressed.count, limit)
                 guard take > 0 else { break }
                 buffer.append(contentsOf: decompressed.prefix(take))
                 remaining -= take
@@ -256,16 +286,17 @@ public struct MOBIDocument: Sendable {
 
     // MARK: PalmDOC LZ77
 
-    /// Decompresses one PalmDOC-compressed (type 2) text record.
+    /// Decompresses one PalmDOC-compressed (type 2) text record, stopping
+    /// once `limit` bytes are out (the last token may run a few bytes over).
     ///
     /// Validated byte-for-byte against a real calibre-generated `.azw3` test
     /// file: reconstructs the exact original (X)HTML including embedded CSS.
-    private static func depalmdoc(_ buf: [UInt8]) -> [UInt8] {
+    static func depalmdoc(_ buf: [UInt8], limit: Int) -> [UInt8] {
         var out: [UInt8] = []
-        out.reserveCapacity(buf.count * 2)
+        out.reserveCapacity(limit + 16)
         var i = 0
         let n = buf.count
-        while i < n {
+        while i < n, out.count < limit {
             let c = buf[i]
             i += 1
             if c == 0 {
@@ -316,10 +347,20 @@ public struct MOBIDocument: Sendable {
     /// Re-encodes the decompressed text stream to UTF-8 so the downstream
     /// XML parser (which assumes UTF-8 absent a BOM/declaration) sees
     /// consistent bytes regardless of the book's declared `textEncoding`.
-    private static func normalizeToUTF8(_ raw: Data, textEncoding: UInt32) -> Data {
-        let encoding: String.Encoding = textEncoding == 1252 ? .windowsCP1252 : .utf8
-        if let string = String(data: raw, encoding: encoding) { return Data(string.utf8) }
-        if let string = String(data: raw, encoding: .utf8) { return Data(string.utf8) }
+    private static func normalizeToUTF8(_ raw: Data, textEncoding: UInt32?) -> Data {
+        if textEncoding == 1252, let string = String(data: raw, encoding: .windowsCP1252) {
+            return Data(string.utf8)
+        }
+        // Valid UTF-8 already is the result; no second copy.
+        if String(data: raw, encoding: .utf8) != nil { return raw }
+        // The header says UTF-8 and the bytes nearly are: one bad sequence
+        // must not turn every accented letter in the book into mojibake.
+        // Plenty of bad ones means the header is wrong, as before.
+        if textEncoding == 65001 {
+            let repaired = String(decoding: raw, as: UTF8.self)
+            let damage = repaired.unicodeScalars.lazy.filter { $0 == "\u{FFFD}" }.count
+            if damage * Self.repairableDamage <= raw.count { return Data(repaired.utf8) }
+        }
         if let string = String(data: raw, encoding: .windowsCP1252) { return Data(string.utf8) }
         return raw
     }

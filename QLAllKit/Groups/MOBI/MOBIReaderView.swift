@@ -16,10 +16,37 @@ final class MOBIReaderView: ThemedBackgroundView {
     private let theme: Theme
     private let textView = CenteredColumnTextView(textKit1: ())
     private let textScroll = NSScrollView()
+    private let content: Content
 
-    init(document: MOBIDocument, theme: Theme) {
+    /// What `content(of:theme:)` prepares off the main thread: the whole
+    /// book's text, when it is readable, and the decoded cover.
+    struct Content {
+        let text: NSAttributedString?
+        let cover: NSImage?
+    }
+
+    /// The cover is shown 48 × 64 pt; decoded at twice that, for Retina.
+    private nonisolated static let coverBox = CGSize(width: 96, height: 128)
+
+    /// Builds the text and decodes the cover. Synchronous, and not
+    /// main-actor isolated: a Mobipocket book is one HTML document, so this
+    /// is the whole book, and the caller goes through `buildOffMain`.
+    nonisolated static func content(of document: MOBIDocument, theme: Theme) -> Content {
+        // The cover record is whatever the file says it is: decoded through
+        // ImageIO with the reader's pixel cap, straight to the size shown.
+        let cover = document.coverImage.flatMap {
+            EPUBImages.decode($0, isVector: false, fitting: coverBox)?.image
+        }
+        let text = document.isReadable
+            ? XHTMLAttributedBuilder.build(document.htmlText, theme: theme).text
+            : nil
+        return Content(text: text, cover: cover)
+    }
+
+    init(document: MOBIDocument, theme: Theme, content: Content) {
         self.document = document
         self.theme = theme
+        self.content = content
         super.init(background: theme.background)
 
         let header = makeHeader()
@@ -64,7 +91,7 @@ final class MOBIReaderView: ThemedBackgroundView {
 
         // The cover, when there is one, sits to the right of the text so the
         // header reads like a book's title page rather than a plain caption.
-        if let data = document.coverImage, let image = NSImage(data: data) {
+        if let image = content.cover {
             let cover = NSImageView(image: image)
             cover.imageScaling = .scaleProportionallyUpOrDown
             cover.translatesAutoresizingMaskIntoConstraints = false
@@ -119,8 +146,8 @@ final class MOBIReaderView: ThemedBackgroundView {
 
     private func show() {
         let text: NSAttributedString
-        if document.isReadable {
-            text = XHTMLAttributedBuilder.build(document.htmlText, theme: theme).text
+        if let built = content.text {
+            text = built
         } else {
             // HUFF/CDIC compression or DRM: metadata and cover are still
             // valid (built without touching the text records at all), but
