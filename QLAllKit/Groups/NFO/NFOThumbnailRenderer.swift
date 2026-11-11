@@ -32,7 +32,8 @@ public struct NFOThumbnailRenderer: ThumbnailRenderer {
             lines: document.lines,
             in: size,
             theme: theme,
-            inset: inset
+            inset: inset,
+            scale: scale
         )
 
         return ThumbnailPlan(contextSize: size) { context in

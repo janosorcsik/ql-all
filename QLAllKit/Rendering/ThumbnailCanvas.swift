@@ -87,12 +87,15 @@ public enum ThumbnailCanvas {
     ///   - theme: Supplies the font family.
     ///   - inset: Padding on each side, in points.
     ///   - maximumFontSize: Upper clamp so short art does not become comically large.
+    ///   - scale: Pixels per point of the tile, so the art can be brought to its
+    ///     final pixel size here rather than while drawing.
     public static func layoutMonospace(
         lines: [String],
         in size: CGSize,
         theme: Theme,
         inset: CGFloat = 4,
-        maximumFontSize: CGFloat = 14
+        maximumFontSize: CGFloat = 14,
+        scale: CGFloat = 1
     ) -> MonospaceLayout {
         let usableWidth = max(size.width - inset * 2, 1)
         let usableHeight = max(size.height - inset * 2, 1)
@@ -113,21 +116,44 @@ public enum ThumbnailCanvas {
         let fittingLines = min(max(Int(usableHeight / max(lineHeight, 1)), 1), maximumRows)
         // Wider lines are cropped, the same way taller art is.
         let visible = lines.prefix(fittingLines).map { String($0.prefix(columns)) }
+        // Rasterised here, with the layout, so that drawing only paints.
+        let native = renderNative(lines: visible, columns: columns, theme: theme)
+        let pixelWidth = Int((advance * CGFloat(columns) * scale).rounded())
+        let pixelHeight = Int((lineHeight * CGFloat(visible.count) * scale).rounded())
         return MonospaceLayout(
             lines: visible,
             columns: columns,
             advance: advance,
             lineHeight: lineHeight,
-            // Rasterised here, with the layout, so that drawing only paints.
-            raster: renderNative(lines: visible, columns: columns, theme: theme)
+            raster: native.map { downscaled($0, width: pixelWidth, height: pixelHeight) ?? $0 }
         )
+    }
+
+    /// `image` reduced to `width` × `height` pixels, averaged in linear light.
+    /// `nil` when that would not shrink it.
+    ///
+    /// Shade glyphs (░▒▓) are dither patterns of full-brightness pixels. Scaled
+    /// in an 8-bit sRGB context the pattern is averaged on gamma-encoded values:
+    /// a half-lit dither of 0xD8 comes out as 108 where the eye sees 158, so the
+    /// icon was visibly darker than the preview it opens into.
+    private static func downscaled(_ image: CGImage, width: Int, height: Int) -> CGImage? {
+        guard width > 0, height > 0, width < image.width,
+              let linear = CGColorSpace(name: CGColorSpace.linearSRGB),
+              let context = CGContext(data: nil, width: width, height: height,
+                                      bitsPerComponent: 16, bytesPerRow: 0,
+                                      space: linear,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
     }
 
     /// Draws a monospaced layout into `context`.
     ///
     /// The art was rendered once at the theme's native size (where a cell is a
-    /// whole number of pixels, e.g. 8×16 for the VGA face) and is scaled down
-    /// into the target rectangle here. Drawing glyphs directly at a fractional
+    /// whole number of pixels, e.g. 8×16 for the VGA face) and scaled down to
+    /// the target rectangle's pixel size by the layout. Drawing glyphs directly at a fractional
     /// thumbnail size put cell edges between pixels, and antialiasing left a
     /// faint grid of seams between block glyphs; downscaling a seamless bitmap
     /// averages pixels instead, so block and box-drawing art stays solid.
@@ -168,7 +194,9 @@ public enum ThumbnailCanvas {
         guard width > 0, height > 0,
               let context = CGContext(data: nil, width: width, height: height,
                                       bitsPerComponent: 8, bytesPerRow: 0,
-                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      // Tagged, so the conversion to linear light is defined.
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)
+                                          ?? CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
         else { return nil }
 

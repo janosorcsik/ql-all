@@ -55,6 +55,42 @@ import Testing
         #expect(plan.contextSize.width == tile.width)
         #expect(plan.contextSize.height <= tile.height)
     }
+
+    /// Mean linear-light level of 80 × 25 `▒` drawn through the thumbnail path
+    /// into a square tile of `side` pixels.
+    private static func shadeLevel(side: Int, maximumFontSize: CGFloat) throws -> Double {
+        let lines = [String](repeating: String(repeating: "▒", count: 80), count: 25)
+        let size = CGSize(width: side, height: side)
+        let layout = ThumbnailCanvas.layoutMonospace(lines: lines, in: size, theme: .asciiArt,
+                                                     inset: 0, maximumFontSize: maximumFontSize)
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try #require(CGContext(data: nil, width: side, height: side,
+                                             bitsPerComponent: 8, bytesPerRow: side * 4, space: space,
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        ThumbnailCanvas.drawMonospace(layout, in: context, size: size, inset: 0)
+        let pixels = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+
+        // The block sits at the top of the tile; sample its middle half.
+        let blockWidth = Int(layout.advance * 80), blockHeight = Int(layout.lineHeight * 25)
+        var sum = 0.0, count = 0.0
+        for y in (blockHeight / 4)..<(blockHeight * 3 / 4) {
+            for x in (blockWidth / 4)..<(blockWidth * 3 / 4) {
+                let encoded = Double(pixels[(y * side + x) * 4]) / 255
+                sum += encoded <= 0.04045 ? encoded / 12.92 : pow((encoded + 0.055) / 1.055, 2.4)
+                count += 1
+            }
+        }
+        return sum / count
+    }
+
+    /// Shade glyphs are dither patterns. Averaged on gamma-encoded values they
+    /// came out at less than half the light, so the icon was darker than the art.
+    @Test func shadeGlyphsKeepTheirBrightnessWhenScaledDown() throws {
+        let native = try Self.shadeLevel(side: 720, maximumFontSize: 16)
+        let small = try Self.shadeLevel(side: 180, maximumFontSize: 16)
+        #expect(native > 0.05)
+        #expect(abs(small / native - 1) < 0.1)
+    }
 }
 
 // MARK: - Subtitles
