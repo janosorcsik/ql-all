@@ -145,6 +145,12 @@ install: ## Install to /Applications, purge stale registrations, enable extensio
 	done
 	-@$(LSREGISTER) -u "$$(pwd)/$(APP_IN_ARCH)" >/dev/null 2>&1 || true
 	-@$(LSREGISTER) -u "$$(pwd)/$(BUILD_DIR)" >/dev/null 2>&1 || true
+	## Unregistering the directory does not reach apps nested in it: an old
+	## Debug product stayed registered for weeks as a second, untrusted owner
+	## of every exported type.
+	-@find "$$(pwd)/$(BUILD_DIR)" -name "$(PROJECT).app" -type d -prune 2>/dev/null | while read -r app; do \
+	  $(LSREGISTER) -u "$$app" >/dev/null 2>&1 || true; \
+	done
 	-@for p in "$(INSTALLED)"/Contents/PlugIns/*.appex; do \
 	  [ -d "$$p" ] || continue; pluginkit -r "$$p" >/dev/null 2>&1 || true; \
 	done

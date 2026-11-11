@@ -512,6 +512,41 @@ Mérés (macOS 27.2.1, `qlmanage -p <fájl>` + `log stream`, a `got displayBundl
 
 ---
 
+## 🔶 ISSUE-10 — Egy `.mkv` a rendszer videó-thumbnailerénél kötött ki — **RÉSZBEN KIMÉRVE (2026-11-11)**
+
+**Tünet:** újraindítás (15:11) után a videóknál nem volt thumbnail; később
+"kezdtek lenni", de egy fájl (11 GB-os HDR10 `.mkv`) üres maradt, miközben a
+mellette lévő `sample.mkv` kapott képet.
+
+**Ami kimérve:**
+
+- 15:25-kor, amikor a mappa először megnyílt, a ThumbnailsAgent az Apple
+  `com.apple.quicklook.thumbnail.AudiovisualExtension`-jét indította el, és az
+  `AVFoundationErrorDomain -11828`-cal (ismeretlen formátum) bukott. Tehát a
+  `.mkv` a rendszer videó-thumbnaileréhez ment, nem hozzánk (ISSUE-3 útvonal).
+- A mi extensionünk ugyanarra a fájlra hibátlan: `QLThumbnailGenerator`-ral
+  69 ms, és a fájl APFS-klónja és hard linkje más útvonalon a Finderben is
+  azonnal képet kapott (`drew … at 100x50 in 15–17 ms`).
+- Az eredeti útvonalra a Finder többé nem kér thumbnailt: a kudarcot
+  útvonalanként, memóriában megjegyzi. **A Finder újraindítása kell hozzá**
+  (`killall Finder`); a `make reload` egyedül nem elég.
+- A `.mkv`-ért ma már ketten versenyeznek: a mi exportált
+  `dev.local.qlall.video.matroska`-nk és a **Stoic Player** importált
+  `org.matroska.mkv`-je (`public.movie`). Rendes állapotban a miénk nyer
+  (`UTType.types(tag:)` elsőként adja), és akkor minden működik.
+
+**Ami NINCS kimérve:** miért ment 15:25-kor rossz helyre. Jelöltek: boot után a
+Launch Services még nem a mi típusunkat adta a `.mkv`-re; vagy a hetekig
+regisztrálva maradt régi Debug-build (`build/DD/…/QLAll.app`, "untrusted"
+másodtulajdonosa minden exportált típusnak — a `make install` most már ezt is
+kiregisztrálja). Újraindítás nélkül nem reprodukálható.
+
+**Ha megint előjön:** `mdls -name kMDItemContentType <fájl>` — ha nem
+`dev.local.qlall.video.matroska`, akkor a típus a hibás; `make reload`, majd
+Finder újraindítás.
+
+---
+
 ## 📜 ISSUE-1 nyomozás — történeti jegyzet (tömörítve)
 
 A gyökér-ok megtalálása előtt hét hipotézis dőlt meg, mindegyik **kizárva**:
