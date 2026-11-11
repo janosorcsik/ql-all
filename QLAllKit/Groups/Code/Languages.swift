@@ -631,6 +631,7 @@ public enum Languages {
         "Brewfile": ruby, "Capfile": ruby, "Thorfile": ruby,
         "CMakeLists.txt": shell, "Kconfig": shell, "PKGBUILD": shell, "APKBUILD": shell,
         "Pipfile": toml, "Cargo.lock": toml, "Gopkg.lock": toml, "poetry.lock": toml,
+        "go.mod": go, "go.work": go,
         "Procfile": yaml, "Jenkinsfile": java, "Justfile": shell, "justfile": shell,
         "BUILD": python, "WORKSPACE": python, "BUILD.bazel": python,
         ".bashrc": shell, ".bash_profile": shell, ".bash_login": shell,

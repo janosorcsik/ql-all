@@ -32,7 +32,12 @@
 			<false/>
 			<!-- This is the catch-all group. public.data is the root of every
 			     byte-stream type on the system, so claiming it means we are
-			     offered literally any file no more specific handler wants.
+			     offered any file with a declared type that no more specific
+			     handler wants. It does NOT reach files whose extension nobody
+			     declares: those get a dyn.* type and Quick Look shows its
+			     generic view without asking any extension (measured on
+			     macOS 27, docs/99 ISSUE-9). An extension only gets the Code
+			     preview once App/Info.plist declares a type for it.
 			     The gate is at runtime instead: CodeDocument refuses binaries,
 			     .DS_Store and anything over the size limit by throwing, and a
 			     throwing preview extension makes Quick Look move on.
@@ -130,6 +135,7 @@
 				<string>com.sequelpro.sequelpro.sql</string>
 				<string>org.n8gray.structured-query-language-source</string>
 				<string>dev.local.qlall.code.go</string>
+				<string>dev.local.qlall.code.gomod</string>
 				<string>dev.local.qlall.code.rust</string>
 				<string>dev.local.qlall.code.csharp</string>
 				<string>dev.local.qlall.code.kotlin</string>

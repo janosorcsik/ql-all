@@ -137,8 +137,8 @@
 		  ⚠️ `.mod` is deliberately NOT here either (it used to be, under
 		  video.mpeg, for JVC camcorder files). An exported type is keyed on
 		  the extension alone, so it turned every `go.mod` into "MPEG Video":
-		  no preview, a video Kind in Finder. Undeclared, `.mod` falls to the
-		  Code group's public.data catch-all and is shown as text.
+		  no preview, a video Kind in Finder. It is declared in the Code
+		  section below instead (code.gomod).
 		  ===================================================================
 		-->
 		<dict>
@@ -597,6 +597,23 @@
 			<dict>
 				<key>public.filename-extension</key>
 				<array><string>go</string></array>
+			</dict>
+		</dict>
+		<!-- `go.mod`. A type is needed at all because Quick Look never
+		     offers a dyn.* file to an extension, public.data claim or not
+		     (docs/99 ISSUE-9). The cost: every other .mod file - Modula-2
+		     source, a JVC camcorder clip - is called a Go module too. -->
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.local.qlall.code.gomod</string>
+			<key>UTTypeDescription</key>
+			<string>Go Module File</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>mod</string></array>
 			</dict>
 		</dict>
 		<dict>

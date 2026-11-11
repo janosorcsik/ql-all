@@ -141,6 +141,11 @@ import Testing
         #expect(tokens.contains { $0.0 == "#temp" && $0.1 == .special })
         #expect(tokens.filter { $0.1 == .comment }.map(\.0) == ["-- note"])
     }
+
+    @Test func goModuleIsGoButOtherModFilesArePlain() {
+        #expect(Languages.spec(forFileNamed: "go.mod")?.name == "Go")
+        #expect(Languages.spec(forFileNamed: "Sort.mod") == nil)
+    }
 }
 
 @Suite struct SafeNumberTests {

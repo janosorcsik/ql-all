@@ -77,8 +77,11 @@ Quick Look extension, which claims `.torrent` too.
   more often TypeScript. The video preview sniffs the sync bytes instead
   (`TransportStreamGuard`).
 - **An exported UTI is keyed on the extension alone.** Declaring `.mod` as
-  MPEG video turned every `go.mod` into a video, so it is no longer declared.
+  MPEG video turned every `go.mod` into a video, so it is a Code type now.
   Check what else uses an extension before adding it to `App/Info.plist`.
+- **An extension nobody declares never reaches an extension.** Its type is
+  `dyn.*`, and Quick Look shows the generic view without asking, whatever the
+  Code preview claims. To preview one, declare a type for it first.
 - **Parse off the main actor.** Renderers build documents through
   `parseOffMain`. Every parser reads files someone else wrote, so every
   size, count and offset from a file is bounded or clamped.

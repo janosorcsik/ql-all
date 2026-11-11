@@ -178,8 +178,15 @@ Mérés (`/tmp/utidump <ext> ...`, mind a 14 UTI deklarálva és `lsregister -f`
 > (`dev.local.qlall.video.mpeg`), és pont ez volt a baj: a `go.mod` így MPEG videónak
 > számított (`mdimport -t go.mod` → `dev.local.qlall.video.mpeg`), a Video preview hibát
 > dobott rá, szöveges előnézet nem volt. Ugyanaz az osztály, mint a `.ts`: a kiterjesztés
-> sokkal gyakrabban forrásfájl, mint JVC kamerafelvétel. A `mod` ezért nincs többé az
-> `App/Info.plist`-ben; a `.mod` fájlok a Code csoport `public.data` catch-alljára esnek.
+> sokkal gyakrabban forrásfájl, mint JVC kamerafelvétel. A `mod` ezért kikerült a videó
+> típusok közül.
+>
+> **🔄 2026-11-11 — a `mod` Code típus lett.** A puszta törlés nem volt elég: deklarálatlan
+> kiterjesztésként a `.mod` `dyn.*` típus lett, azt pedig a Quick Look **egyetlen
+> extensionnek sem** ajánlja fel, a Code preview `public.data` claimje sem éri el (kimérve,
+> lásd ISSUE-9). A `mod` ezért most `dev.local.qlall.code.gomod` (Code csoport); a `go.mod`
+> élesben a Code preview-t kapja. Ára: minden más `.mod` (Modula-2, JVC kamera) is
+> „Go Module File"; a bináris `.mod`-ot a Code preview visszautasítja.
 
 **Általánosítás a többi csoportra:** minden csoportnál előbb `/tmp/utidump`-pal mérni kell,
 hogy a saját UTI-nk *tényleg* elnyeri-e a kiterjesztést. Ahol a macOS-nek van beépített
@@ -481,6 +488,27 @@ Az ár tudatos: `public.plain-text` conformance-szel a preview és a thumbnail i
 ezért amit videónak deklarálunk, az minden ilyen nevű fájlra igaz lesz. Így lett a `go.mod`
 MPEG videó (lásd ISSUE-4), és ezért nincs a listán a `.ts` sem. Új videó-kiterjesztés
 felvétele előtt nézd meg, nem forrásfájl-kiterjesztés-e.
+
+### A `dyn.*` típus nem jut el a `public.data` claimig — KIMÉRVE (2026-11-11)
+
+A Code preview `public.data`-t is claimel, de ez **csak deklarált típusú** fájlt fog meg.
+Amit senki nem deklarál, az `dyn.*` típus, és arra a Quick Look meg sem kérdez extensiont.
+
+Mérés (macOS 27.2.1, `qlmanage -p <fájl>` + `log stream`, a `got displayBundleID` sor):
+
+| Fájl | Típus | Megjelenítő | Code preview |
+|---|---|---|---|
+| `probe.go` | `dev.local.qlall.code.go` | `com.apple.qldisplay.Extensions` | ✅ `rendered` |
+| `Makefile` | rendszertípus | `com.apple.qldisplay.Extensions` | ✅ `rendered` |
+| `go.mod` (deklarálatlanul) | `dyn.*` | `com.apple.qldisplay.Generic` | ❌ meg sem kapja |
+| `probe.zzqq` | `dyn.*` | `com.apple.qldisplay.Generic` | ❌ meg sem kapja |
+
+- Egy kiterjesztés csak akkor kap Code preview-t, ha az `App/Info.plist` típust deklarál rá
+  (`dev.local.qlall.code.*`), és a Code preview plistje claimeli. Így lett a `mod`
+  `code.gomod`; utána a `go.mod` → `Extensions` → `rendered go.mod`.
+- A `go.sum` és a `go.work` ma is `dyn.*`, tehát az általános nézetet kapják.
+- A `qlmanage -p -x` és a `qlmanage -t` macOS 27-en **nem** érvényes próba (az előbbi appex
+  nélkül fut, az utóbbi lefagy); csak a valódi `qlmanage -p` + log.
 
 ---
 
