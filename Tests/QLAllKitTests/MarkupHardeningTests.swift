@@ -334,6 +334,227 @@ private func xhtml(_ body: String) -> Data {
     }
 }
 
+// MARK: - Markdown: HTML
+
+@Suite struct MarkdownHTMLTests {
+
+    private struct Paragraph {
+        let text: String
+        let style: NSParagraphStyle
+        let font: NSFont?
+    }
+
+    /// The paragraphs of the rendered document, in order, blank ones left out.
+    private func paragraphs(_ source: String, in fixture: Fixture) throws -> [Paragraph] {
+        let text = try markdown(source, in: fixture)
+        let string = text.string as NSString
+        var result: [Paragraph] = []
+        var location = 0
+        while location < string.length {
+            let range = string.paragraphRange(for: NSRange(location: location, length: 0))
+            let content = string.substring(with: range).trimmingCharacters(in: .newlines)
+            if !content.trimmingCharacters(in: .whitespaces).isEmpty,
+               let style = text.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle {
+                result.append(Paragraph(text: content, style: style,
+                                        font: text.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont))
+            }
+            location = NSMaxRange(range)
+        }
+        return result
+    }
+
+    private func paragraphs(_ source: String) throws -> [Paragraph] {
+        try paragraphs(source, in: try Fixture())
+    }
+
+    private func attribute<T>(_ key: NSAttributedString.Key, of word: String, in text: NSAttributedString) -> T? {
+        let range = (text.string as NSString).range(of: word)
+        guard range.location != NSNotFound else { return nil }
+        return text.attribute(key, at: range.location, effectiveRange: nil) as? T
+    }
+
+    // Tokens
+
+    @Test func tagsTextAndEntitiesAreToldApart() {
+        let tokens = MarkdownHTML.tokens("<P Align='center'>a &amp; b&nbsp;&#233;<br/></p><!-- gone -->")
+        #expect(tokens == [
+            .open(.init(name: "p", attributes: ["align": "center"])),
+            .text("a & b\u{A0}é"),
+            .open(.init(name: "br", attributes: [:])),
+            .close("p"),
+        ])
+    }
+
+    @Test func scriptAndStyleAreDropped() {
+        let tokens = MarkdownHTML.tokens("a<script>alert('<b>')</script><style>p { color: red }</style>b")
+        #expect(tokens == [.text("a"), .text("b")])
+    }
+
+    @Test func aLoneAngleBracketStaysText() {
+        #expect(MarkdownHTML.tokens("1 < 2 and a<b") == [.text("1 < 2 and a<b")])
+    }
+
+    @Test func lengthsAndAlignment() {
+        #expect(MarkdownHTML.length("200", of: 750) == 200)
+        #expect(MarkdownHTML.length("120px", of: 750) == 120)
+        #expect(MarkdownHTML.length("50%", of: 750) == 375)
+        #expect(MarkdownHTML.length("auto", of: 750) == nil)
+        #expect(MarkdownHTML.alignment(of: .init(name: "center", attributes: [:])) == .center)
+        #expect(MarkdownHTML.alignment(of: .init(name: "div", attributes: ["style": "text-align: right;"])) == .right)
+        #expect(MarkdownHTML.alignment(of: .init(name: "div", attributes: [:])) == nil)
+    }
+
+    // Inline
+
+    @Test func inlineTagsStyleTheTextBetweenThem() throws {
+        let fixture = try Fixture()
+        let text = try markdown("Press <kbd>Cmd</kbd> for <b>bold</b>, <i>slanted</i>, <u>lined</u>, H<sub>2</sub>O and <a href=\"https://example.com\">site</a>.\n", in: fixture)
+        #expect(text.string == "Press Cmd for bold, slanted, lined, H2O and site.")
+        let key: NSFont? = attribute(.font, of: "Cmd", in: text)
+        #expect(key?.isFixedPitch == true)
+        let bold: NSFont? = attribute(.font, of: "bold", in: text)
+        #expect(bold?.fontDescriptor.symbolicTraits.contains(.bold) == true)
+        let slanted: NSFont? = attribute(.font, of: "slanted", in: text)
+        #expect(slanted?.fontDescriptor.symbolicTraits.contains(.italic) == true)
+        let lined: Int? = attribute(.underlineStyle, of: "lined", in: text)
+        #expect(lined == NSUnderlineStyle.single.rawValue)
+        let lowered: NSNumber? = attribute(.baselineOffset, of: "2", in: text)
+        #expect((lowered?.doubleValue ?? 0) < 0)
+        #expect(linkTargets(in: text)["site"]?.absoluteString == "https://example.com")
+    }
+
+    @Test func unknownTagsGoAndTheirTextStays() throws {
+        let fixture = try Fixture()
+        let text = try markdown("a <blink>b</blink> <!-- hidden --> c &copy;\n", in: fixture)
+        #expect(text.string == "a b c ©")
+    }
+
+    @Test func lineBreakTagBreaksTheLine() throws {
+        let fixture = try Fixture()
+        #expect(try markdown("one<br>two\n", in: fixture).string == "one\u{2028}two")
+    }
+
+    // Blocks
+
+    @Test func centredParagraphWithAnImage() throws {
+        let fixture = try Fixture()
+        try fixture.file("logo.png", png(width: 400, height: 200))
+        let source = "<p align=\"center\">\n  <img src=\"logo.png\" width=\"100\" alt=\"Logo\">\n</p>\n\nbody\n"
+        let text = try markdown(source, in: fixture)
+        var bounds: [CGRect] = []
+        text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: text.length)) { value, _, _ in
+            if let attachment = value as? NSTextAttachment { bounds.append(attachment.bounds) }
+        }
+        #expect(bounds.map(\.size) == [CGSize(width: 100, height: 50)])
+        let first = text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        #expect(first?.alignment == .center)
+        let body = try paragraphs(source, in: fixture).last
+        #expect(body?.text == "body")
+        #expect(body?.style.alignment == .natural)
+    }
+
+    @Test func missingImageLeavesItsName() throws {
+        let fixture = try Fixture()
+        let text = try markdown("<img src=\"https://img.shields.io/badge.svg\" alt=\"build passing\">\n", in: fixture)
+        #expect(text.string.contains("build passing"))
+        #expect(attachmentCount(in: text) == 0)
+    }
+
+    @Test func alignmentHoldsUntilTheContainerCloses() throws {
+        let all = try paragraphs("<div align=\"center\">\n\n# Title\n\nwords *here*\n\n</div>\n\nafter\n")
+        #expect(all.map(\.text) == ["Title", "words here", "after"])
+        #expect(all.map(\.style.alignment) == [.center, .center, .natural])
+    }
+
+    @Test func headingTagIsAHeading() throws {
+        let all = try paragraphs("<h1 align=\"center\">Big <em>name</em></h1>\n\ntext\n")
+        #expect(all.map(\.text) == ["Big name", "text"])
+        #expect(all.first?.font?.pointSize == 36)
+        #expect(all.first?.style.alignment == .center)
+        #expect(all.last?.font?.pointSize == 16)
+    }
+
+    @Test func detailsAreOpenAndIndented() throws {
+        let all = try paragraphs("before\n\n<details>\n<summary>More <b>info</b></summary>\n\nhidden *text*\n\n- item\n\n</details>\n\nafter\n")
+        #expect(all.map(\.text) == ["before", "▾ More info", "hidden text", "•\titem", "after"])
+        #expect(all.map(\.style.firstLineHeadIndent) == [0, 0, 26, 26, 0])
+    }
+
+    @Test func detailsOnOneLine() throws {
+        let all = try paragraphs("<details><summary>Title</summary>inside</details>\n\nafter\n")
+        #expect(all.map(\.text) == ["▾ Title", "inside", "after"])
+        #expect(all.map(\.style.firstLineHeadIndent) == [0, 26, 0])
+    }
+
+    @Test func listsGetMarkers() throws {
+        let all = try paragraphs("<ul>\n<li>one</li>\n<li>two</li>\n</ul>\n\n<ol start=\"3\">\n<li>three\n<li>four\n</ol>\n")
+        #expect(all.map(\.text) == ["•\tone", "•\ttwo", "3.\tthree", "4.\tfour"])
+    }
+
+    @Test func tableBecomesAPicture() throws {
+        let fixture = try Fixture()
+        let text = try markdown("<table>\n<tr><th>Key</th><th>Does</th></tr>\n<tr><td><kbd>Q</kbd></td><td>Quits</td></tr>\n</table>\n\nafter\n", in: fixture)
+        #expect(attachmentCount(in: text) == 1)
+        #expect(!text.string.contains("Quits"))
+        #expect(text.string.hasSuffix("after"))
+    }
+
+    @Test func preformattedTextIsACodeBlock() throws {
+        let fixture = try Fixture()
+        let text = try markdown("<pre><code class=\"language-swift\">let a = 1\nlet b = 2\n</code></pre>\n", in: fixture)
+        #expect(text.string.contains("let a = 1\nlet b = 2"))
+        let font: NSFont? = attribute(.font, of: "let a", in: text)
+        #expect(font?.isFixedPitch == true)
+    }
+
+    @Test func nothingOfTheMarkupIsLeftOnScreen() throws {
+        let fixture = try Fixture()
+        let source = """
+        <p align="center">
+          <a href="https://example.com"><img src="https://example.com/logo.png" alt="Logo" width="120"></a>
+        </p>
+        <h3 align="center">Project</h3>
+        <p align="center">
+          <a href="#install">Install</a> •
+          <a href="#use">Use</a>
+        </p>
+
+        ---
+
+        <details open>
+        <summary><strong>Contents</strong></summary>
+
+        1. [Install](#install)
+
+        </details>
+
+        """
+        let text = try markdown(source, in: fixture)
+        #expect(!text.string.contains("<"))
+        #expect(!text.string.contains(">"))
+        #expect(text.string.contains("Install • Use"))
+        #expect(text.string.contains("▾ Contents"))
+    }
+
+    // Hostile input
+
+    @Test func unclosedTagsByTheThousandStayCheap() throws {
+        let fixture = try Fixture()
+        let inline = try markdown("x " + String(repeating: "<b><i>", count: 50_000) + "y\n", in: fixture)
+        #expect(inline.string == "x y")
+        let blocks = try markdown(String(repeating: "<div><details><ul><li>", count: 25_000) + "y\n", in: fixture)
+        #expect(blocks.string.contains("y"))
+        let broken = try markdown(String(repeating: "<a ", count: 100_000) + "\n", in: fixture)
+        #expect(broken.length > 0)
+    }
+
+    @Test func hugeTableOfTagsStaysCheap() throws {
+        let fixture = try Fixture()
+        let text = try markdown("<table>\n" + String(repeating: "<tr><td>a</td><td>b</td></tr>\n", count: 20_000) + "</table>\n", in: fixture)
+        #expect(text.length > 0)
+    }
+}
+
 // MARK: - EPUB
 
 @Suite struct XHTMLHardeningTests {

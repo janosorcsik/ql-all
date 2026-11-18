@@ -161,6 +161,18 @@ public enum MarkdownAttributedBuilder {
         private static let mermaidBudget: Duration = .milliseconds(1500)
         private static let mermaidMaxSourceBytes = 16 * 1024
 
+        /// HTML elements a block opened and no block has closed yet, outermost
+        /// first. See `appendHTML`.
+        private var htmlScopes: [HTMLScope] = []
+
+        /// Markdown lists being written, and with the HTML ones how deep an
+        /// item sits: a list inside a quote or a `<details>` is still a
+        /// first list and gets the solid bullet.
+        private var listDepth = 0
+        private var listNesting: Int {
+            listDepth + htmlScopes.count { $0.kind.isList }
+        }
+
         init(theme: Theme, baseURL: URL?, diagrams: DiagramTheme?) {
             self.theme = theme
             self.baseURL = baseURL
@@ -185,9 +197,16 @@ public enum MarkdownAttributedBuilder {
             nested(()) { appendBlockUnguarded(markup, to: output, indent: indent) }
         }
 
-        private func appendBlockUnguarded(_ markup: Markup, to output: NSMutableAttributedString, indent: Int) {
+        private func appendBlockUnguarded(_ markup: Markup, to output: NSMutableAttributedString,
+                                          indent outer: Int) {
             suppressTop = pendingSuppress
             pendingSuppress = false
+            dropStaleScopes()
+            if let html = markup as? HTMLBlock {
+                appendHTML(html.rawHTML, to: output, indent: outer)
+                return
+            }
+            let indent = outer + htmlIndent
             switch markup {
             case let heading as Heading:
                 append(heading: heading, to: output, indent: indent)
@@ -207,11 +226,6 @@ public enum MarkdownAttributedBuilder {
                 append(table: table, to: output, indent: indent)
             case is ThematicBreak:
                 appendRule(to: output, indent: indent)
-            case let html as HTMLBlock:
-                // Raw HTML is shown as source. Rendering it would mean an HTML
-                // parser and, for anything non-trivial, a web view.
-                append(codeText: html.rawHTML.trimmingCharacters(in: .newlines),
-                       language: "html", to: output, indent: indent)
             case let directive as BlockDirective:
                 for child in directive.children { appendBlock(child, to: output, indent: indent) }
             default:
@@ -220,19 +234,23 @@ public enum MarkdownAttributedBuilder {
         }
 
         private func append(heading: Heading, to output: NSMutableAttributedString, indent: Int) {
+            let level = max(1, min(6, heading.level))
+            appendHeading(inline(of: heading, style: headingStyle(level)),
+                          level: level, to: output, indent: indent)
+        }
+
+        /// `level` is 1...6.
+        private func headingStyle(_ level: Int) -> InlineStyle {
             let sizes: [CGFloat] = [36, 24, 20, 16, 16, 16]
+            let weight: NSFont.Weight = level == 1 ? .heavy : (level == 2 ? .bold : (level <= 4 ? .semibold : .regular))
+            return InlineStyle(size: sizes[level - 1], weight: weight, color: Prose.headings)
+        }
+
+        private func appendHeading(_ text: NSMutableAttributedString, level: Int,
+                                   to output: NSMutableAttributedString, indent: Int) {
             let tops: [CGFloat] = [0, 48, 32, 24, 0, 0]
             let bottoms: [CGFloat] = [32, 24, 12, 8, 0, 0]
             let heights: [CGFloat] = [0.93, 1.12, 1.34, 1.26, 1.47, 1.47]
-            let level = max(1, min(6, heading.level))
-            let size = sizes[level - 1]
-            let weight: NSFont.Weight = level == 1 ? .heavy : (level == 2 ? .bold : (level <= 4 ? .semibold : .regular))
-
-            let text = inline(of: heading, style: InlineStyle(
-                size: size,
-                weight: weight,
-                color: Prose.headings
-            ))
 
             let paragraph = baseParagraph(indent: indent)
             paragraph.paragraphSpacingBefore = collapsedBefore(tops[level - 1], output)
@@ -314,7 +332,7 @@ public enum MarkdownAttributedBuilder {
             let hasTag = language?.isEmpty == false
             if let language, !language.isEmpty {
                 let tag = NSMutableAttributedString(string: language.lowercased() + "\n")
-                let tagParagraph = baseParagraph(indent: indent)
+                let tagParagraph = baseParagraph(indent: indent, aligned: false)
                 tagParagraph.paragraphSpacingBefore = Self.bandPadding + collapsedBefore(24, output)
                 tagParagraph.firstLineHeadIndent += 16
                 tagParagraph.headIndent += 16
@@ -329,7 +347,7 @@ public enum MarkdownAttributedBuilder {
             }
 
             let block = NSMutableAttributedString(string: codeText + "\n")
-            let paragraph = baseParagraph(indent: indent)
+            let paragraph = baseParagraph(indent: indent, aligned: false)
             paragraph.firstLineHeadIndent += 16
             paragraph.headIndent += 16
             // No paragraphSpacing here: every newline inside the block ends a
@@ -527,6 +545,8 @@ public enum MarkdownAttributedBuilder {
 
         private func append(list: Markup, to output: NSMutableAttributedString,
                             indent: Int, ordered: Bool, start: Int) {
+            listDepth += 1
+            defer { listDepth -= 1 }
             var number = start
             for child in list.children {
                 guard let item = child as? ListItem else { continue }
@@ -538,7 +558,7 @@ public enum MarkdownAttributedBuilder {
                     marker = "\(number).\t"
                     number += 1
                 } else {
-                    marker = indent % 2 == 0 ? "•\t" : "◦\t"
+                    marker = listNesting % 2 == 1 ? "•\t" : "◦\t"
                 }
 
                 // The marker is prefixed onto the item's first paragraph so it
@@ -558,18 +578,22 @@ public enum MarkdownAttributedBuilder {
                                 spacing: children.isEmpty ? 8 : 12, hanging: 26)
 
                 for rest in children { appendBlock(rest, to: output, indent: indent + 1) }
+                // A tag left open in one item does not reach into the next.
+                dropStaleScopes()
             }
+            closeList(in: output, isNested: indent > 0)
+        }
 
-            // Close the list with the normal paragraph gap, unless what ends
-            // it (a code band, a table) already keeps more room than that.
-            if output.length > 0 {
-                let last = lastParagraph(of: output)
-                if let style = output.attribute(.paragraphStyle, at: last.location,
-                                                effectiveRange: nil) as? NSParagraphStyle,
-                   let mutable = style.mutableCopy() as? NSMutableParagraphStyle {
-                    mutable.paragraphSpacing = max(style.paragraphSpacing, indent > 0 ? 12 : blockGap)
-                    output.addAttribute(.paragraphStyle, value: mutable, range: last)
-                }
+        /// Closes a list with the normal paragraph gap, unless what ends it
+        /// (a code band, a table) already keeps more room than that.
+        private func closeList(in output: NSMutableAttributedString, isNested: Bool) {
+            guard output.length > 0 else { return }
+            let last = lastParagraph(of: output)
+            if let style = output.attribute(.paragraphStyle, at: last.location,
+                                            effectiveRange: nil) as? NSParagraphStyle,
+               let mutable = style.mutableCopy() as? NSMutableParagraphStyle {
+                mutable.paragraphSpacing = max(style.paragraphSpacing, isNested ? 12 : blockGap)
+                output.addAttribute(.paragraphStyle, value: mutable, range: last)
             }
         }
 
@@ -580,6 +604,11 @@ public enum MarkdownAttributedBuilder {
                 appendTextGrid(table: table, to: output, indent: indent)
                 return
             }
+            append(tableImage: attachment, to: output, indent: indent)
+        }
+
+        private func append(tableImage attachment: NSTextAttachment,
+                            to output: NSMutableAttributedString, indent: Int) {
             let paragraph = baseParagraph(indent: indent)
             paragraph.paragraphSpacingBefore = collapsedBefore(32, output)
             paragraph.paragraphSpacing = 32
@@ -593,6 +622,14 @@ public enum MarkdownAttributedBuilder {
             output.append(newline())
         }
 
+        private var tableHeaderStyle: InlineStyle {
+            InlineStyle(size: bodySize - 1, weight: .semibold, color: Prose.headings)
+        }
+
+        private var tableBodyStyle: InlineStyle {
+            InlineStyle(size: bodySize - 1, weight: .regular, color: Prose.body)
+        }
+
         /// `nil` for tables too long, too many columns wide, or too wide to
         /// fit without breaking words.
         private func tableAttachment(for table: Markdown.Table, indent: Int) -> NSTextAttachment? {
@@ -604,20 +641,26 @@ public enum MarkdownAttributedBuilder {
             let columns = max(header.count, body.map(\.count).max() ?? 0)
             guard columns > 0, columns <= Self.maxTableColumns else { return nil }
 
-            let size = bodySize - 1
-            let colour = Prose.body
-            let headerStyle = InlineStyle(size: size, weight: .semibold, color: Prose.headings)
-            let bodyStyle = InlineStyle(size: size, weight: .regular, color: colour)
             func render(_ cells: [Markdown.Table.Cell], _ style: InlineStyle) -> [NSAttributedString] {
-                let rendered = cells.prefix(columns).map { tableCell($0, style: style) }
-                return rendered + Array(repeating: NSAttributedString(), count: columns - rendered.count)
+                cells.prefix(columns).map { Self.tableCell(inline(of: $0, style: style)) }
             }
-            let rows = [render(header, headerStyle)] + body.map { render($0, bodyStyle) }
+            let rows = [render(header, tableHeaderStyle)] + body.map { render($0, tableBodyStyle) }
+            return tableAttachment(rows: rows, columns: columns,
+                                   alignments: Array(table.columnAlignments), indent: indent)
+        }
 
-            var alignments = Array(table.columnAlignments.prefix(columns))
+        /// `rows[0]` is the header. Short rows and a short `alignments` are
+        /// padded out to `columns`.
+        private func tableAttachment(rows: [[NSAttributedString]], columns: Int,
+                                     alignments: [Markdown.Table.ColumnAlignment?],
+                                     indent: Int) -> NSTextAttachment? {
+            let rows = rows.map { row in
+                Array(row.prefix(columns)) + Array(repeating: NSAttributedString(), count: max(0, columns - row.count))
+            }
+            var alignments = Array(alignments.prefix(columns))
             alignments += Array(repeating: nil, count: columns - alignments.count)
 
-            let font = NSFont.systemFont(ofSize: size)
+            let font = NSFont.systemFont(ofSize: bodySize - 1)
             let style = MarkdownTableImage.Style(
                 border: Prose.tdBorder,
                 headerBorder: Prose.thBorder,
@@ -634,11 +677,10 @@ public enum MarkdownAttributedBuilder {
             return attachment
         }
 
-        /// One cell with its inline formatting, ready to be drawn. Links are
-        /// stripped of their click target: inside an image nothing is
-        /// clickable, and a tooltip that never shows is just noise.
-        private func tableCell(_ cell: Markdown.Table.Cell, style: InlineStyle) -> NSAttributedString {
-            let text = inline(of: cell, style: style)
+        /// One cell's text, ready to be drawn. Links are stripped of their
+        /// click target: inside an image nothing is clickable, and a tooltip
+        /// that never shows is just noise.
+        private static func tableCell(_ text: NSMutableAttributedString) -> NSAttributedString {
             let whole = NSRange(location: 0, length: text.length)
             text.removeAttribute(.link, range: whole)
             text.removeAttribute(.toolTip, range: whole)
@@ -730,7 +772,7 @@ public enum MarkdownAttributedBuilder {
             if hidden > 0 { body.append("… \(Human.integer(hidden)) more rows not shown") }
 
             let block = NSMutableAttributedString(string: body.joined(separator: "\n") + "\n")
-            let paragraph = baseParagraph(indent: indent)
+            let paragraph = baseParagraph(indent: indent, aligned: false)
             paragraph.paragraphSpacing = blockGap
             paragraph.lineBreakMode = .byClipping
             block.addAttributes([
@@ -883,8 +925,34 @@ public enum MarkdownAttributedBuilder {
         func inline(of markup: Markup, style: InlineStyle) -> NSMutableAttributedString {
             let output = NSMutableAttributedString()
             nested(()) {
+                // `a <b>c</b> d` arrives as five siblings, the tags two of
+                // them, so what a tag changes has to outlive its own node.
+                var html = HTMLInline(style: style)
+                var followsTag = false
                 for child in markup.children {
-                    output.append(renderInline(child, style: style))
+                    if let tag = child as? InlineHTML {
+                        for token in MarkdownHTML.tokens(tag.rawHTML) {
+                            // A tag that says nothing about text is dropped;
+                            // what it encloses stays.
+                            _ = appendInline(token, to: output, state: &html)
+                        }
+                        followsTag = true
+                        continue
+                    }
+                    let piece = renderInline(child, style: html.style)
+                    // `a <!-- note --> b` must not keep both of its spaces.
+                    if followsTag, child is Text, Self.endsInBlank(output),
+                       let trimmed = piece.mutableCopy() as? NSMutableAttributedString {
+                        var spaces = 0
+                        while spaces < trimmed.length, trimmed.mutableString.character(at: spaces) == 0x20 {
+                            spaces += 1
+                        }
+                        trimmed.deleteCharacters(in: NSRange(location: 0, length: spaces))
+                        output.append(trimmed)
+                    } else {
+                        output.append(piece)
+                    }
+                    followsTag = false
                 }
             }
             return output
@@ -931,21 +999,7 @@ public enum MarkdownAttributedBuilder {
                 }
                 return output
             case let image as Image:
-                if let attachment = imageAttachment(source: image.source) {
-                    return NSAttributedString(attachment: attachment)
-                }
-                let label = image.plainText.isEmpty
-                    ? (image.source.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "image")
-                    : image.plainText
-                var attributes = attributes(for: style.italic())
-                attributes[.foregroundColor] = theme.secondary.nsColor
-                return NSAttributedString(string: "🖼 \(label)", attributes: attributes)
-            case let html as InlineHTML:
-                // Drop the tag, keep whatever text surrounds it. Showing `<br>`
-                // literally in rendered prose is worse than showing nothing.
-                return Self.isBreakTag(html.rawHTML)
-                    ? NSAttributedString(string: "\u{2028}", attributes: attributes(for: style))
-                    : NSAttributedString()
+                return self.image(source: image.source, label: image.plainText, style: style)
             case let symbol as SymbolLink:
                 var attributes = attributes(for: style)
                 attributes[.font] = monospace(size: style.size - 1)
@@ -956,21 +1010,673 @@ public enum MarkdownAttributedBuilder {
         }
 
         private func attributes(for style: InlineStyle) -> [NSAttributedString.Key: Any] {
-            var font = NSFont.systemFont(ofSize: style.size, weight: style.weight)
+            var font: NSFont
+            if style.isMono {
+                font = style.isKey ? monospace(size: style.size * 0.875) : monospaceBold(size: style.size * 0.875)
+            } else {
+                font = NSFont.systemFont(ofSize: style.size, weight: style.weight)
+            }
             if style.isItalic {
                 font = font.adding(.italic)
             }
-            return [.font: font, .foregroundColor: style.color]
+            var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: style.color]
+            if style.isUnderlined { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+            if style.isStruck { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+            if style.isKey {
+                attributes[.backgroundColor] = Prose.preBackground
+            } else if style.isMarked {
+                attributes[.backgroundColor] = NSColor.systemYellow.withAlphaComponent(0.35)
+            }
+            if style.baseline != 0 { attributes[.baselineOffset] = style.baseline }
+            if let link = style.link {
+                attributes[.link] = link
+                attributes[.toolTip] = link.absoluteString
+            }
+            return attributes
+        }
+
+        // MARK: HTML
+
+        /// How deep HTML elements are tracked, and how many inline tags may be
+        /// open at once. Past either a tag is ignored and its content kept.
+        private static let maxHTMLScopes = 64
+        private static let maxInlineTags = 32
+
+        /// A block-level HTML element that is open. `<details>` or
+        /// `<div align="center">` are opened by one block of the document and
+        /// closed by a later one, with ordinary Markdown in between, so they
+        /// are kept here and not on anyone's stack.
+        private struct HTMLScope {
+            enum Kind: Equatable {
+                case container, details, summary, heading(Int), list(ordered: Bool), item, term, definition, quote
+
+                /// Whether what is inside sits one level in.
+                var indents: Bool {
+                    switch self {
+                    case .details, .list, .definition, .quote: true
+                    default: false
+                    }
+                }
+
+                var isList: Bool {
+                    if case .list = self { true } else { false }
+                }
+
+                /// One line of text by nature, so never left open for the
+                /// Markdown that follows.
+                var endsWithItsBlock: Bool {
+                    switch self {
+                    case .heading, .summary, .term: true
+                    default: false
+                    }
+                }
+            }
+
+            let name: String
+            let kind: Kind
+            /// `Context.depth` where it was opened. Only blocks at that depth
+            /// are its content or may close it.
+            let depth: Int
+            var alignment: NSTextAlignment?
+            /// The number the next item of an ordered list gets.
+            var counter = 1
+            /// An item whose bullet has not been written yet.
+            var needsMarker = false
+            var hasContent = false
+        }
+
+        /// The inline tags open at one point in a line, and the style text
+        /// has there.
+        private struct HTMLInline {
+            var style: InlineStyle
+            var open: [(name: String, outer: InlineStyle)] = []
+        }
+
+        private struct HTMLTable {
+            struct Cell {
+                let text: NSAttributedString
+                let alignment: NSTextAlignment?
+            }
+
+            var rows: [[Cell]] = []
+            var rowIsOpen = false
+            var inCell = false
+            var cellIsHeader = false
+            var cellAlignment: NSTextAlignment?
+            /// Tables inside a cell of this one. Their text joins the cell.
+            var nested = 0
+        }
+
+        private static func scopeKind(_ name: String) -> HTMLScope.Kind? {
+            switch name {
+            case "div", "p", "center", "section", "article", "header", "footer", "main", "nav",
+                 "aside", "figure", "figcaption", "address", "form", "fieldset", "dl":
+                return .container
+            case "details": return .details
+            case "summary": return .summary
+            case "h1": return .heading(1)
+            case "h2": return .heading(2)
+            case "h3": return .heading(3)
+            case "h4": return .heading(4)
+            case "h5": return .heading(5)
+            case "h6": return .heading(6)
+            case "ul", "menu": return .list(ordered: false)
+            case "ol": return .list(ordered: true)
+            case "li": return .item
+            case "dt": return .term
+            case "dd": return .definition
+            case "blockquote": return .quote
+            default: return nil
+            }
+        }
+
+        /// Forgets elements opened inside a block that has ended: a `<div>`
+        /// left open in a list item does not reach the paragraph after the
+        /// list.
+        private func dropStaleScopes() {
+            guard !htmlScopes.isEmpty else { return }
+            htmlScopes.removeAll { $0.depth > depth }
+        }
+
+        /// Levels the open elements push a block at this depth in by.
+        private var htmlIndent: Int {
+            htmlScopes.reduce(0) { $0 + ($1.depth == depth && $1.kind.indents ? 1 : 0) }
+        }
+
+        private var htmlAlignment: NSTextAlignment? {
+            htmlScopes.last { $0.alignment != nil }?.alignment
+        }
+
+        /// One block of raw HTML, drawn as what it describes: its text as
+        /// paragraphs, headings, list items and tables, its images as
+        /// images. Elements it opens and does not close stay open for the
+        /// blocks that follow.
+        ///
+        /// This is not a browser. Tags are read for what they say about
+        /// text, `align` and the size of an image are honoured, and CSS is
+        /// not; a tag that means nothing here is dropped and its content
+        /// kept.
+        private func appendHTML(_ raw: String, to output: NSMutableAttributedString, indent: Int) {
+            let tokens = MarkdownHTML.tokens(raw)
+            let suppressedOnEntry = suppressTop
+            var index = 0
+            var emitted = false
+            var pending = NSMutableAttributedString()
+            var table: HTMLTable?
+            var inline = HTMLInline(style: .body(bodySize))
+
+            var top: HTMLScope? {
+                htmlScopes.last.flatMap { $0.depth == depth ? $0 : nil }
+            }
+
+            /// The style of text right after a block-level tag.
+            func baseStyle() -> InlineStyle {
+                if let table, table.inCell {
+                    return table.cellIsHeader ? tableHeaderStyle : tableBodyStyle
+                }
+                switch top?.kind {
+                case .heading(let level): return headingStyle(level)
+                case .summary, .term: return InlineStyle(size: bodySize, weight: .semibold, color: Prose.headings)
+                default: return .body(bodySize)
+                }
+            }
+
+            /// Every block written after the first is the next block as far
+            /// as `h2 + *` goes.
+            func begin() {
+                if emitted {
+                    suppressTop = pendingSuppress
+                    pendingSuppress = false
+                }
+                emitted = true
+            }
+
+            /// The open item that has yet to get its bullet, looking out
+            /// through a `<p>` or `<div>` inside it.
+            func itemAwaitingMarker() -> Int? {
+                var candidate = htmlScopes.count - 1
+                while candidate >= 0, htmlScopes[candidate].depth == depth {
+                    switch htmlScopes[candidate].kind {
+                    case .item: return htmlScopes[candidate].needsMarker ? candidate : nil
+                    case .container: candidate -= 1
+                    default: return nil
+                    }
+                }
+                return nil
+            }
+
+            func emit(_ text: NSMutableAttributedString) {
+                let level = indent + htmlIndent
+                if let item = itemAwaitingMarker() {
+                    let list = htmlScopes[..<item].lastIndex { $0.depth == depth && $0.kind.isList }
+                    let marker: String
+                    let colour: NSColor
+                    if let list, htmlScopes[list].kind == .list(ordered: true) {
+                        marker = "\(htmlScopes[list].counter).\t"
+                        htmlScopes[list].counter &+= 1
+                        colour = Prose.counters
+                    } else {
+                        marker = listNesting % 2 == 1 ? "•\t" : "◦\t"
+                        colour = Prose.bullets
+                    }
+                    htmlScopes[item].needsMarker = false
+                    for position in htmlScopes.indices
+                    where htmlScopes[position].depth == depth && htmlScopes[position].kind.isList {
+                        htmlScopes[position].hasContent = true
+                    }
+                    let head = NSMutableAttributedString(string: marker, attributes: [
+                        .font: NSFont.systemFont(ofSize: bodySize),
+                        .foregroundColor: colour,
+                    ])
+                    head.append(text)
+                    // The list itself counts as a level; its bullets hang
+                    // out into it, as a Markdown list's do.
+                    appendParagraph(head, to: output, indent: list == nil ? level : level - 1,
+                                    spacing: 8, hanging: 26)
+                    return
+                }
+                switch top?.kind {
+                case .heading(let number):
+                    appendHeading(text, level: number, to: output, indent: level)
+                case .summary:
+                    text.insert(NSAttributedString(string: "▾ ", attributes: attributes(for: baseStyle())), at: 0)
+                    let isInDetails = htmlScopes.contains { $0.depth == depth && $0.kind == .details }
+                    appendParagraph(text, to: output, indent: isInDetails ? level - 1 : level, spacing: 12)
+                case .term:
+                    appendParagraph(text, to: output, indent: level, spacing: 4)
+                default:
+                    let isInList = htmlScopes.contains { $0.depth == depth && $0.kind.isList }
+                    appendParagraph(text, to: output, indent: level, spacing: isInList ? 8 : blockGap)
+                }
+            }
+
+            /// Ends the paragraph being collected.
+            func flush() {
+                let text = pending
+                pending = NSMutableAttributedString()
+                inline = HTMLInline(style: baseStyle())
+                Self.trimBlanks(text)
+                guard text.length > 0 else { return }
+                begin()
+                emit(text)
+            }
+
+            func pop(from position: Int) {
+                let closed = Array(htmlScopes[position...])
+                htmlScopes.removeSubrange(position...)
+                for scope in closed.reversed() where scope.kind.isList && scope.hasContent {
+                    closeList(in: output,
+                              isNested: htmlScopes.contains { $0.depth == depth && $0.kind.isList })
+                }
+            }
+
+            /// The end tags HTML lets an author leave out.
+            func closeImplied(by name: String) {
+                if top?.name == "p" { pop(from: htmlScopes.count - 1) }
+                let closes: (HTMLScope.Kind) -> Bool
+                switch name {
+                case "li": closes = { $0 == .item }
+                case "dt", "dd": closes = { $0 == .term || $0 == .definition }
+                default: return
+                }
+                var candidate = htmlScopes.count - 1
+                while candidate >= 0, htmlScopes[candidate].depth == depth {
+                    let scope = htmlScopes[candidate]
+                    if closes(scope.kind) {
+                        pop(from: candidate)
+                        return
+                    }
+                    if scope.kind.isList || scope.name == "dl" { return }
+                    candidate -= 1
+                }
+            }
+
+            /// A block-level tag inside a table cell is a line break there.
+            func breakLine() {
+                guard pending.length > 0,
+                      pending.mutableString.character(at: pending.length - 1) != 0x2028 else { return }
+                pending.append(NSAttributedString(string: "\u{2028}", attributes: attributes(for: inline.style)))
+            }
+
+            func finishCell() {
+                guard var current = table, current.inCell else { return }
+                let text = pending
+                pending = NSMutableAttributedString()
+                Self.trimBlanks(text)
+                if let last = current.rows.indices.last, current.rows[last].count < Self.maxTableColumns {
+                    current.rows[last].append(.init(text: text, alignment: current.cellAlignment))
+                }
+                current.inCell = false
+                table = current
+                inline = HTMLInline(style: baseStyle())
+            }
+
+            func startRow() {
+                guard var current = table else { return }
+                current.rowIsOpen = true
+                if current.rows.count < Self.maxTableRows { current.rows.append([]) }
+                table = current
+            }
+
+            func emitTable() {
+                guard let finished = table else { return }
+                table = nil
+                inline = HTMLInline(style: baseStyle())
+                let rows = finished.rows.filter { !$0.isEmpty }
+                let columns = rows.map(\.count).max() ?? 0
+                guard columns > 0 else { return }
+                let level = indent + htmlIndent
+
+                func hasImage(_ cell: HTMLTable.Cell) -> Bool {
+                    cell.text.containsAttachments(in: NSRange(location: 0, length: cell.text.length))
+                }
+                // An image cannot be drawn into the image of a table, and a
+                // table of screenshots is a layout more than it is a table.
+                if rows.count <= Self.maxImageTableRows + 1, !rows.contains(where: { $0.contains(where: hasImage) }) {
+                    let cells = rows.map { row in
+                        row.map { Self.tableCell(NSMutableAttributedString(attributedString: $0.text)) }
+                    }
+                    let alignments = rows[0].map { cell -> Markdown.Table.ColumnAlignment? in
+                        switch cell.alignment {
+                        case .center: .center
+                        case .right: .right
+                        case .left: .left
+                        default: nil
+                        }
+                    }
+                    if let attachment = tableAttachment(rows: cells, columns: columns,
+                                                        alignments: alignments, indent: level) {
+                        begin()
+                        append(tableImage: attachment, to: output, indent: level)
+                        return
+                    }
+                }
+                // Otherwise a row is a line: its cells side by side when they
+                // hold pictures, one under the other when they hold text.
+                for row in rows {
+                    let cells = row.filter { $0.text.length > 0 }
+                    guard !cells.isEmpty else { continue }
+                    if cells.contains(where: hasImage) {
+                        let line = NSMutableAttributedString()
+                        for cell in cells {
+                            if line.length > 0 { line.append(NSAttributedString(string: "\u{2003}")) }
+                            line.append(cell.text)
+                        }
+                        begin()
+                        appendParagraph(line, to: output, indent: level, spacing: blockGap)
+                    } else {
+                        for (position, cell) in cells.enumerated() {
+                            begin()
+                            appendParagraph(NSMutableAttributedString(attributedString: cell.text),
+                                            to: output, indent: level,
+                                            spacing: position == cells.count - 1 ? blockGap : 4)
+                        }
+                    }
+                }
+            }
+
+            /// `<pre>` up to its end tag, as a code block.
+            func appendPreformatted() {
+                var code = ""
+                var language: String?
+                collecting: while index < tokens.count {
+                    let token = tokens[index]
+                    index += 1
+                    switch token {
+                    case .text(let text):
+                        code += text
+                    case .open(let tag):
+                        if tag.name == "br" { code += "\n" }
+                        if tag.name == "code", language == nil {
+                            language = tag.attributes["class"]?.split(separator: " ")
+                                .first { $0.hasPrefix("language-") }
+                                .map { String($0.dropFirst("language-".count)) }
+                        }
+                    case .close(let name):
+                        if name == "pre" { break collecting }
+                    }
+                }
+                code = code.trimmingCharacters(in: .newlines)
+                guard !code.isEmpty else { return }
+                begin()
+                append(codeText: code, language: language, to: output, indent: indent + htmlIndent)
+            }
+
+            /// `true` when `name` belongs to a table and has been dealt with.
+            func openTablePart(_ tag: MarkdownHTML.Tag) -> Bool {
+                switch tag.name {
+                case "table":
+                    if table == nil {
+                        flush()
+                        table = HTMLTable()
+                    } else {
+                        table?.nested += 1
+                        breakLine()
+                    }
+                case "tr", "td", "th":
+                    if table == nil {
+                        flush()
+                        table = HTMLTable()
+                    }
+                    if let nested = table?.nested, nested > 0 {
+                        if tag.name == "tr" { breakLine() } else if pending.length > 0 {
+                            _ = appendInline(.text(" "), to: pending, state: &inline)
+                        }
+                        break
+                    }
+                    finishCell()
+                    if tag.name == "tr" {
+                        startRow()
+                    } else {
+                        if table?.rowIsOpen != true { startRow() }
+                        table?.inCell = true
+                        table?.cellIsHeader = tag.name == "th"
+                        table?.cellAlignment = MarkdownHTML.alignment(of: tag)
+                        inline = HTMLInline(style: baseStyle())
+                    }
+                case "thead", "tbody", "tfoot", "caption", "colgroup":
+                    break
+                default:
+                    return false
+                }
+                return true
+            }
+
+            func closeTablePart(_ name: String) -> Bool {
+                switch name {
+                case "table":
+                    guard let current = table else { break }
+                    if current.nested > 0 {
+                        table?.nested -= 1
+                    } else {
+                        finishCell()
+                        emitTable()
+                    }
+                case "tr", "td", "th":
+                    guard let current = table, current.nested == 0 else { break }
+                    finishCell()
+                    if name == "tr" { table?.rowIsOpen = false }
+                case "thead", "tbody", "tfoot", "caption", "colgroup":
+                    break
+                default:
+                    return false
+                }
+                return true
+            }
+
+            func open(_ tag: MarkdownHTML.Tag) {
+                if openTablePart(tag) { return }
+                // Between the cells of a table there is nothing to show.
+                if let table, !table.inCell { return }
+                let isInCell = table != nil
+
+                if tag.name == "hr" {
+                    if isInCell {
+                        breakLine()
+                    } else {
+                        flush()
+                        begin()
+                        appendRule(to: output, indent: indent + htmlIndent)
+                    }
+                } else if tag.name == "pre", !isInCell {
+                    flush()
+                    appendPreformatted()
+                } else if let kind = Self.scopeKind(tag.name) {
+                    if isInCell {
+                        breakLine()
+                        return
+                    }
+                    flush()
+                    closeImplied(by: tag.name)
+                    guard htmlScopes.count < Self.maxHTMLScopes else { return }
+                    var scope = HTMLScope(name: tag.name, kind: kind, depth: depth)
+                    scope.alignment = MarkdownHTML.alignment(of: tag)
+                    scope.needsMarker = kind == .item
+                    if kind == .list(ordered: true), let start = tag.attributes["start"].flatMap({ Int($0) }) {
+                        scope.counter = start
+                    }
+                    htmlScopes.append(scope)
+                    inline = HTMLInline(style: baseStyle())
+                } else {
+                    _ = appendInline(.open(tag), to: pending, state: &inline)
+                }
+            }
+
+            func close(_ name: String) {
+                if closeTablePart(name) { return }
+                if let table, !table.inCell { return }
+                if appendInline(.close(name), to: pending, state: &inline) { return }
+                guard name == "pre" || Self.scopeKind(name) != nil else { return }
+                if table != nil {
+                    breakLine()
+                    return
+                }
+                flush()
+                if let position = htmlScopes.lastIndex(where: { $0.name == name && $0.depth == depth }) {
+                    pop(from: position)
+                }
+                inline = HTMLInline(style: baseStyle())
+            }
+
+            inline = HTMLInline(style: baseStyle())
+            while index < tokens.count {
+                let token = tokens[index]
+                index += 1
+                switch token {
+                case .text:
+                    if let table, !table.inCell { continue }
+                    _ = appendInline(token, to: pending, state: &inline)
+                case .open(let tag):
+                    open(tag)
+                case .close(let name):
+                    close(name)
+                }
+            }
+
+            if table != nil {
+                finishCell()
+                emitTable()
+            } else {
+                flush()
+            }
+            htmlScopes.removeAll { $0.depth == depth && $0.kind.endsWithItsBlock }
+            // A block that showed nothing, a comment say, is not what the
+            // heading before it is followed by.
+            if !emitted { pendingSuppress = suppressedOnEntry }
+        }
+
+        /// Text, and the tags that only change how text looks. `false` for
+        /// any other tag, which is then the caller's to deal with or to drop.
+        private func appendInline(_ token: MarkdownHTML.Token, to output: NSMutableAttributedString,
+                                  state: inout HTMLInline) -> Bool {
+            switch token {
+            case .text(let string):
+                var text = MarkdownHTML.collapsingWhitespace(string)
+                if text.hasPrefix(" "), Self.endsInBlank(output) { text.removeFirst() }
+                if !text.isEmpty {
+                    output.append(NSAttributedString(string: text, attributes: attributes(for: state.style)))
+                }
+                return true
+            case .open(let tag):
+                if let leaf = htmlLeaf(tag, style: state.style) {
+                    output.append(leaf)
+                    return true
+                }
+                guard let style = htmlStyle(tag, over: state.style) else { return false }
+                if state.open.count < Self.maxInlineTags {
+                    state.open.append((tag.name, state.style))
+                    state.style = style
+                }
+                return true
+            case .close(let name):
+                guard let position = state.open.lastIndex(where: { $0.name == name }) else { return false }
+                state.style = state.open[position].outer
+                state.open.removeSubrange(position...)
+                return true
+            }
+        }
+
+        /// What a tag with no content of its own puts in the line, or `nil`
+        /// when `tag` is not one of those.
+        private func htmlLeaf(_ tag: MarkdownHTML.Tag, style: InlineStyle) -> NSAttributedString? {
+            switch tag.name {
+            case "br":
+                return NSAttributedString(string: "\u{2028}", attributes: attributes(for: style))
+            case "img":
+                return image(source: tag.attributes["src"], label: tag.attributes["alt"] ?? "",
+                             width: tag.attributes["width"], height: tag.attributes["height"], style: style)
+            case "input":
+                guard tag.attributes["type"]?.lowercased() == "checkbox" else { return NSAttributedString() }
+                var attributes = attributes(for: style)
+                attributes[.foregroundColor] = Prose.counters
+                return NSAttributedString(string: tag.attributes["checked"] != nil ? "☑︎ " : "☐ ",
+                                          attributes: attributes)
+            case "wbr", "source", "track", "link", "meta", "col", "area", "param":
+                return NSAttributedString()
+            default:
+                return nil
+            }
+        }
+
+        /// The style of text inside `tag`, or `nil` for a tag that says
+        /// nothing about text.
+        private func htmlStyle(_ tag: MarkdownHTML.Tag, over style: InlineStyle) -> InlineStyle? {
+            var inner = style
+            switch tag.name {
+            case "b", "strong":
+                inner = style.bolder()
+                if style.color == Prose.body { inner.color = Prose.headings }
+            case "i", "em", "cite", "var", "dfn":
+                inner.isItalic = true
+            case "u", "ins":
+                inner.isUnderlined = true
+            case "s", "del", "strike":
+                inner.isStruck = true
+            case "code", "tt", "samp":
+                inner.isMono = true
+                if style.color == Prose.body { inner.color = Prose.headings }
+            case "kbd":
+                inner.isMono = true
+                inner.isKey = true
+            case "mark":
+                inner.isMarked = true
+            case "sub":
+                inner.size = max(6, style.size * 0.75)
+                inner.baseline = style.baseline - style.size * 0.15
+            case "sup":
+                inner.size = max(6, style.size * 0.75)
+                inner.baseline = style.baseline + style.size * 0.35
+            case "small":
+                inner.size = max(6, style.size * 0.85)
+            case "big":
+                inner.size = min(72, style.size * 1.15)
+            case "a":
+                // `<a name="top">` marks a place and links nowhere.
+                guard let destination = tag.attributes["href"] else { break }
+                inner.weight = .medium
+                inner.color = Prose.headings
+                inner.isUnderlined = true
+                inner.link = linkTarget(destination)
+            case "span", "font", "abbr", "time", "q", "label", "bdi", "bdo", "nobr", "acronym", "data", "ruby":
+                break
+            default:
+                return nil
+            }
+            return inner
+        }
+
+        private static func isBlank(_ unit: unichar) -> Bool {
+            unit == 0x20 || unit == 0x2028
+        }
+
+        /// Whether a space appended to `text` would show as a second space,
+        /// or as one at the start of a line.
+        private static func endsInBlank(_ text: NSMutableAttributedString) -> Bool {
+            text.length == 0 || isBlank(text.mutableString.character(at: text.length - 1))
+        }
+
+        /// Removes the spaces and line breaks around a paragraph.
+        private static func trimBlanks(_ text: NSMutableAttributedString) {
+            let string = text.mutableString
+            var end = string.length
+            while end > 0, isBlank(string.character(at: end - 1)) { end -= 1 }
+            text.deleteCharacters(in: NSRange(location: end, length: string.length - end))
+            var start = 0
+            while start < string.length, isBlank(string.character(at: start)) { start += 1 }
+            text.deleteCharacters(in: NSRange(location: 0, length: start))
         }
 
         // MARK: Helpers
 
-        private func baseParagraph(indent: Int) -> NSMutableParagraphStyle {
+        /// `aligned` is false for what keeps its own shape whatever HTML
+        /// element it sits in: code, and the grid of a table.
+        private func baseParagraph(indent: Int, aligned: Bool = true) -> NSMutableParagraphStyle {
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineHeightMultiple = 1.47
             let inset = CGFloat(indent) * 26
             paragraph.firstLineHeadIndent = inset
             paragraph.headIndent = inset
+            if aligned, let alignment = htmlAlignment { paragraph.alignment = alignment }
             return paragraph
         }
 
@@ -1067,12 +1773,42 @@ public enum MarkdownAttributedBuilder {
             return survivors.isEmpty ? nil : Paragraph(survivors)
         }
 
-        static func isBreakTag(_ raw: String) -> Bool {
-            let trimmed = raw.trimmingCharacters(in: .whitespaces).lowercased()
-            return trimmed == "<br>" || trimmed == "<br/>" || trimmed == "<br />"
-        }
-
         // MARK: Images
+
+        /// An image in a line of text: the picture itself when it is a local
+        /// file, its `🖼 name` placeholder otherwise. `width` and `height` are
+        /// what an `<img>` asked for.
+        private func image(source: String?, label: String, width: String? = nil, height: String? = nil,
+                           style: InlineStyle) -> NSAttributedString {
+            guard let attachment = imageAttachment(source: source) else {
+                let name = label.isEmpty
+                    ? (source.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "image")
+                    : label
+                var attributes = attributes(for: style.italic())
+                attributes[.foregroundColor] = theme.secondary.nsColor
+                return NSAttributedString(string: "🖼 \(name)", attributes: attributes)
+            }
+            var size = attachment.bounds.size
+            if size.width > 0, size.height > 0 {
+                let natural = size
+                switch (MarkdownHTML.length(width, of: Self.maximumWidth),
+                        MarkdownHTML.length(height, of: natural.height)) {
+                case let (width?, height?): size = CGSize(width: width, height: height)
+                case let (width?, nil): size = CGSize(width: width, height: natural.height * width / natural.width)
+                case let (nil, height?): size = CGSize(width: natural.width * height / natural.height, height: height)
+                case (nil, nil): break
+                }
+                size = Self.fit(size, within: Self.maximumWidth)
+                size.height = min(size.height, Self.maximumImageHeight)
+                attachment.bounds = CGRect(origin: .zero, size: size)
+            }
+            let run = NSMutableAttributedString(attachment: attachment)
+            if let link = style.link {
+                run.addAttributes([.link: link, .toolTip: link.absoluteString],
+                                  range: NSRange(location: 0, length: run.length))
+            }
+            return run
+        }
 
         /// A local image as an `NSTextAttachment`, or `nil` so the caller falls
         /// back to the `🖼 name` placeholder. Remote images stay placeholders:
@@ -1262,6 +1998,16 @@ public enum MarkdownAttributedBuilder {
         var weight: NSFont.Weight
         var color: NSColor
         var isItalic = false
+        var isMono = false
+        var isUnderlined = false
+        var isStruck = false
+        /// `<kbd>`.
+        var isKey = false
+        /// `<mark>`.
+        var isMarked = false
+        var baseline: CGFloat = 0
+        /// Set inside an HTML `<a>`; a Markdown link adds its own.
+        var link: URL?
 
         static func body(_ size: CGFloat) -> InlineStyle {
             InlineStyle(size: size, weight: .regular, color: Prose.body)
