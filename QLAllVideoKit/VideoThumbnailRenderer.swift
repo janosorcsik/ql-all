@@ -59,12 +59,30 @@ public struct VideoThumbnailRenderer: ThumbnailRenderer {
 
     // MARK: Frame extraction
 
+    private static func extractFrame(using file: MediaFile, duration: Double,
+                                     maxWidth: Int, deadline: ContinuousClock.Instant) -> CGImage? {
+        frame(duration: duration, deadline: deadline) { position, deadline in
+            file.picture(at: position, maxWidth: maxWidth, deadline: deadline)
+        }
+    }
+
+    /// Where in the file to look again when the representative frame and the
+    /// keyframes after it are all flat: a long fade-in, a studio card, a
+    /// black lead-in.
+    static let darkRetries: [Double] = [0.25, 0.5]
+
     /// The seek ladder: the representative time, then 5 s, then the very start.
     /// The 5 s and 0 s rungs exist for clips too short or too broken to seek.
     /// Each rung stops a little earlier than the next, so a slow one cannot
     /// spend the time of those after it.
-    private static func extractFrame(using file: MediaFile, duration: Double,
-                                     maxWidth: Int, deadline: ContinuousClock.Instant) -> CGImage? {
+    ///
+    /// A rung that decodes only a flat picture sends the search to
+    /// `darkRetries` instead; the flat picture is kept in case nothing better
+    /// turns up, as it is still a frame of this video.
+    static func frame<Picture>(
+        duration: Double, deadline: ContinuousClock.Instant,
+        decode: (_ position: Double, _ deadline: ContinuousClock.Instant) -> (image: Picture, isBlank: Bool)?
+    ) -> Picture? {
         let rungs: [(position: Double, deadline: ContinuousClock.Instant)] = [
             (RepresentativeFrame.time(duration: duration), deadline - fallbackReserve),
             (5.0, deadline - fallbackReserve / 2),
@@ -73,9 +91,18 @@ public struct VideoThumbnailRenderer: ThumbnailRenderer {
         for rung in rungs {
             // A seek past the end fails; skip rather than burn a rung on it.
             if rung.position > 0, duration > 0, rung.position >= duration { continue }
-            if let image = file.frame(at: rung.position, maxWidth: maxWidth, deadline: rung.deadline) {
-                return image
+            guard let found = decode(rung.position, rung.deadline) else { continue }
+            guard found.isBlank, duration > 0 else { return found.image }
+
+            for fraction in darkRetries {
+                let position = duration * fraction
+                // The same keyframe again would be the same flat picture.
+                guard abs(position - rung.position) >= 1 else { continue }
+                if let retry = decode(position, deadline - fallbackReserve / 2), !retry.isBlank {
+                    return retry.image
+                }
             }
+            return found.image
         }
         return nil
     }

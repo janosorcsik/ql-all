@@ -10,10 +10,21 @@ public struct VideoInfo: Sendable {
     public struct Track: Sendable {
         public let codecName: String
         public let language: String?
+        /// Audio only; 0 when the header does not say.
+        public var channels = 0
+        public var isForced = false
+        public var isHearingImpaired = false
+        public var isCommentary = false
     }
 
+    /// The picture as it is meant to be seen: a clip stored on its side
+    /// reports the upright size here, and `displayAspectRatio` likewise.
     public let width: Int
     public let height: Int
+    /// Clockwise quarter turns from the stored picture to the upright one,
+    /// 0...3. Phones record every clip in the sensor's landscape and leave a
+    /// note in the header saying which way up it was held.
+    public let quarterTurns: Int
     public let frameRate: Double
     public let duration: Double
     public let containerName: String
@@ -121,6 +132,14 @@ public final class MediaFile {
         }
         self.format = format
 
+        // E-AC-3 with Atmos carries its extra channels in a dependent
+        // substream. Probing runs the parser over the first packets and
+        // replaces the container's channel count with that of one substream
+        // (7.1 turns into "4ch"), so the declared counts are noted first.
+        let declaredChannels = (0..<Int(format.pointee.nb_streams)).map { index in
+            Int(format.pointee.streams[index]?.pointee.codecpar.pointee.ch_layout.nb_channels ?? 0)
+        }
+
         // Stream probing: needed for codec parameters on containers that do
         // not declare them up front (MPEG-PS/TS). Cheap on the rest.
         //
@@ -156,7 +175,7 @@ public final class MediaFile {
             format.pointee.streams[index]?.pointee.discard = AVDISCARD_ALL
         }
 
-        info = Self.probe(format, videoIndex: videoIndex)
+        info = Self.probe(format, videoIndex: videoIndex, declaredChannels: declaredChannels)
     }
 
     deinit {
@@ -266,6 +285,16 @@ public final class MediaFile {
                       maxWidth: Int = .max,
                       maxHeight: Int = MediaFile.maxOutputHeight,
                       deadline: ContinuousClock.Instant = .now + .seconds(3)) -> CGImage? {
+        picture(at: seconds, maxWidth: maxWidth, maxHeight: maxHeight, deadline: deadline)?.image
+    }
+
+    /// `frame(at:)`, also saying whether the picture it settled for is still
+    /// a flat one, so a caller free to look elsewhere in the file can.
+    public func picture(at seconds: Double,
+                        maxWidth: Int = .max,
+                        maxHeight: Int = MediaFile.maxOutputHeight,
+                        deadline: ContinuousClock.Instant = .now + .seconds(3))
+        -> (image: CGImage, isBlank: Bool)? {
         guard let format, ContinuousClock.now < deadline, let codec = openDecoder() else { return nil }
         let stream = format.pointee.streams[Int(videoIndex)]!
         interrupt.deadline = deadline
@@ -297,14 +326,14 @@ public final class MediaFile {
         }
 
         var inspected = 0
-        var lastBlank: CGImage?
-        for attempt in 0...Self.maxBlankSkips {
+        var lastBlank: (image: CGImage, isBlank: Bool)?
+        for _ in 0...Self.maxBlankSkips {
             guard let picture = nextKeyframe(codec: codec, packet: packet, frame: frame,
                                              maxWidth: maxWidth, maxHeight: maxHeight,
                                              deadline: deadline, inspected: &inspected)
             else { return lastBlank }
-            if !picture.isBlank || attempt == Self.maxBlankSkips { return picture.image }
-            lastBlank = picture.image
+            if !picture.isBlank { return picture }
+            lastBlank = picture
         }
         return lastBlank
     }
@@ -445,14 +474,20 @@ public final class MediaFile {
         guard sourceWidth > 0, sourceHeight > 0 else { return nil }
         let sourceFormat = frame.pointee.format
 
+        // The caller's limits are for the picture as shown; one stored on its
+        // side is scaled with them swapped and turned upright afterwards.
+        let sideways = info.quarterTurns % 2 == 1
+        let widthLimit = sideways ? maxHeight : maxWidth
+        let heightLimit = sideways ? maxWidth : maxHeight
+
         var width = sourceWidth, height = sourceHeight
-        if maxWidth > 0, Int(sourceWidth) > maxWidth {
-            width  = Int32(maxWidth)
-            height = max(2, Int32((Double(sourceHeight) * Double(maxWidth) / Double(sourceWidth)).rounded())) & ~1
+        if widthLimit > 0, Int(sourceWidth) > widthLimit {
+            width  = Int32(widthLimit)
+            height = max(2, Int32((Double(sourceHeight) * Double(widthLimit) / Double(sourceWidth)).rounded())) & ~1
         }
         // A tall, narrow frame slips under the width cap: 16 × 1.8M pixels is
         // a legal size and 115 MB of BGRA. Bound the height as well.
-        let heightCap = Int32(min(max(maxHeight, 2), Self.maxOutputHeight))
+        let heightCap = Int32(min(max(heightLimit, 2), Self.maxOutputHeight))
         if height > heightCap {
             width  = max(2, Int32((Double(width) * Double(heightCap) / Double(height)).rounded())) & ~1
             height = heightCap
@@ -524,20 +559,29 @@ public final class MediaFile {
         let blank = Self.isBlankLuma(frame)
             ?? Self.isBlank(buffer, width: Int(width), height: Int(height), stride: stride, tenBit: hdr)
 
-        guard let provider = CGDataProvider(dataInfo: nil, data: buffer, size: length,
+        var pixels = (buffer: buffer, width: Int(width), height: Int(height))
+        if info.quarterTurns != 0 {
+            pixels = Self.turned(buffer, width: pixels.width, height: pixels.height,
+                                 quarterTurns: info.quarterTurns)
+            buffer.deallocate()
+        }
+        let upright = pixels.buffer
+        let uprightStride = pixels.width * 4
+
+        guard let provider = CGDataProvider(dataInfo: nil, data: upright, size: length,
                                             releaseData: { _, data, _ in data.deallocate() })
-        else { buffer.deallocate(); return nil }
+        else { upright.deallocate(); return nil }
 
         let image: CGImage?
         if hdr {
             image = Self.makeHDRImage(frame: frame,
-                                      buffer: buffer, provider: provider,
-                                      width: Int(width), height: Int(height),
-                                      stride: stride)
+                                      buffer: upright, provider: provider,
+                                      width: pixels.width, height: pixels.height,
+                                      stride: uprightStride)
         } else {
             image = CGImage(
-                width: Int(width), height: Int(height),
-                bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: stride,
+                width: pixels.width, height: pixels.height,
+                bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: uprightStride,
                 space: CGColorSpace(name: CGColorSpace.sRGB)!,
                 bitmapInfo: CGBitmapInfo(rawValue:
                     CGImageAlphaInfo.noneSkipFirst.rawValue |
@@ -714,7 +758,11 @@ public final class MediaFile {
 
     // MARK: Probe
 
-    private static func probe(_ format: UnsafeMutablePointer<AVFormatContext>, videoIndex: Int32) -> VideoInfo {
+    private static func probe(
+        _ format: UnsafeMutablePointer<AVFormatContext>,
+        videoIndex: Int32,
+        declaredChannels: [Int]
+    ) -> VideoInfo {
         let stream = format.pointee.streams[Int(videoIndex)]!
         let par = stream.pointee.codecpar.pointee
 
@@ -753,9 +801,15 @@ public final class MediaFile {
         // Whether HDR10 mastering display or content light level side data is
         // present — a signal of HDR even when color_trc is unspecified.
         var hasMasteringData = false
+        var quarterTurns = 0
         for index in 0..<Int(par.nb_coded_side_data) {
             let side = par.coded_side_data[index]
             switch side.type {
+            case AV_PKT_DATA_DISPLAYMATRIX:
+                guard let data = side.data, side.size >= 9 * MemoryLayout<Int32>.size else { continue }
+                var matrix = [Int32](repeating: 0, count: 9)
+                matrix.withUnsafeMutableBytes { $0.copyMemory(from: UnsafeRawBufferPointer(start: data, count: $0.count)) }
+                quarterTurns = Self.quarterTurns(forDisplayRotation: av_display_rotation_get(matrix))
             case AV_PKT_DATA_DOVI_CONF:
                 guard let data = side.data,
                       side.size >= MemoryLayout<AVDOVIDecoderConfigurationRecord>.size else { continue }
@@ -781,19 +835,33 @@ public final class MediaFile {
             if let entry = av_dict_get(other.pointee.metadata, "language", nil, 0), let value = entry.pointee.value {
                 language = String(cString: value)
             }
+            let disposition = other.pointee.disposition
+            var track = VideoInfo.Track(codecName: name, language: language)
+            track.isForced = disposition & AV_DISPOSITION_FORCED != 0
+            track.isHearingImpaired = disposition & AV_DISPOSITION_HEARING_IMPAIRED != 0
+            track.isCommentary = disposition & AV_DISPOSITION_COMMENT != 0
             switch codecpar.codec_type {
             case AVMEDIA_TYPE_AUDIO:
-                audio.append(.init(codecName: name, language: language))
+                track.channels = max(0, Int(codecpar.ch_layout.nb_channels))
+                if codecpar.codec_id == AV_CODEC_ID_EAC3, index < declaredChannels.count {
+                    track.channels = max(track.channels, declaredChannels[index])
+                }
+                audio.append(track)
                 if sampleRate == nil, codecpar.sample_rate > 0 { sampleRate = Int(codecpar.sample_rate) }
-                if channels == nil, codecpar.ch_layout.nb_channels > 0 { channels = Int(codecpar.ch_layout.nb_channels) }
+                if channels == nil, track.channels > 0 { channels = track.channels }
             case AVMEDIA_TYPE_SUBTITLE:
-                subtitles.append(.init(codecName: name, language: language))
+                subtitles.append(track)
             default: break
             }
         }
 
+        let sideways = quarterTurns % 2 == 1
+        if sideways, displayAspect > 0 { displayAspect = 1 / displayAspect }
+
         return VideoInfo(
-            width: Int(par.width), height: Int(par.height),
+            width: Int(sideways ? par.height : par.width),
+            height: Int(sideways ? par.width : par.height),
+            quarterTurns: quarterTurns,
             frameRate: frameRate, duration: duration,
             containerName: String(cString: format.pointee.iformat.pointee.name),
             codecName: String(cString: avcodec_get_name(par.codec_id)),
@@ -805,6 +873,50 @@ public final class MediaFile {
             chapters: chapters(format),
             audioSampleRate: sampleRate, audioChannels: channels
         )
+    }
+
+    /// Clockwise quarter turns for a display matrix's rotation, which FFmpeg
+    /// reports in degrees counter-clockwise. Anything that is not a quarter
+    /// turn (a matrix can hold any angle, or none) leaves the picture alone.
+    static func quarterTurns(forDisplayRotation degrees: Double) -> Int {
+        guard degrees.isFinite, abs(degrees) <= 360 else { return 0 }
+        let turns = (-degrees / 90).rounded()
+        guard abs(-degrees - turns * 90) <= 1 else { return 0 }
+        return ((Int(turns) % 4) + 4) % 4
+    }
+
+    /// A copy of a tightly packed 32-bit picture turned clockwise by
+    /// `quarterTurns`, with its new size. The caller owns the buffer.
+    static func turned(_ source: UnsafeRawPointer, width: Int, height: Int,
+                       quarterTurns: Int) -> (buffer: UnsafeMutableRawPointer, width: Int, height: Int) {
+        let count = width * height
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: count * 4, alignment: 64)
+        let from = source.assumingMemoryBound(to: UInt32.self)
+        let to = buffer.assumingMemoryBound(to: UInt32.self)
+        switch quarterTurns {
+        case 1:
+            // The left column, read bottom to top, becomes the top row.
+            for row in 0..<width {
+                for column in 0..<height {
+                    to[row * height + column] = from[(height - 1 - column) * width + row]
+                }
+            }
+            return (buffer, height, width)
+        case 2:
+            for index in 0..<count { to[index] = from[count - 1 - index] }
+            return (buffer, width, height)
+        case 3:
+            // The right column, read top to bottom, becomes the top row.
+            for row in 0..<width {
+                for column in 0..<height {
+                    to[row * height + column] = from[column * width + (width - 1 - row)]
+                }
+            }
+            return (buffer, height, width)
+        default:
+            buffer.copyMemory(from: source, byteCount: count * 4)
+            return (buffer, width, height)
+        }
     }
 
     private static func chapters(_ format: UnsafeMutablePointer<AVFormatContext>) -> [VideoChapter] {

@@ -26,8 +26,8 @@ public struct VideoDocument: Sendable {
     public let audioCodecName: String?
     public let audioSampleRate: Int?
     public let audioChannels: Int?
-    public let audioTrackCount: Int
-    public let subtitleTrackCount: Int
+    public let audioTracks: [VideoInfo.Track]
+    public let subtitleTracks: [VideoInfo.Track]
 
     /// Container bitrate in bits per second, derived. `nil` when the duration is
     /// unknown or absurdly short, where the number would be meaningless.
@@ -59,8 +59,8 @@ public struct VideoDocument: Sendable {
         self.audioCodecName = info.audioCodecName
         self.audioSampleRate = info.audioSampleRate
         self.audioChannels = info.audioChannels
-        self.audioTrackCount = info.audioTracks.count
-        self.subtitleTrackCount = info.subtitleTracks.count
+        self.audioTracks = info.audioTracks
+        self.subtitleTracks = info.subtitleTracks
         self.displayAspectRatio = info.displayAspectRatio
         self.declaredBitRate = info.bitRate
     }
@@ -198,17 +198,113 @@ extension VideoDocument {
         return fields
     }
 
+    /// The sound fields of a file whose one sound track fits beside the video
+    /// fields. Empty when `trackSummary` lists the tracks instead.
     public var audioSummaryFields: [String] {
+        guard trackSummary == nil else { return [] }
         var fields: [String] = []
         if let audioCodecName, !audioCodecName.isEmpty {
-            fields.append(Self.prettyAudioCodecName(audioCodecName))
+            let codec = Self.prettyAudioCodecName(audioCodecName)
+            let language = Self.languageName(audioTracks.first?.language)
+            fields.append(language.map { "\($0) \(codec)" } ?? codec)
         }
         if let audioChannels, audioChannels > 0 { fields.append(Self.channelLabel(audioChannels)) }
         if let audioSampleRate, audioSampleRate > 0 {
             fields.append(String(format: "%.3g kHz", Double(audioSampleRate) / 1000))
         }
-        if audioTrackCount > 1 { fields.append(Human.count(audioTrackCount, "audio track")) }
-        if subtitleTrackCount > 0 { fields.append(Human.count(subtitleTrackCount, "subtitle track")) }
         return fields
+    }
+
+    /// A second header line naming every sound and subtitle track:
+    /// `Audio: Hungarian E-AC-3 7.1, English DTS 5.1  ·  Subtitles: Hungarian,
+    /// English (forced)`. `nil` when there is one sound track and no subtitle.
+    public var trackSummary: String? {
+        Self.trackSummary(audio: audioTracks, subtitles: subtitleTracks)
+    }
+
+    static func trackSummary(audio audioTracks: [VideoInfo.Track],
+                             subtitles subtitleTracks: [VideoInfo.Track]) -> String? {
+        guard audioTracks.count > 1 || !subtitleTracks.isEmpty else { return nil }
+        var groups: [String] = []
+        let audio = listing(audioTracks.map(audioLabel), limit: listedAudioTracks)
+        if !audio.isEmpty { groups.append("Audio: " + audio) }
+        let subtitles = listing(subtitleTracks.map(subtitleLabel),
+                                limit: listedSubtitleTracks)
+        if !subtitles.isEmpty { groups.append("Subtitles: " + subtitles) }
+        return Human.fields(groups)
+    }
+
+    /// A disc rip can carry dozens of tracks; the line names the first few
+    /// kinds and counts the rest.
+    static let listedAudioTracks = 4
+    static let listedSubtitleTracks = 8
+
+    /// `Hungarian E-AC-3 7.1`, `English AAC Stereo (commentary)`.
+    static func audioLabel(_ track: VideoInfo.Track) -> String {
+        var words: [String] = []
+        if let language = languageName(track.language) { words.append(language) }
+        if !track.codecName.isEmpty { words.append(prettyAudioCodecName(track.codecName)) }
+        if track.channels > 0 { words.append(channelLabel(track.channels)) }
+        if track.isCommentary { words.append("(commentary)") }
+        return words.joined(separator: " ")
+    }
+
+    /// `English`, `English (forced)`, `English (SDH)`; the format's name when
+    /// the track does not say what language it is in.
+    static func subtitleLabel(_ track: VideoInfo.Track) -> String {
+        var words = [languageName(track.language) ?? prettySubtitleCodecName(track.codecName)]
+        if track.isForced { words.append("(forced)") }
+        if track.isHearingImpaired { words.append("(SDH)") }
+        if track.isCommentary { words.append("(commentary)") }
+        return words.joined(separator: " ")
+    }
+
+    static func prettySubtitleCodecName(_ name: String) -> String {
+        switch name {
+        case "subrip", "srt":       return "SRT"
+        case "ass", "ssa":          return "ASS"
+        case "webvtt":              return "WebVTT"
+        case "mov_text":            return "Text"
+        case "hdmv_pgs_subtitle":   return "PGS"
+        case "dvd_subtitle":        return "VobSub"
+        case "dvb_subtitle":        return "DVB"
+        case "dvb_teletext":        return "Teletext"
+        case "eia_608", "eia_708":  return "Closed captions"
+        default:                    return name.isEmpty ? "Unknown" : name.uppercased()
+        }
+    }
+
+    /// `hun` → `Hungarian`. Containers store ISO 639 codes, two or three
+    /// letters, sometimes with a region; the system knows their names. The
+    /// codes that mean "no particular language" name nothing worth showing.
+    static func languageName(_ code: String?) -> String? {
+        guard let code = code?.trimmingCharacters(in: .whitespaces).lowercased(),
+              (2...12).contains(code.count),
+              !["und", "mul", "zxx", "mis", "qaa", "unk"].contains(code),
+              code.unicodeScalars.allSatisfy({ ($0.isASCII && $0.properties.isAlphabetic) || $0 == "-" || $0 == "_" })
+        else { return nil }
+        if let name = english.localizedString(forIdentifier: code), !name.isEmpty, name.lowercased() != code {
+            return name
+        }
+        return code.count <= 3 ? code.uppercased() : nil
+    }
+
+    private static let english = Locale(identifier: "en_US")
+
+    /// Joins labels in their order, folding repeats into `English ×2` and
+    /// everything past `limit` kinds into `+3 more`.
+    static func listing(_ labels: [String], limit: Int) -> String {
+        var order: [String] = []
+        var counts: [String: Int] = [:]
+        for label in labels where !label.isEmpty {
+            if counts[label] == nil { order.append(label) }
+            counts[label, default: 0] += 1
+        }
+        var parts = order.prefix(limit).map { label in
+            counts[label]! > 1 ? "\(label) ×\(counts[label]!)" : label
+        }
+        let rest = order.dropFirst(limit).reduce(0) { $0 + counts[$1]! }
+        if rest > 0 { parts.append("+\(rest) more") }
+        return parts.joined(separator: ", ")
     }
 }

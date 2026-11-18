@@ -124,6 +124,7 @@ public final class ContactSheetView: NSView {
         let summary = bar.addSummary(Human.fields(parts))
         summary.font = Human.digits(.subheadline, weight: .medium)
         summaryLabel = summary
+        if let tracks = header.document.trackSummary { bar.addDetail(tracks) }
         bar.install(over: [stripScroll], content: split, in: self)
         barHeight = bar.barHeight
         // Pin the stage's top to the bar's bottom so it always clears the

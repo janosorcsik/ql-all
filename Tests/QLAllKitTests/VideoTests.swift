@@ -190,6 +190,181 @@ private enum Y4M {
     }
 }
 
+@Suite struct VideoRotationTests {
+
+    @Test func displayRotationBecomesClockwiseQuarterTurns() {
+        // FFmpeg counts counter-clockwise; a portrait phone clip says -90.
+        #expect(MediaFile.quarterTurns(forDisplayRotation: -90) == 1)
+        #expect(MediaFile.quarterTurns(forDisplayRotation: 90) == 3)
+        #expect(MediaFile.quarterTurns(forDisplayRotation: 180) == 2)
+        #expect(MediaFile.quarterTurns(forDisplayRotation: -180) == 2)
+        #expect(MediaFile.quarterTurns(forDisplayRotation: -89.6) == 1)
+        #expect(MediaFile.quarterTurns(forDisplayRotation: 0) == 0)
+        #expect(MediaFile.quarterTurns(forDisplayRotation: 360) == 0)
+    }
+
+    @Test func otherAnglesLeaveThePictureAlone() {
+        #expect(MediaFile.quarterTurns(forDisplayRotation: 45) == 0)
+        #expect(MediaFile.quarterTurns(forDisplayRotation: -80) == 0)
+        #expect(MediaFile.quarterTurns(forDisplayRotation: .nan) == 0)
+        #expect(MediaFile.quarterTurns(forDisplayRotation: .infinity) == 0)
+        #expect(MediaFile.quarterTurns(forDisplayRotation: 1e12) == 0)
+    }
+
+    /// A 3 × 2 picture:  1 2 3
+    ///                   4 5 6
+    private func turned(_ quarterTurns: Int) -> (pixels: [UInt32], width: Int, height: Int) {
+        let source: [UInt32] = [1, 2, 3, 4, 5, 6]
+        return source.withUnsafeBytes { bytes in
+            let result = MediaFile.turned(bytes.baseAddress!, width: 3, height: 2, quarterTurns: quarterTurns)
+            defer { result.buffer.deallocate() }
+            let pixels = Array(UnsafeBufferPointer(start: result.buffer.assumingMemoryBound(to: UInt32.self),
+                                                   count: 6))
+            return (pixels, result.width, result.height)
+        }
+    }
+
+    @Test func oneTurnPutsTheLeftEdgeOnTop() {
+        let result = turned(1)
+        #expect(result.width == 2)
+        #expect(result.height == 3)
+        #expect(result.pixels == [4, 1, 5, 2, 6, 3])
+    }
+
+    @Test func twoTurnsReverseThePicture() {
+        let result = turned(2)
+        #expect(result.width == 3)
+        #expect(result.height == 2)
+        #expect(result.pixels == [6, 5, 4, 3, 2, 1])
+    }
+
+    @Test func threeTurnsPutTheRightEdgeOnTop() {
+        let result = turned(3)
+        #expect(result.width == 2)
+        #expect(result.height == 3)
+        #expect(result.pixels == [3, 6, 2, 5, 1, 4])
+    }
+
+    @Test func noTurnIsACopy() {
+        #expect(turned(0).pixels == [1, 2, 3, 4, 5, 6])
+    }
+}
+
+@Suite struct VideoTrackSummaryTests {
+
+    @Test func languageCodesBecomeNames() {
+        #expect(VideoDocument.languageName("hun") == "Hungarian")
+        #expect(VideoDocument.languageName("eng") == "English")
+        #expect(VideoDocument.languageName("ger") == "German")
+        #expect(VideoDocument.languageName("fre") == "French")
+        #expect(VideoDocument.languageName(" EN ") == "English")
+    }
+
+    @Test func placeholderCodesAreNoLanguage() {
+        #expect(VideoDocument.languageName(nil) == nil)
+        #expect(VideoDocument.languageName("") == nil)
+        #expect(VideoDocument.languageName("und") == nil)
+        #expect(VideoDocument.languageName("mul") == nil)
+        #expect(VideoDocument.languageName("zxx") == nil)
+        #expect(VideoDocument.languageName("a\u{202E}b") == nil)
+        #expect(VideoDocument.languageName(String(repeating: "x", count: 4_000)) == nil)
+    }
+
+    @Test func audioTrackSaysLanguageCodecAndChannels() {
+        let track = VideoInfo.Track(codecName: "eac3", language: "hun", channels: 6)
+        #expect(VideoDocument.audioLabel(track) == "Hungarian E-AC-3 5.1")
+        let commentary = VideoInfo.Track(codecName: "aac", language: "eng", channels: 2, isCommentary: true)
+        #expect(VideoDocument.audioLabel(commentary) == "English AAC Stereo (commentary)")
+        #expect(VideoDocument.audioLabel(.init(codecName: "dts", language: nil)) == "DTS")
+    }
+
+    @Test func subtitleTrackSaysLanguageAndKind() {
+        #expect(VideoDocument.subtitleLabel(.init(codecName: "subrip", language: "hun")) == "Hungarian")
+        #expect(VideoDocument.subtitleLabel(.init(codecName: "subrip", language: "eng", isForced: true))
+                == "English (forced)")
+        #expect(VideoDocument.subtitleLabel(.init(codecName: "subrip", language: "eng", isHearingImpaired: true))
+                == "English (SDH)")
+        #expect(VideoDocument.subtitleLabel(.init(codecName: "hdmv_pgs_subtitle", language: nil)) == "PGS")
+    }
+
+    @Test func repeatsFoldAndLongListsAreCut() {
+        #expect(VideoDocument.listing(["English", "Hungarian", "English"], limit: 4) == "English ×2, Hungarian")
+        #expect(VideoDocument.listing(["a", "b", "c", "d"], limit: 2) == "a, b, +2 more")
+        #expect(VideoDocument.listing([], limit: 2) == "")
+    }
+
+    @Test func oneAudioTrackStaysOnTheFirstLine() {
+        let audio = [VideoInfo.Track(codecName: "aac", language: "eng", channels: 2)]
+        #expect(VideoDocument.trackSummary(audio: audio, subtitles: []) == nil)
+        #expect(VideoDocument.trackSummary(audio: [], subtitles: []) == nil)
+    }
+
+    @Test func severalTracksGetTheirOwnLine() throws {
+        let summary = try #require(VideoDocument.trackSummary(
+            audio: [.init(codecName: "eac3", language: "hun", channels: 8),
+                    .init(codecName: "dts", language: "eng", channels: 6)],
+            subtitles: [.init(codecName: "subrip", language: "hun"),
+                        .init(codecName: "subrip", language: "eng", isForced: true)]))
+        #expect(summary.contains("Audio: Hungarian E-AC-3 7.1, English DTS 5.1"))
+        #expect(summary.contains("Subtitles: Hungarian, English (forced)"))
+    }
+}
+
+@Suite struct ThumbnailFrameSearchTests {
+
+    private let deadline = ContinuousClock.now + .seconds(60)
+
+    private func search(duration: Double, _ pictures: [Double: (String, Bool)]) -> (found: String?, asked: [Double]) {
+        var asked: [Double] = []
+        let found = VideoThumbnailRenderer.frame(duration: duration, deadline: deadline) { position, _ in
+            asked.append(position)
+            return pictures[position].map { (image: $0.0, isBlank: $0.1) }
+        }
+        return (found, asked)
+    }
+
+    @Test func aGoodFirstFrameEndsTheSearch() {
+        let result = search(duration: 600, [60: ("tenth", false)])
+        #expect(result.found == "tenth")
+        #expect(result.asked == [60])
+    }
+
+    @Test func aFlatFrameSendsTheSearchFurtherIn() {
+        let result = search(duration: 600, [60: ("black", true), 150: ("quarter", false)])
+        #expect(result.found == "quarter")
+        #expect(result.asked == [60, 150])
+    }
+
+    @Test func halfwayIsTriedLast() {
+        let result = search(duration: 600, [60: ("black", true), 150: ("black too", true), 300: ("half", false)])
+        #expect(result.found == "half")
+        #expect(result.asked == [60, 150, 300])
+    }
+
+    @Test func aVideoThatIsFlatThroughoutStillGetsItsFrame() {
+        let result = search(duration: 600, [60: ("black", true), 150: ("black too", true)])
+        #expect(result.found == "black")
+        #expect(result.asked == [60, 150, 300])
+    }
+
+    @Test func shortClipDoesNotAskForTheSameFrameTwice() {
+        // Under ten seconds the representative frame is already the midpoint.
+        let result = search(duration: 8, [4: ("black", true), 2: ("quarter", false)])
+        #expect(result.found == "quarter")
+        #expect(result.asked == [4, 2])
+    }
+
+    @Test func unseekableFileFallsBackToItsStart() {
+        let result = search(duration: 600, [0: ("start", false)])
+        #expect(result.found == "start")
+        #expect(result.asked == [60, 5, 0])
+    }
+
+    @Test func nothingDecodableIsNothing() {
+        #expect(search(duration: 600, [:]).found == nil)
+    }
+}
+
 @Suite struct TransportStreamGuardTests {
 
     @Test func typeScriptIsRefused() throws {
