@@ -60,6 +60,26 @@ public struct EPUBDocument: Sendable {
     /// let an archive built to be slow hold the preview four times as long.
     static let openBudget: Duration = .seconds(10)
 
+    static let rightsPaths = ["META-INF/rights.xml", "META-INF/sinf.xml", "META-INF/license.lcpl"]
+
+    /// Which rights management locked the book, as far as the files beside
+    /// `encryption.xml` give it away. Each scheme leaves its own: Readium LCP
+    /// a licence document, Apple a `sinf.xml`, Adobe its ADEPT `rights.xml`.
+    static func protectionScheme(files: [String: Data]) -> String? {
+        func mentions(_ path: String, _ words: [String]) -> Bool {
+            guard let data = files[path] else { return false }
+            let text = String(decoding: data.prefix(64 * 1024), as: UTF8.self).lowercased()
+            return words.contains(where: text.contains)
+        }
+        if files["META-INF/license.lcpl"] != nil
+            || mentions("META-INF/encryption.xml", ["readium.org", "license.lcpl"]) {
+            return "Readium LCP"
+        }
+        if files["META-INF/sinf.xml"] != nil { return "Apple FairPlay" }
+        if mentions("META-INF/rights.xml", ["adept", "adobe"]) { return "Adobe DRM" }
+        return nil
+    }
+
     public init(url: URL) throws {
         let size = try TextFileReader.fileSize(of: url)
         if size > Self.sizeLimit {
@@ -77,9 +97,10 @@ public struct EPUBDocument: Sendable {
 
         // Pass 1 — the container tells us where the package document lives,
         // and `encryption.xml`, when there is one, which files are ciphertext.
+        // The other three only say whose lock it is.
         let meta = try LibArchive.extract(
             at: url,
-            paths: ["META-INF/container.xml", "META-INF/encryption.xml"],
+            paths: Set(["META-INF/container.xml", "META-INF/encryption.xml"] + Self.rightsPaths),
             maxEntryBytes: 1024 * 1024,
             deadline: deadline
         )
@@ -112,7 +133,7 @@ public struct EPUBDocument: Sendable {
         // Font obfuscation lists fonts only. When the text itself is listed
         // the book is DRM-protected, and its chapters would show as noise.
         if !spinePaths.isEmpty, spinePaths.allSatisfy(encrypted.contains) {
-            throw QLAllError.unsupported("DRM-protected EPUB")
+            throw QLAllError.protected(Self.protectionScheme(files: meta))
         }
         let navPath = package.navigationHref.map(resolve)
         let coverPath = package.coverHref.map(resolve)

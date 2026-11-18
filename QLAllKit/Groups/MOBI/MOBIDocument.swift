@@ -45,6 +45,11 @@ public struct MOBIDocument: Sendable {
     /// cover are still valid, but there is no text to show.
     public let isReadable: Bool
 
+    /// The header declares encryption (Kindle or Mobipocket DRM), which is
+    /// why there is no text; otherwise an unreadable book is a compression
+    /// this decoder lacks.
+    public let isProtected: Bool
+
     /// Mobipocket books are almost always tiny (a few MB of text plus one
     /// cover image); this just keeps a single hostile file from ballooning
     /// memory the way a 64 MB+ limit would for the Code group's plain text.
@@ -274,13 +279,21 @@ public struct MOBIDocument: Sendable {
         self.coverImage = coverImage
         self.htmlText = htmlText
         self.isReadable = isReadable
+        self.isProtected = isEncrypted
+    }
+
+    /// What to say in place of the text when there is none to show.
+    public var unreadableReason: String {
+        isProtected
+            ? "This book is copy-protected, so its text can't be shown."
+            : "This book's text is packed in a way this preview doesn't read."
     }
 
     public var summary: String {
         var parts: [String] = []
         if !authors.isEmpty { parts.append(authors.joined(separator: ", ")) }
         if let publisher, !publisher.isEmpty { parts.append(publisher) }
-        if !isReadable { parts.append("text couldn't be extracted") }
+        if !isReadable { parts.append(isProtected ? "copy-protected" : "text couldn't be extracted") }
         return Human.fields(parts)
     }
 

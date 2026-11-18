@@ -170,7 +170,7 @@ public enum LibArchive {
             archive_read_support_filter_rpm,
         ]
         guard filters.allSatisfy({ $0(handle) == ARCHIVE_OK }) else {
-            throw QLAllError.unsupported("this system's libarchive")
+            throw QLAllError.unsupported("a compression this Mac's libarchive lacks")
         }
         if allowRaw {
             // A lone compressed stream: a tar or cpio if it turns out to hold
@@ -204,7 +204,7 @@ public enum LibArchive {
 
         guard source.open(handle) == ARCHIVE_OK else {
             if try source.gaveUp() { return false }
-            throw QLAllError.malformed(errorText(handle) ?? "libarchive: could not open the archive")
+            throw failure(errorText(handle), fallback: "libarchive: could not open the archive")
         }
         defer { archive_read_close(handle) }
 
@@ -214,7 +214,7 @@ public enum LibArchive {
             if status == ARCHIVE_EOF { return true }
             guard status == ARCHIVE_OK || status == ARCHIVE_WARN, let raw else {
                 if try source.gaveUp() { return false }
-                throw QLAllError.malformed(errorText(handle) ?? "libarchive: damaged entry header")
+                throw failure(errorText(handle), fallback: "libarchive: damaged entry header")
             }
 
             let entry = makeEntry(raw)
@@ -429,7 +429,7 @@ public enum LibArchive {
             }
             if read == 0 { break }
             if read < 0 {
-                throw QLAllError.malformed(errorText(handle) ?? "libarchive: read failed")
+                throw failure(errorText(handle), fallback: "libarchive: read failed")
             }
             // The declared size is only a claim; count what actually arrives.
             guard read <= maxBytes - data.count else {
@@ -438,6 +438,19 @@ public enum LibArchive {
             data.append(contentsOf: buffer[0..<read])
         }
         return data
+    }
+
+    /// What a libarchive failure means to the person looking at the panel.
+    /// A locked archive is not a damaged one, and libarchive only tells the
+    /// two apart in its message: "Passphrase required for this entry",
+    /// "The archive header is encrypted", "Encryption is not supported".
+    static func failure(_ message: String?, fallback: String) -> QLAllError {
+        guard let message else { return .malformed(fallback) }
+        let lowered = message.lowercased()
+        if lowered.contains("encrypt") || lowered.contains("passphrase") {
+            return .protected(nil)
+        }
+        return .malformed(message)
     }
 
     private static func errorText(_ handle: OpaquePointer) -> String? {

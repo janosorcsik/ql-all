@@ -48,9 +48,12 @@ public enum QLAllError: LocalizedError, Sendable {
     case unsupported(String)
     /// Parsing failed.
     case malformed(String)
+    /// The content is locked by a password or by rights management. The
+    /// value names the scheme when the file says which one it is.
+    case protected(String?)
 
-    /// Written for the person looking at the panel, since for some groups
-    /// this is exactly what they will see (see `PreviewGroup.explainsFailures`).
+    /// A plain sentence for logs and for callers that have nothing better.
+    /// The panel words its own message (see `PreviewProblem`).
     public var errorDescription: String? {
         switch self {
         case let .fileTooLarge(actual, limit):
@@ -63,14 +66,18 @@ public enum QLAllError: LocalizedError, Sendable {
             return "This kind of file isn't supported yet (\(what))."
         case let .malformed(why):
             return "The file seems to be damaged (\(Self.tidy(why)))."
+        case let .protected(scheme?):
+            return "This file is protected by \(scheme)."
+        case .protected(nil):
+            return "This file is protected and can't be read without its key."
         }
     }
 
     /// Parser messages arrive with a library prefix and their own full stop;
     /// neither belongs inside our sentence.
-    private static func tidy(_ reason: String) -> String {
+    static func tidy(_ reason: String) -> String {
         var text = reason.trimmingCharacters(in: .whitespacesAndNewlines)
-        for prefix in ["libarchive: ", "SwiftSubtitles: "] where text.hasPrefix(prefix) {
+        for prefix in ["libarchive: ", "SwiftSubtitles: ", "EPUB: "] where text.hasPrefix(prefix) {
             text = String(text.dropFirst(prefix.count))
         }
         while text.hasSuffix(".") { text.removeLast() }

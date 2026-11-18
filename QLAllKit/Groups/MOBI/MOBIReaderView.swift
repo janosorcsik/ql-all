@@ -154,8 +154,7 @@ final class MOBIReaderView: ThemedBackgroundView {
             // there is genuinely nothing readable to show — say so rather
             // than leaving a blank pane the user might mistake for a bug.
             text = NSAttributedString(
-                string: "This book's text is compressed or protected in a way "
-                    + "this preview cannot read. Title and cover are still shown above.",
+                string: document.unreadableReason + " Title and cover are still shown above.",
                 attributes: [
                     .font: Human.font(.body),
                     .foregroundColor: theme.secondary.nsColor

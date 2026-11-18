@@ -379,3 +379,101 @@ import Testing
         #expect(document.documents["OEBPS/text/c1.xhtml"] != nil)
     }
 }
+
+// MARK: - What the panel says when a file can't be shown
+
+@Suite struct PreviewProblemTests {
+    private struct Foreign: LocalizedError {
+        var errorDescription: String? { "the disk went away" }
+    }
+
+    @Test func emptyFilesAreCalledEmptyNotUnreadable() {
+        let archive = PreviewProblem(group: .archive, error: QLAllError.empty)
+        #expect(archive.title == "This archive is empty")
+        #expect(archive.detail == "It holds no files or folders.")
+        #expect(archive.symbol == "tray")
+        #expect(PreviewProblem(group: .torrent, error: QLAllError.empty).detail == "It lists no files.")
+    }
+
+    @Test func tooLargeSaysHowLarge() {
+        let problem = PreviewProblem(group: .epub,
+                                     error: QLAllError.fileTooLarge(actual: 900_000_000, limit: 512_000_000))
+        #expect(problem.title == "This book is too large to preview")
+        #expect(problem.detail.contains(Human.bytes(900_000_000)))
+        #expect(problem.detail.contains(Human.bytes(512_000_000)))
+    }
+
+    @Test func lockedFilesNameTheirLock() {
+        let book = PreviewProblem(group: .epub, error: QLAllError.protected("Adobe DRM"))
+        #expect(book.title == "This book is copy-protected")
+        #expect(book.detail == "Its text is encrypted with Adobe DRM, so there is nothing readable to show.")
+        #expect(book.symbol == "lock")
+
+        let unnamed = PreviewProblem(group: .epub, error: QLAllError.protected(nil))
+        #expect(unnamed.detail == "Its text is encrypted, so there is nothing readable to show.")
+
+        let archive = PreviewProblem(group: .archive, error: QLAllError.protected(nil))
+        #expect(archive.title == "This archive is password-protected")
+    }
+
+    @Test func unsupportedSaysWhatIsInTheWay() {
+        let problem = PreviewProblem(group: .archive, error: QLAllError.unsupported("zstd compression"))
+        #expect(problem.title == "Can't preview this archive")
+        #expect(problem.detail == "It uses zstd compression, which this preview doesn't read.")
+    }
+
+    @Test func damageIsExplainedWithoutTheParsersPrefix() {
+        let torrent = PreviewProblem(group: .torrent,
+                                     error: QLAllError.malformed("The torrent is missing its info dictionary."))
+        #expect(torrent.title == "This torrent file seems to be damaged")
+        #expect(torrent.detail == "The torrent is missing its info dictionary.")
+
+        let book = PreviewProblem(group: .epub,
+                                  error: QLAllError.malformed("EPUB: the package has an empty spine"))
+        #expect(book.detail == "The package has an empty spine.")
+
+        let archive = PreviewProblem(group: .archive,
+                                     error: QLAllError.malformed("libarchive: Unrecognized archive format"))
+        #expect(archive.detail == "It doesn't look like any archive format this preview knows.")
+        #expect(archive.symbol == "exclamationmark.triangle")
+
+        let notZip = PreviewProblem(group: .epub,
+                                    error: QLAllError.malformed("libarchive: Unrecognized archive format"))
+        #expect(notZip.detail == "It isn't the ZIP archive an EPUB should be.")
+    }
+
+    @Test func runningOutOfTimeIsNotDamage() {
+        let problem = PreviewProblem(group: .epub,
+                                     error: QLAllError.malformed("EPUB: the archive took too long to read"))
+        #expect(problem.title == "This book took too long to open")
+        #expect(problem.symbol == "clock")
+    }
+
+    @Test func someoneElsesErrorKeepsItsOwnWords() {
+        let problem = PreviewProblem(group: .archive, error: Foreign())
+        #expect(problem.title == "Couldn't open this archive")
+        #expect(problem.detail == "The disk went away.")
+    }
+
+    @Test func libarchiveTellsLockedFromDamagedOnlyInItsMessage() {
+        func isProtected(_ message: String?) -> Bool {
+            if case .protected = LibArchive.failure(message, fallback: "libarchive: read failed") { return true }
+            return false
+        }
+        #expect(isProtected("libarchive: Passphrase required for this entry"))
+        #expect(isProtected("libarchive: The archive header is encrypted, but currently not supported"))
+        #expect(isProtected("libarchive: Encryption is not supported"))
+        #expect(!isProtected("libarchive: Truncated input file (needed 512 bytes, only 0 available)"))
+        #expect(!isProtected(nil))
+    }
+
+    @Test func rightsFilesGiveTheSchemeAway() {
+        let adobe = Data("<adept:rights xmlns:adept=\"http://ns.adobe.com/adept\"/>".utf8)
+        #expect(EPUBDocument.protectionScheme(files: ["META-INF/rights.xml": adobe]) == "Adobe DRM")
+        #expect(EPUBDocument.protectionScheme(files: ["META-INF/sinf.xml": Data("<sinf/>".utf8)]) == "Apple FairPlay")
+        #expect(EPUBDocument.protectionScheme(files: ["META-INF/license.lcpl": Data("{}".utf8)]) == "Readium LCP")
+        let lcp = Data("<RetrievalMethod URI=\"license.lcpl#/encryption/content_key\"/>".utf8)
+        #expect(EPUBDocument.protectionScheme(files: ["META-INF/encryption.xml": lcp]) == "Readium LCP")
+        #expect(EPUBDocument.protectionScheme(files: ["META-INF/encryption.xml": Data("<encryption/>".utf8)]) == nil)
+    }
+}
