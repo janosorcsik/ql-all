@@ -50,7 +50,30 @@ open class ThumbnailHostProvider: QLThumbnailProvider {
     /// Finder window full of videos can take every one of them. A bounded
     /// queue of its own keeps the pool free and caps how many tiles decode
     /// at once.
-    private static let executor = BoundedTaskExecutor(label: "dev.local.qlall.thumbnail", width: 3)
+    private static let executor = BoundedTaskExecutor(
+        label: "dev.local.qlall.thumbnail",
+        width: concurrentRenders(
+            performanceCores: performanceCoreCount(),
+            memoryBytes: ProcessInfo.processInfo.physicalMemory
+        )
+    )
+
+    /// How many tiles may decode at once: one per performance core, at most
+    /// eight, and no more than one per 2 GB of memory, since a 4K frame and
+    /// its decoder take real memory per tile. Never fewer than two.
+    static func concurrentRenders(performanceCores: Int, memoryBytes: UInt64) -> Int {
+        let byMemory = Int(clamping: memoryBytes / (2 << 30))
+        return max(2, min(8, performanceCores, byMemory))
+    }
+
+    private static func performanceCoreCount() -> Int {
+        var count: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        if sysctlbyname("hw.perflevel0.logicalcpu", &count, &size, nil, 0) == 0, count > 0 {
+            return Int(count)
+        }
+        return 4
+    }
 
     // MARK: QLThumbnailProvider
 

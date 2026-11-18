@@ -163,6 +163,18 @@ import Testing
     }
 }
 
+@Suite struct ThumbnailConcurrencyTests {
+
+    @Test func widthFollowsCoresAndMemory() {
+        let gb: UInt64 = 1 << 30
+        #expect(ThumbnailHostProvider.concurrentRenders(performanceCores: 8, memoryBytes: 16 * gb) == 8)
+        #expect(ThumbnailHostProvider.concurrentRenders(performanceCores: 4, memoryBytes: 16 * gb) == 4)
+        #expect(ThumbnailHostProvider.concurrentRenders(performanceCores: 8, memoryBytes: 8 * gb) == 4)
+        #expect(ThumbnailHostProvider.concurrentRenders(performanceCores: 16, memoryBytes: 64 * gb) == 8)
+        #expect(ThumbnailHostProvider.concurrentRenders(performanceCores: 1, memoryBytes: 2 * gb) == 2)
+    }
+}
+
 @Suite struct ThemeFontTests {
 
     /// The NFO theme names a font shipped inside the framework; if the
