@@ -2,13 +2,15 @@ import AppKit
 import Foundation
 
 /// Custom backgrounds that TextKit has no attribute for: rounded block bands,
-/// and blockquote bars.
+/// blockquote bars and the chip behind a piece of inline code.
 ///
 /// TextKit's `.backgroundColor` is a *character* attribute: it paints exactly
-/// the glyphs it covers, square and full line height. Two attributes opt out:
+/// the glyphs it covers, square and full line height. Three attributes opt out:
 /// - ``NSAttributedString/Key/qlBlockBackground``: a fenced code block, painted
 ///   as one rounded band across the whole text container.
 /// - ``NSAttributedString/Key/qlBlockquoteLevels``: a margin bar per quote level.
+/// - ``NSAttributedString/Key/qlInlineChip``: a rounded chip around the text
+///   itself, as tall as the letters need rather than as tall as the line.
 /// Anything else falls through to the stock behaviour untouched.
 ///
 /// Requires TextKit 1. An `NSTextView` only uses an `NSLayoutManager` when it is
@@ -30,6 +32,7 @@ public final class BlockBackgroundLayoutManager: NSLayoutManager {
             let chars = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
             drawBlockBands(storage: storage, container: container, chars: chars, origin: origin)
             drawQuoteBars(storage: storage, container: container, chars: chars, origin: origin)
+            drawInlineChips(storage: storage, container: container, chars: chars, origin: origin)
         }
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
     }
@@ -137,6 +140,67 @@ public final class BlockBackgroundLayoutManager: NSLayoutManager {
         }
     }
 
+    /// How far a chip reaches past its text on the left and on the right.
+    public static func chipPadding(for font: NSFont) -> CGFloat {
+        (font.pointSize * 0.28).rounded()
+    }
+
+    /// One rounded rectangle per line a chip run touches. Its height comes
+    /// from the font, centred on the capital letters, so a chip stays the
+    /// same whatever the line spacing around it.
+    private func drawInlineChips(storage: NSTextStorage, container: NSTextContainer,
+                                 chars: NSRange, origin: NSPoint) {
+        var drawn = Set<Int>()
+        let all = NSRange(location: 0, length: storage.length)
+        storage.enumerateAttribute(.qlInlineChip, in: chars) { value, visible, _ in
+            guard let color = value as? NSColor else { return }
+            var full = NSRange()
+            _ = storage.attribute(.qlInlineChip, at: visible.location,
+                                  longestEffectiveRange: &full, in: all)
+            guard full.length > 0, drawn.insert(full.location).inserted,
+                  let font = storage.attribute(.font, at: full.location, effectiveRange: nil) as? NSFont
+            else { return }
+
+            // The room made after the run belongs to what follows, not to it.
+            let trailing = (storage.attribute(.kern, at: NSMaxRange(full) - 1,
+                                              effectiveRange: nil) as? NSNumber)
+                .map { CGFloat($0.doubleValue) } ?? 0
+            let padX = Self.chipPadding(for: font)
+            let padY = (font.pointSize * 0.36).rounded()
+            let glyphs = glyphRange(forCharacterRange: full, actualCharacterRange: nil)
+            guard glyphs.length > 0 else { return }
+
+            color.setFill()
+            enumerateLineFragments(forGlyphRange: glyphs) { fragment, _, _, lineGlyphs, _ in
+                let piece = NSIntersectionRange(lineGlyphs, glyphs)
+                guard piece.length > 0 else { return }
+                // Glyph positions rather than a bounding rect, which also takes in
+                // the room made before the run.
+                let startsRun = piece.location == glyphs.location
+                let endsRun = NSMaxRange(piece) == NSMaxRange(glyphs)
+                let left = fragment.minX + self.location(forGlyphAt: piece.location).x
+                var right: CGFloat
+                if NSMaxRange(piece) < NSMaxRange(lineGlyphs) {
+                    right = fragment.minX + self.location(forGlyphAt: NSMaxRange(piece)).x
+                } else {
+                    right = self.lineFragmentUsedRect(forGlyphAt: piece.location, effectiveRange: nil).maxX
+                }
+                if endsRun { right -= trailing }
+                guard right > left else { return }
+                let baseline = fragment.minY + self.location(forGlyphAt: piece.location).y
+                // A run broken over two lines is padded at its two ends only.
+                let padLeft = startsRun ? padX : 0
+                let padRight = endsRun ? padX : 0
+                let chip = NSRect(x: origin.x + left - padLeft,
+                                  y: origin.y + baseline - font.capHeight - padY,
+                                  width: right - left + padLeft + padRight,
+                                  height: font.capHeight + 2 * padY)
+                let radius = min(5, chip.height / 2)
+                NSBezierPath(roundedRect: chip, xRadius: radius, yRadius: radius).fill()
+            }
+        }
+    }
+
     override public func fillBackgroundRectArray(_ rectArray: UnsafePointer<NSRect>,
                                                  count rectCount: Int,
                                                  forCharacterRange charRange: NSRange,
@@ -163,6 +227,9 @@ extension NSAttributedString.Key {
     /// `[Int]` of the quote nesting levels (indent of each enclosing quote)
     /// a run sits in; the layout manager draws one margin bar per level.
     public static let qlBlockquoteLevels = NSAttributedString.Key("QLAllBlockquoteLevels")
+
+    /// The `NSColor` of a rounded chip drawn behind a run of inline code.
+    public static let qlInlineChip = NSAttributedString.Key("QLAllInlineChip")
 }
 
 
@@ -191,6 +258,8 @@ public enum Prose {
     public static let preCode = dynamic(light: gray(0x1F2937), dark: gray(0xD1D5DB))
     public static let preBackground = dynamic(light: NSColor(white: 0, alpha: 0.06),
                                               dark: NSColor(white: 0, alpha: 0.5))
+    public static let codeChip = dynamic(light: NSColor(white: 0, alpha: 0.07),
+                                         dark: NSColor(white: 1, alpha: 0.12))
     public static let thBorder = dynamic(light: gray(0xD1D5DB), dark: gray(0x4B5563))
     public static let tdBorder = dynamic(light: gray(0xE5E7EB), dark: gray(0x374151))
 }

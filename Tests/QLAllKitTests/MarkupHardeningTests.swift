@@ -282,6 +282,23 @@ private func xhtml(_ body: String) -> Data {
         return result
     }
 
+    @Test func inlineCodeIsAChipWithoutItsBackticks() throws {
+        let fixture = try Fixture()
+        let text = try markdown("Run `make build` now.\n", in: fixture)
+        #expect(text.string == "Run make build now.")
+        let code = (text.string as NSString).range(of: "make build")
+        var run = NSRange()
+        let chip = text.attribute(.qlInlineChip, at: code.location, longestEffectiveRange: &run,
+                                  in: NSRange(location: 0, length: text.length))
+        #expect(chip is NSColor)
+        #expect(run == code)
+        #expect((text.attribute(.font, at: code.location, effectiveRange: nil) as? NSFont)?.isFixedPitch == true)
+        // The words on either side make room for the chip's padding.
+        #expect(text.attribute(.kern, at: code.location - 1, effectiveRange: nil) != nil)
+        #expect(text.attribute(.kern, at: NSMaxRange(code) - 1, effectiveRange: nil) != nil)
+        #expect(text.attribute(.kern, at: code.location, effectiveRange: nil) == nil)
+    }
+
     @Test func headingKeepsItsTopMarginAfterAParagraph() throws {
         let styles = try styles("para\n\n## Heading\n\nnext\n\n### Third\n")
         #expect(styles["Heading"]?.paragraphSpacingBefore == 28)

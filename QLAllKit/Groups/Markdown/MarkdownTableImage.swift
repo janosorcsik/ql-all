@@ -80,7 +80,7 @@ enum MarkdownTableImage {
 
         let aligned = rows.map { row in
             row.enumerated().map { column, cell in
-                withAlignment(cell, alignments[column])
+                withAlignment(cell, alignments[column], lineHeight: style.lineHeight)
             }
         }
 
@@ -179,7 +179,8 @@ enum MarkdownTableImage {
     }
 
     private static func withAlignment(_ cell: NSAttributedString,
-                                      _ alignment: Table.ColumnAlignment?) -> NSAttributedString {
+                                      _ alignment: Table.ColumnAlignment?,
+                                      lineHeight: CGFloat) -> NSAttributedString {
         let paragraph = NSMutableParagraphStyle()
         switch alignment {
         case .center: paragraph.alignment = .center
@@ -187,6 +188,9 @@ enum MarkdownTableImage {
         default: paragraph.alignment = .left
         }
         paragraph.lineBreakMode = .byWordWrapping
+        // A cell of code alone has a shorter line than its neighbours and
+        // would sit above them.
+        paragraph.minimumLineHeight = lineHeight
         let copy = NSMutableAttributedString(attributedString: cell)
         copy.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: copy.length))
         return copy

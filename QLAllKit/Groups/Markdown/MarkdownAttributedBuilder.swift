@@ -36,7 +36,32 @@ public enum MarkdownAttributedBuilder {
             context.appendBlock(child, to: output, indent: 0)
         }
         context.trimTrailingNewlines(output)
+        makeRoomForChips(in: output)
         return output
+    }
+
+    /// A chip is wider than its text by its padding on either side. The text
+    /// around it moves out of the way by the same amount, so the chip's edge
+    /// lands where the code itself would have, a word space from its
+    /// neighbours.
+    private static func makeRoomForChips(in output: NSMutableAttributedString) {
+        let string = output.string as NSString
+        var runs: [NSRange] = []
+        output.enumerateAttribute(.qlInlineChip, in: NSRange(location: 0, length: output.length)) { value, range, _ in
+            if value != nil, range.length > 0 { runs.append(range) }
+        }
+        for run in runs {
+            guard let font = output.attribute(.font, at: run.location, effectiveRange: nil) as? NSFont else { continue }
+            let padding = BlockBackgroundLayoutManager.chipPadding(for: font)
+            output.addAttribute(.kern, value: padding, range: NSRange(location: NSMaxRange(run) - 1, length: 1))
+            guard run.location > 0 else { continue }
+            // Nothing to push on at the start of a line, and a tab ends at its
+            // stop whatever follows it.
+            let before = string.character(at: run.location - 1)
+            if before != 0x0A, before != 0x2028, before != 0x09 {
+                output.addAttribute(.kern, value: padding, range: NSRange(location: run.location - 1, length: 1))
+            }
+        }
     }
 
     // MARK: Context
@@ -519,6 +544,7 @@ public enum MarkdownAttributedBuilder {
                 func plain(_ at: Int) -> [NSAttributedString.Key: Any] {
                     var attrs = output.attributes(at: at, effectiveRange: nil)
                     attrs[.backgroundColor] = nil
+                    attrs[.qlInlineChip] = nil
                     attrs[.link] = nil
                     attrs[.attachment] = nil
                     return attrs
@@ -684,6 +710,12 @@ public enum MarkdownAttributedBuilder {
             let whole = NSRange(location: 0, length: text.length)
             text.removeAttribute(.link, range: whole)
             text.removeAttribute(.toolTip, range: whole)
+            // A cell is drawn without the layout manager that paints chips.
+            text.enumerateAttribute(.qlInlineChip, in: whole) { value, range, _ in
+                guard let color = value as? NSColor else { return }
+                text.addAttribute(.backgroundColor, value: color, range: range)
+            }
+            text.removeAttribute(.qlInlineChip, range: whole)
             if text.length > Self.maxCellCharacters {
                 // Cut on a grapheme boundary so an emoji is not split in half.
                 let cut = (text.string as NSString)
@@ -967,10 +999,10 @@ public enum MarkdownAttributedBuilder {
             case is LineBreak:
                 return NSAttributedString(string: "\u{2028}", attributes: attributes(for: style))
             case let code as InlineCode:
-                var attributes = attributes(for: style)
-                attributes[.font] = monospaceBold(size: style.size * 0.875)
-                if style.color == Prose.body { attributes[.foregroundColor] = Prose.headings }
-                return NSAttributedString(string: "`" + code.code + "`", attributes: attributes)
+                var inner = style
+                inner.isMono = true
+                if style.color == Prose.body { inner.color = Prose.headings }
+                return NSAttributedString(string: code.code, attributes: attributes(for: inner))
             case let emphasis as Emphasis:
                 return inline(of: emphasis, style: style.italic())
             case let strong as Strong:
@@ -1012,7 +1044,9 @@ public enum MarkdownAttributedBuilder {
         private func attributes(for style: InlineStyle) -> [NSAttributedString.Key: Any] {
             var font: NSFont
             if style.isMono {
-                font = style.isKey ? monospace(size: style.size * 0.875) : monospaceBold(size: style.size * 0.875)
+                let size = style.size * 0.875
+                font = style.weight.rawValue >= NSFont.Weight.semibold.rawValue
+                    ? monospaceBold(size: size) : monospace(size: size)
             } else {
                 font = NSFont.systemFont(ofSize: style.size, weight: style.weight)
             }
@@ -1022,8 +1056,8 @@ public enum MarkdownAttributedBuilder {
             var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: style.color]
             if style.isUnderlined { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
             if style.isStruck { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-            if style.isKey {
-                attributes[.backgroundColor] = Prose.preBackground
+            if style.isMono {
+                attributes[.qlInlineChip] = Prose.codeChip
             } else if style.isMarked {
                 attributes[.backgroundColor] = NSColor.systemYellow.withAlphaComponent(0.35)
             }
@@ -1617,7 +1651,6 @@ public enum MarkdownAttributedBuilder {
                 if style.color == Prose.body { inner.color = Prose.headings }
             case "kbd":
                 inner.isMono = true
-                inner.isKey = true
             case "mark":
                 inner.isMarked = true
             case "sub":
@@ -2001,8 +2034,6 @@ public enum MarkdownAttributedBuilder {
         var isMono = false
         var isUnderlined = false
         var isStruck = false
-        /// `<kbd>`.
-        var isKey = false
         /// `<mark>`.
         var isMarked = false
         var baseline: CGFloat = 0
