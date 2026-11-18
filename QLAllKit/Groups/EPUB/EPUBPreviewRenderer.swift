@@ -112,6 +112,20 @@ final class EPUBReaderView: ThemedBackgroundView {
     private var isSyncingSelection = false
     private var flashToken = 0
 
+    private let noteCard = EPUBNoteCard()
+    /// The note on the card, as the link that opened it names it.
+    private var shownNote: (path: String, fragment: String)?
+    /// Counts the notes asked for; one built off the main thread that
+    /// arrives after a newer request, or after the card was closed, is dropped.
+    private var noteToken = 0
+    /// Where the pane was scrolled to when the card came up. The card goes
+    /// with its sentence: scroll on, and it is gone.
+    private var noteScrollOrigin: CGFloat = 0
+    /// The last document a note was read from. A book keeps its notes in one
+    /// place, so the next reference very likely wants the same one.
+    private var noteSource: (path: String, scale: CGFloat, rendered: XHTMLAttributedBuilder.Rendered)?
+    private static let noteScrollTolerance: CGFloat = 40
+
     /// Steps of the text-size control; 1 is the book's normal size.
     private static let scaleSteps: [CGFloat] = [0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2]
     private static let scaleKey = "epub.textScale"
@@ -167,6 +181,7 @@ final class EPUBReaderView: ThemedBackgroundView {
         bar.addAccessory(makeSizeControl())
         bar.install(over: [sidebarScroll, textScroll], content: split, in: self)
         barHeight = bar.barHeight
+        installNoteCard()
 
         textScroll.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(
@@ -426,6 +441,7 @@ final class EPUBReaderView: ThemedBackgroundView {
                       localOffset: Int? = nil, spineIndex: Int? = nil,
                       then completion: (() -> Void)? = nil) {
         showToken += 1
+        dismissNote()
         if let index = segments.firstIndex(where: { $0.path == path }) {
             isLoadingChapter = false
             // The place to scroll to as an offset into the whole text; `nil`
@@ -607,6 +623,10 @@ final class EPUBReaderView: ThemedBackgroundView {
     }
 
     @objc private func readingPositionChanged() {
+        if shownNote != nil,
+           abs(textScroll.contentView.bounds.minY - noteScrollOrigin) > Self.noteScrollTolerance {
+            dismissNote()
+        }
         appendWhileNearEnd(mayStartOver: !isNavigating)
         guard !isNavigating, !isLoadingChapter,
               let here = position(at: characterIndex(atFraction: 0.28)) else { return }
@@ -621,6 +641,93 @@ final class EPUBReaderView: ThemedBackgroundView {
             let anchors = self.segments.first(where: { $0.path == target.path })?.anchors
             self.syncOutline(path: target.path, local: target.fragment.flatMap { anchors?[$0] } ?? 0)
         }
+    }
+
+    // MARK: Notes
+
+    private func installNoteCard() {
+        noteCard.isHidden = true
+        noteCard.onClose = { [weak self] in self?.dismissNote() }
+        noteCard.onOpen = { [weak self] in
+            guard let self, let note = self.shownNote else { return }
+            self.navigate(to: (note.path, note.fragment))
+        }
+        addSubview(noteCard)
+        let preferredWidth = noteCard.widthAnchor.constraint(equalToConstant: 560)
+        preferredWidth.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            noteCard.centerXAnchor.constraint(equalTo: textScroll.centerXAnchor),
+            noteCard.bottomAnchor.constraint(equalTo: textScroll.bottomAnchor, constant: -16),
+            noteCard.leadingAnchor.constraint(greaterThanOrEqualTo: textScroll.leadingAnchor, constant: 20),
+            preferredWidth
+        ])
+    }
+
+    /// What the link at `index` says about itself, if it is a reference to a
+    /// note: its own text, and whether the book marks it as one. An unmarked
+    /// link counts when its text is a note's number.
+    private func noteReference(at index: Int) -> (label: String, declared: Bool)? {
+        guard let storage = textView.textStorage, index < storage.length else { return nil }
+        let role = (storage.attribute(XHTMLAttributedBuilder.linkRoleKey, at: index, effectiveRange: nil) as? String)
+            .flatMap(XHTMLAttributedBuilder.LinkRole.init(rawValue:))
+        guard role != .backlink else { return nil }
+        var range = NSRange()
+        _ = storage.attribute(.link, at: index, longestEffectiveRange: &range,
+                              in: NSRange(location: 0, length: storage.length))
+        let label = storage.mutableString.substring(with: range)
+        guard role == .noteReference || EPUBNote.looksLikeMarker(label) else { return nil }
+        return (label, role == .noteReference)
+    }
+
+    /// Shows the note a reference points at on the card. Where the target
+    /// turns out not to be a note, the link is followed as any other.
+    private func showNote(path: String, fragment: String, reference: (label: String, declared: Bool)) {
+        // A second click on the same reference puts the card away.
+        if let shown = shownNote, shown.path == path, shown.fragment == fragment {
+            dismissNote()
+            return
+        }
+        noteToken += 1
+        let token = noteToken
+        // A little under the reading size: a note is an aside.
+        let scale = min(textScale, 1.25) * 0.9
+        let present = { [weak self] (rendered: XHTMLAttributedBuilder.Rendered?) in
+            guard let self, token == self.noteToken else { return }
+            guard let rendered,
+                  let text = EPUBNote.text(for: fragment, in: rendered, declared: reference.declared) else {
+                self.navigate(to: (path, fragment))
+                return
+            }
+            self.noteCard.show(title: EPUBNote.title(for: reference.label), text: text)
+            self.shownNote = (path, fragment)
+            self.noteScrollOrigin = self.textScroll.contentView.bounds.minY
+            if self.noteCard.isHidden {
+                self.noteCard.alphaValue = 0
+                self.noteCard.isHidden = false
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.15
+                    self.noteCard.animator().alphaValue = 1
+                }
+            }
+        }
+        if let source = noteSource, source.path == path, source.scale == scale {
+            present(source.rendered)
+            return
+        }
+        let (document, theme) = (self.document, self.theme)
+        Task { [weak self] in
+            let rendered = try? await buildOffMain {
+                Self.render(path, of: document, theme: theme, textScale: scale)
+            }
+            if let rendered { self?.noteSource = (path, scale, rendered) }
+            present(self?.noteSource?.path == path ? self?.noteSource?.rendered : nil)
+        }
+    }
+
+    private func dismissNote() {
+        noteToken += 1
+        shownNote = nil
+        noteCard.isHidden = true
     }
 
     // MARK: Reading on
@@ -889,7 +996,12 @@ extension EPUBReaderView: NSTextViewDelegate {
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
         let url = (link as? URL) ?? (link as? String).flatMap { URL(string: $0) }
         guard let url, let target = EPUBLink.target(of: url) else { return false }
-        navigate(to: target)
+        if let fragment = target.fragment, document.documents[target.path] != nil,
+           let reference = noteReference(at: charIndex) {
+            showNote(path: target.path, fragment: fragment, reference: reference)
+        } else {
+            navigate(to: target)
+        }
         return true
     }
 }

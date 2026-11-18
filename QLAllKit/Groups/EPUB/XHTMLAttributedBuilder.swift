@@ -57,7 +57,33 @@ public enum XHTMLAttributedBuilder {
     public struct Rendered {
         public let text: NSAttributedString
         public let anchors: [String: Int]
+        /// Where the element carrying each `id` ends. With `anchors` this is
+        /// the stretch of text a footnote's `id` covers.
+        public let anchorEnds: [String: Int]
+        /// The `id`s that mark where a page of the print edition begins. An
+        /// index points at these, with link text that reads like a note's.
+        public let pageBreaks: Set<String>
+
+        init(text: NSAttributedString, anchors: [String: Int], anchorEnds: [String: Int] = [:],
+             pageBreaks: Set<String> = []) {
+            self.text = text
+            self.anchors = anchors
+            self.anchorEnds = anchorEnds
+            self.pageBreaks = pageBreaks
+        }
     }
+
+    /// What a link is for, where the book says so (`epub:type`, `role`).
+    enum LinkRole: String {
+        /// Points at a footnote or an endnote.
+        case noteReference
+        /// Points from a note back at the place that cites it.
+        case backlink
+    }
+
+    /// Set on a link's text when the book declares its `LinkRole`; the value
+    /// is the role's raw value.
+    static let linkRoleKey = NSAttributedString.Key("dev.local.qlall.xhtml.linkRole")
 
     public static func build(_ data: Data, theme: Theme, context: Context? = nil) -> Rendered {
         let delegate = Delegate(theme: theme, context: context)
@@ -70,13 +96,17 @@ public enum XHTMLAttributedBuilder {
         // A well-formed document with nothing to show is an empty page, not
         // a failure: the fallbacks below would print its `<title>` and CSS.
         if ok {
-            return Rendered(text: delegate.finish(), anchors: delegate.anchors)
+            return Rendered(text: delegate.finish(), anchors: delegate.anchors, anchorEnds: delegate.anchorEnds,
+                            pageBreaks: delegate.pageBreaks)
         }
 
         let html = Delegate(theme: theme, context: context)
         if HTMLTreeWalker.walk(data, into: html) {
             let text = html.finish()
-            if text.length > 0 { return Rendered(text: text, anchors: html.anchors) }
+            if text.length > 0 {
+                return Rendered(text: text, anchors: html.anchors, anchorEnds: html.anchorEnds,
+                                pageBreaks: html.pageBreaks)
+            }
         }
 
         // Nothing parsed at all: strip the tags and show the words. A reader
@@ -133,6 +163,8 @@ public enum XHTMLAttributedBuilder {
         /// exactly when the current `output` is a cell.
         private var outputStack: [NSMutableAttributedString] = []
         private var stack: [String] = []
+        /// The `id` of every open element, alongside `stack`.
+        private var idStack: [String?] = []
         private var ignoreDepth = 0
         /// Open elements beyond `maxElementDepth`.
         private var overDepth = 0
@@ -142,13 +174,17 @@ public enum XHTMLAttributedBuilder {
         private var pendingText = ""
         /// One entry per open `<a>`: where it goes, or `nil` for a link the
         /// reader does not follow.
-        private var linkStack: [URL?] = []
+        private var linkStack: [(url: URL?, role: LinkRole?)] = []
         private var imageCount = 0
         private var imageTableCount = 0
         /// Set once `maxOutputLength` is reached; nothing more is taken in.
         private var isFull = false
         /// Fragment identifier -> character offset in `output`.
         private(set) var anchors: [String: Int] = [:]
+        /// Fragment identifier -> where its element ends in `output`.
+        private(set) var anchorEnds: [String: Int] = [:]
+        /// Identifiers of the print edition's page boundaries.
+        private(set) var pageBreaks: Set<String> = []
 
         private struct TableState {
             var rows: [[NSAttributedString]] = []
@@ -243,6 +279,9 @@ public enum XHTMLAttributedBuilder {
             }
             flushText()
             stack.append(tag)
+            let id = (attributes["id"] ?? attributes["name"]).flatMap { $0.isEmpty ? nil : $0 }
+            idStack.append(id)
+            if let id, Self.isPageBreak(attributes) { pageBreaks.insert(id) }
 
             switch tag {
             case "p", "div", "section", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre",
@@ -271,7 +310,7 @@ public enum XHTMLAttributedBuilder {
                     .foregroundColor: theme.secondary.nsColor
                 ])
             case "a":
-                linkStack.append(resolveLink(attributes["href"]))
+                linkStack.append((resolveLink(attributes["href"]), Self.linkRole(attributes)))
             case "img":
                 appendImage(source: attributes["src"], alt: attributes["alt"])
             case "table":
@@ -294,7 +333,7 @@ public enum XHTMLAttributedBuilder {
             // Recorded after the switch so the offset lands on the element's own
             // text rather than on the newline the block break just emitted.
             // `name` is the XHTML 1.1 spelling that older books still use.
-            if let id = attributes["id"] ?? attributes["name"], !id.isEmpty {
+            if let id {
                 if outputStack.isEmpty {
                     anchors[id] = output.length
                 } else if !tables.isEmpty {
@@ -322,7 +361,14 @@ public enum XHTMLAttributedBuilder {
                 return
             }
             flushText()
-            if stack.last == tag { stack.removeLast() }
+            if stack.last == tag {
+                stack.removeLast()
+                // Before the block break below, so the end is the element's
+                // own last character.
+                if let id = idStack.popLast() ?? nil, outputStack.isEmpty, let start = anchors[id] {
+                    anchorEnds[id] = max(start, output.length)
+                }
+            }
 
             switch tag {
             case "p", "div", "section", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre",
@@ -426,10 +472,29 @@ public enum XHTMLAttributedBuilder {
             if underline {
                 attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
             }
-            if let link = linkStack.last, let link {
-                attributes[.link] = link
+            if let link = linkStack.last {
+                if let url = link.url { attributes[.link] = url }
+                if let role = link.role { attributes[linkRoleKey] = role.rawValue }
             }
             return attributes
+        }
+
+        /// EPUB 3 names the two ends of a note in `epub:type`, and again in
+        /// the ARIA `role`; books carry one, the other or both.
+        private static func linkRole(_ attributes: [String: String]) -> LinkRole? {
+            let words = roleWords(attributes)
+            if words.contains("noteref") || words.contains("doc-noteref") { return .noteReference }
+            if words.contains("backlink") || words.contains("doc-backlink") { return .backlink }
+            return nil
+        }
+
+        private static func isPageBreak(_ attributes: [String: String]) -> Bool {
+            let words = roleWords(attributes)
+            return words.contains("pagebreak") || words.contains("doc-pagebreak")
+        }
+
+        private static func roleWords(_ attributes: [String: String]) -> [Substring] {
+            "\(attributes["epub:type"] ?? "") \(attributes["role"] ?? "")".lowercased().split(separator: " ")
         }
 
         private func paragraphStyle(size: CGFloat) -> NSMutableParagraphStyle {

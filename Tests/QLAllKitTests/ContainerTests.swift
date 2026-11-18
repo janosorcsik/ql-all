@@ -121,6 +121,143 @@ import Testing
     }
 }
 
+/// The three ways the books at hand write a note and the link to it.
+@MainActor
+@Suite struct EPUBNoteTests {
+
+    private func build(_ body: String) -> XHTMLAttributedBuilder.Rendered {
+        let xhtml = """
+            <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">\
+            <body>\(body)</body></html>
+            """
+        return XHTMLAttributedBuilder.build(
+            Data(xhtml.utf8), theme: .reading,
+            context: .init(chapterPath: "OEBPS/notes.xhtml", images: [:], textScale: 1))
+    }
+
+    private func role(of needle: String, in rendered: XHTMLAttributedBuilder.Rendered) -> String? {
+        let range = (rendered.text.string as NSString).range(of: needle)
+        guard range.location != NSNotFound else { return nil }
+        return rendered.text.attribute(XHTMLAttributedBuilder.linkRoleKey, at: range.location,
+                                       effectiveRange: nil) as? String
+    }
+
+    @Test func referencesAndBacklinksAreMarked() {
+        let rendered = build("""
+            <p>A claim.<a href="notes.xhtml#note_1" id="back_1" role="doc-noteref">[1]</a> \
+            Another.<a href="#fn" epub:type="noteref">*</a> <a href="c2.xhtml#top">Onwards</a></p>
+            <p><a href="c1.xhtml#back_1" role="doc-backlink">RETURN</a></p>
+            """)
+        #expect(role(of: "[1]", in: rendered) == "noteReference")
+        #expect(role(of: "*", in: rendered) == "noteReference")
+        #expect(role(of: "RETURN", in: rendered) == "backlink")
+        #expect(role(of: "Onwards", in: rendered) == nil)
+    }
+
+    @Test func endnoteInAListLosesItsWayBack() throws {
+        let rendered = build("""
+            <ol class="endnotes"><li class="en" id="note_1"><p class="en">Dan P. McAdams, The Stories We Live By.</p>\
+            <p class="link_to_text"><a href="c1.xhtml#back_1" role="doc-backlink">BACK TO NOTE REFERENCE 1</a></p></li>\
+            <li class="en" id="note_2"><p class="en">Another source entirely.</p></li></ol>
+            """)
+        let note = try #require(EPUBNote.text(for: "note_1", in: rendered, declared: true))
+        #expect(note.string == "Dan P. McAdams, The Stories We Live By.")
+        #expect(note.attribute(.link, at: 0, effectiveRange: nil) == nil)
+    }
+
+    @Test func footnoteInTheChapterItself() throws {
+        let rendered = build("""
+            <p>The text of the chapter, which runs on for a while.</p>
+            <div class="footnote" epub:type="footnote" id="footnote-000" role="doc-footnote"><p class="fn">\
+            <a href="c1.xhtml#footnote-000-backlink" role="doc-backlink">*</a> Eagle-eyed readers will notice.</p></div>
+            <p>More of the chapter.</p>
+            """)
+        let note = try #require(EPUBNote.text(for: "footnote-000", in: rendered, declared: true))
+        #expect(note.string == "Eagle-eyed readers will notice.")
+    }
+
+    @Test func noteWhoseIdSitsOnItsNumber() throws {
+        let rendered = build("""
+            <dl><dt class="footnote-number"><a id="FOOTNOTE-4" href="c1.xhtml#FNPTR-4">[4]</a></dt>\
+            <dd><p id="d24e946">See, for example, a good book.</p><p>It has a second paragraph.</p></dd>\
+            <dt class="footnote-number"><a id="FOOTNOTE-5" href="c1.xhtml#FNPTR-5">[5]</a></dt>\
+            <dd><p>The next note.</p></dd></dl>
+            """)
+        let note = try #require(EPUBNote.text(for: "FOOTNOTE-4", in: rendered, declared: false))
+        #expect(note.string.contains("See, for example, a good book."))
+        #expect(note.string.contains("It has a second paragraph."))
+        #expect(!note.string.contains("The next note."))
+        #expect(note.string.hasPrefix("See"))
+
+        let last = try #require(EPUBNote.text(for: "FOOTNOTE-5", in: rendered, declared: false))
+        #expect(last.string == "The next note.")
+    }
+
+    /// The note's number is a link back to the text, run straight into the
+    /// first word.
+    @Test func noteLosesItsOwnNumber() throws {
+        let rendered = build("""
+            <p id="a2DZ"><a href="c1.xhtml#a2E3">1</a>There exist languages that do this.</p>
+            <p><a href="c1.xhtml#ref2" id="ftnt2">[2]</a> Turns out it is true.</p>
+            <p id="n3">1984 is a novel.</p>
+            """)
+        #expect(EPUBNote.text(for: "a2DZ", in: rendered, declared: false)?.string
+                == "There exist languages that do this.")
+        #expect(EPUBNote.text(for: "ftnt2", in: rendered, declared: false)?.string == "Turns out it is true.")
+        #expect(EPUBNote.text(for: "n3", in: rendered, declared: false)?.string == "1984 is a novel.")
+    }
+
+    /// An index entry's `145` looks like a note number and points at the
+    /// top of a printed page.
+    @Test func pageNumbersInAnIndexAreNotNotes() {
+        let rendered = build("""
+            <p><span epub:type="pagebreak" id="p-145" role="doc-pagebreak" title="145"/>The page opens here.</p>
+            <p><span aria-label="184" role="doc-pagebreak" id="break184"/>Another page.</p>
+            <p id="page_12">A page nobody marked as one.</p>
+            """)
+        #expect(rendered.pageBreaks == ["p-145", "break184"])
+        #expect(EPUBNote.text(for: "p-145", in: rendered, declared: false) == nil)
+        #expect(EPUBNote.text(for: "break184", in: rendered, declared: false) == nil)
+        #expect(EPUBNote.text(for: "page_12", in: rendered, declared: false) == nil)
+        for id in ["page_145", "page184", "pg12", "PageBreak-7", "page-xiv"] {
+            #expect(EPUBNote.looksLikePageID(id), "\(id)")
+        }
+        for id in ["footnote-4", "pages", "page", "note_1", "pgf"] {
+            #expect(!EPUBNote.looksLikePageID(id), "\(id)")
+        }
+    }
+
+    /// The `[4]` beside a note leads back into the text. Its target is in
+    /// the middle of a sentence, and that is no note.
+    @Test func unmarkedLinkBackIntoTheTextIsNotANote() {
+        let rendered = build("""
+            <p>Tracer bullets work because they operate in the same environment\
+            <sup><a class="footnote" id="FNPTR-4" href="notes.xhtml#FOOTNOTE-4">[4]</a></sup> as the real ones.</p>
+            """)
+        #expect(EPUBNote.text(for: "FNPTR-4", in: rendered, declared: false) == nil)
+        #expect(EPUBNote.text(for: "nowhere", in: rendered, declared: true) == nil)
+    }
+
+    @Test func longNoteIsCut() throws {
+        let words = String(repeating: "word ", count: 1000)
+        let rendered = build("<aside id=\"n1\" epub:type=\"footnote\"><p>\(words)</p></aside>")
+        let note = try #require(EPUBNote.text(for: "n1", in: rendered, declared: true))
+        #expect(note.length <= EPUBNote.maxLength + 1)
+        #expect(note.string.hasSuffix("\u{2026}"))
+    }
+
+    @Test func markersAndTitles() {
+        for label in ["1", "[12]", "(3)", "*", "\u{2020}", "a", " [4] "] {
+            #expect(EPUBNote.looksLikeMarker(label), "\(label)")
+        }
+        for label in ["Chapter 2", "see page 40", "12345", "A", "", "[]"] {
+            #expect(!EPUBNote.looksLikeMarker(label), "\(label)")
+        }
+        #expect(EPUBNote.title(for: "[12]") == "Note 12")
+        #expect(EPUBNote.title(for: "*") == "Note")
+    }
+}
+
 @MainActor
 @Suite struct EPUBReaderContentTests {
 
