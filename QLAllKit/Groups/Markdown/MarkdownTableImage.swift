@@ -105,7 +105,7 @@ enum MarkdownTableImage {
         func padRight(_ column: Int) -> CGFloat { column == columnCount - 1 ? 0 : cellHPadding }
         var columnLeft = [CGFloat](repeating: borderWidth, count: columnCount + 1)
         for column in 0..<columnCount {
-            columnLeft[column + 1] = columnLeft[column] + columnWidths[column] + padLeft(column + 1) + padRight(column) + borderWidth
+            columnLeft[column + 1] = columnLeft[column] + padLeft(column) + columnWidths[column] + padRight(column) + borderWidth
         }
         var rowTop = [CGFloat](repeating: borderWidth, count: rows.count + 1)
         for row in rows.indices {
