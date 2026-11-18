@@ -433,9 +433,14 @@ enum SubtitleSanitizer {
     /// Here every `Format:` line counts, whatever its section, so a field is
     /// checked if the library could possibly read it as a time. A dialogue
     /// with a bad time becomes a comment; a blank would end the section.
+    ///
+    /// The library also splits the whole line at commas and joins the text
+    /// field's pieces back with nothing between them, so every comma in the
+    /// dialogue is lost. Those commas leave here as `commaStandIn`.
     private static func sanitizeASS(_ lines: [String]) -> Kept {
         var kept = Kept()
         var timeFields = Set<Int>()
+        var textField: Int?
         for var line in lines {
             if let cut = excessBracket(line) { line = String(line[..<cut]) }
 
@@ -443,6 +448,7 @@ enum SubtitleSanitizer {
                 for (index, name) in value.components(separatedBy: ",").enumerated() {
                     let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
                     if name == "Start" || name == "End" { timeFields.insert(index) }
+                    if name == "Text" { textField = index }
                 }
             } else if let value = setting("Dialogue:", in: line) {
                 let fields = value.components(separatedBy: ",")
@@ -459,11 +465,20 @@ enum SubtitleSanitizer {
                     break
                 }
                 kept.cues += 1
+                if let textField, fields.count > textField + 1 {
+                    line = "Dialogue:" + fields[..<textField].map { $0 + "," }.joined()
+                        + fields[textField...].joined(separator: commaStandIn)
+                }
             }
             kept.lines.append(line)
         }
         return kept
     }
+
+    /// A noncharacter, so no file has it: what a comma in SubStation Alpha
+    /// dialogue is replaced with on the way into the library.
+    /// Built from its number because a string literal may not spell one.
+    static let commaStandIn = String(Unicode.Scalar(0xFDD0 as UInt16).map(Character.init) ?? "\u{E000}")
 
     /// What follows `name` when the line starts with it, compared byte for
     /// byte the way the library's regex does.

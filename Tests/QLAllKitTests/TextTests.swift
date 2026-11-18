@@ -163,6 +163,64 @@ import Testing
     }
 }
 
+@Suite struct SubtitleMarkupTests {
+    private typealias Style = SubtitleDocument.Style
+
+    private func entries(_ name: String, _ text: String) throws -> [SubtitleDocument.Entry] {
+        let fixture = try Fixture()
+        return try SubtitleDocument(url: fixture.file(name, text)).entries
+    }
+
+    @Test func subRipTagsBecomeStyles() throws {
+        let srt = """
+            1
+            00:00:01,000 --> 00:00:02,000
+            <i>Szia</i> <b>te</b>
+
+            2
+            00:00:03,000 --> 00:00:04,000
+            {\\an8}<font color="#ffff00">Fent</font>
+            <i>két <u>sor</u></i>
+
+            3
+            00:00:05,000 --> 00:00:06,000
+            1 < 2 és <nem címke>
+
+            """
+        let cues = try entries("styled.srt", srt)
+        #expect(cues.map(\.text) == ["Szia te", "Fent · két sor", "1 < 2 és <nem címke>"])
+        #expect(cues[0].styles == [Style(range: 0..<4, traits: .italic), Style(range: 5..<7, traits: .bold)])
+        #expect(cues[1].styles == [
+            Style(range: 7..<11, traits: .italic),
+            Style(range: 11..<14, traits: [.italic, .underline]),
+        ])
+        #expect(cues[2].styles.isEmpty)
+    }
+
+    @Test func webVTTTimestampsAndClassesAreDropped() throws {
+        let vtt = "WEBVTT\n\n00:01.000 --> 00:02.000\n<c.yellow>One <00:01.500>two</c> <i>three</i>\n"
+        let cues = try entries("styled.vtt", vtt)
+        #expect(cues.map(\.text) == ["One two three"])
+        #expect(cues[0].styles == [Style(range: 8..<13, traits: .italic)])
+    }
+
+    @Test func subStationOverridesAndCommas() throws {
+        let ass = """
+            [Script Info]
+            ScriptType: v4.00+
+
+            [Events]
+            Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+            Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\an8\\blur2}Hello, {\\i1}big{\\i0}, world\\Nsecond{\\b1} line
+            Dialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,No commas here
+
+            """
+        let cues = try entries("styled.ass", ass)
+        #expect(cues.map(\.text) == ["Hello, big, world · second line", "No commas here"])
+        #expect(cues[0].styles == [Style(range: 7..<10, traits: .italic), Style(range: 26..<31, traits: .bold)])
+    }
+}
+
 @Suite struct ThumbnailConcurrencyTests {
 
     @Test func widthFollowsCoresAndMemory() {

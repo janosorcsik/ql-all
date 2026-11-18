@@ -82,7 +82,7 @@ final class SubtitleTableView: ThemedBackgroundView {
         return scroll
     }
 
-    private func cell(_ string: String, monospaced: Bool, color: NSColor, alignment: NSTextAlignment) -> NSView {
+    private func cell(_ string: String, monospaced: Bool, color: NSColor, alignment: NSTextAlignment) -> NSTextField {
         let field = NSTextField(labelWithString: string)
         // Numbers and timecodes line up on monospaced digits without turning
         // the column into code.
@@ -91,6 +91,41 @@ final class SubtitleTableView: ThemedBackgroundView {
         field.alignment = alignment
         field.lineBreakMode = .byTruncatingTail
         field.cell?.usesSingleLineMode = true
+        return field
+    }
+
+    /// The cue's text, with the italic, bold and underline the file asks for.
+    private func textCell(_ entry: SubtitleDocument.Entry) -> NSView {
+        let prefix = entry.speaker.map { "\($0): " } ?? ""
+        let color = theme.foreground.nsColor
+        let field = cell(prefix + entry.text, monospaced: false, color: color, alignment: .left)
+        guard !entry.styles.isEmpty else { return field }
+
+        let base = Human.font(.body)
+        // An attributed label takes its truncation from the string, not the cell.
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        let body = NSMutableAttributedString(
+            string: prefix + entry.text,
+            attributes: [.font: base, .foregroundColor: color, .paragraphStyle: paragraph]
+        )
+        let shift = prefix.utf16.count
+        for style in entry.styles {
+            let range = NSRange(location: shift + style.range.lowerBound, length: style.range.count)
+            guard NSMaxRange(range) <= body.length else { continue }
+
+            var traits: NSFontDescriptor.SymbolicTraits = []
+            if style.traits.contains(.italic) { traits.insert(.italic) }
+            if style.traits.contains(.bold) { traits.insert(.bold) }
+            if !traits.isEmpty {
+                let descriptor = base.fontDescriptor.withSymbolicTraits(traits)
+                body.addAttribute(.font, value: NSFont(descriptor: descriptor, size: base.pointSize) ?? base, range: range)
+            }
+            if style.traits.contains(.underline) {
+                body.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: range)
+            }
+        }
+        field.attributedStringValue = body
         return field
     }
 }
@@ -112,9 +147,7 @@ extension SubtitleTableView: NSTableViewDelegate {
             return cell(entry.rangeText, monospaced: true,
                         color: theme.accent.nsColor, alignment: .left)
         default:
-            let body = entry.speaker.map { "\($0): \(entry.text)" } ?? entry.text
-            return cell(body, monospaced: false,
-                        color: theme.foreground.nsColor, alignment: .left)
+            return textCell(entry)
         }
     }
 

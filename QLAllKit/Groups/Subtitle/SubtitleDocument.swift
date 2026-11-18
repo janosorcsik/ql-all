@@ -20,10 +20,28 @@ public struct SubtitleDocument: Sendable {
         public let startText: String
         public let endText: String
         public let text: String
+        /// Where `text` is italic, bold or underlined in the file.
+        public let styles: [Style]
         public let speaker: String?
 
         /// `00:01:12,340 → 00:01:15,110`, ready for the timing column.
         public var rangeText: String { "\(startText) → \(endText)" }
+    }
+
+    /// A stretch of a cue's text the file marks up.
+    public struct Style: Sendable, Equatable {
+        public struct Traits: OptionSet, Sendable, Hashable {
+            public let rawValue: UInt8
+            public init(rawValue: UInt8) { self.rawValue = rawValue }
+
+            public static let italic = Traits(rawValue: 1 << 0)
+            public static let bold = Traits(rawValue: 1 << 1)
+            public static let underline = Traits(rawValue: 1 << 2)
+        }
+
+        /// UTF-16 offsets into `Entry.text`, which is what AppKit counts in.
+        public let range: Range<Int>
+        public let traits: Traits
     }
 
     public let entries: [Entry]
@@ -78,18 +96,27 @@ public struct SubtitleDocument: Sendable {
         // LRC usually omit it) and it is not always sequential, so fall back to
         // the ordinal - the column is there to help the eye scan, not to be
         // authoritative.
+        let hasProtectedCommas = ext == "ass" || ext == "ssa"
         self.entries = parsed.cues.prefix(Self.cueLimit).enumerated().map { offset, cue in
-            Entry(
+            let raw = hasProtectedCommas
+                ? cue.text.replacingOccurrences(of: SubtitleSanitizer.commaStandIn, with: ",")
+                : cue.text
+            let (text, styles) = SubtitleMarkup.styled(raw, format: ext)
+            return Entry(
                 index: cue.position ?? (offset + 1),
                 start: cue.startTimeInSeconds,
                 end: cue.endTimeInSeconds,
                 startText: cue.startTime.text,
                 endText: cue.endTime.text,
-                text: Self.flatten(cue.text),
+                text: text,
+                styles: styles,
                 speaker: cue.speaker
             )
         }
     }
+
+    /// What stands between the lines of one cue in its row.
+    static let lineSeparator = " · "
 
     /// Cues are multi-line by design (two lines is the broadcast convention).
     /// The table shows one row per cue, so join the lines with a middle dot
@@ -100,7 +127,7 @@ public struct SubtitleDocument: Sendable {
             .split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
-        return lines.joined(separator: " · ")
+        return lines.joined(separator: lineSeparator)
     }
 }
 
