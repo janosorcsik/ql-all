@@ -1,4 +1,6 @@
 import Foundation
+import Markdown
+import SwiftSubtitles
 import Testing
 @testable import QLAllKit
 
@@ -129,5 +131,48 @@ struct Benchmarks {
             try fixture.run("/bin/sh", ["-c", "cd \(book) && /usr/bin/zip -qX -0 ../\(size).epub mimetype && /usr/bin/zip -qXr ../\(size).epub META-INF OEBPS"])
             await measure("epub", size, EPUBPreviewRenderer.self, fixture.directory.appendingPathComponent("\(size).epub"))
         }
+    }
+
+    // MARK: Where the time goes
+
+    private func stage<T>(_ group: String, _ name: String, runs: Int = 3, _ body: () throws -> T) rethrows -> T {
+        var times: [Double] = []
+        var result: T!
+        for run in 0...runs {
+            let started = ContinuousClock.now
+            result = try body()
+            let elapsed = started.duration(to: .now)
+            if run > 0 { times.append(Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15) }
+        }
+        times.sort()
+        print(String(format: "BENCH %@ stage %@ %.1f", group, name, times[times.count / 2]))
+        return result
+    }
+
+    @Test func markdownStages() throws {
+        let fixture = try Fixture()
+        let block = "## Section\n\nA paragraph with **bold**, *italic*, `code` and a [link](https://example.com) in it, long enough to wrap across a line or two when it is laid out in the panel.\n\n- one\n- two with `code`\n  - nested\n\n| a | b | c |\n|---|---|---|\n| 1 | 2 | 3 |\n\n```swift\nlet x = 1\n```\n\n"
+        let url = try fixture.file("stages.md", String(repeating: block, count: 2_000))
+        let document = try stage("markdown", "read+depth") { try MarkdownDocument(url: url) }
+        let tree = stage("markdown", "parse") { document.parsed() }
+        let text = stage("markdown", "build") { MarkdownAttributedBuilder.build(tree, theme: .reading, baseURL: url, diagrams: nil) }
+        let content = MarkdownReaderView.Content(text: text, summary: "")
+        stage("markdown", "view") { _ = MarkdownReaderView(content: content, theme: .reading) }
+    }
+
+    @Test func subtitleStages() throws {
+        let fixture = try Fixture()
+        let text = (0..<20_000).map { i -> String in
+            let s = i * 3
+            return "\(i + 1)\n\(clock(s)),000 --> \(clock(s + 2)),500\n<i>Line \(i)</i> of dialogue\nsecond line\n"
+        }.joined(separator: "\n")
+        let url = try fixture.file("stages.srt", text)
+        let raw = try stage("subtitle", "read+decode") { try TextFileReader.decode(try TextFileReader.data(at: url, limit: SubtitleDocument.sizeLimit)).text }
+        let safe = try stage("subtitle", "sanitize") { try #require(try SubtitleSanitizer.sanitize(raw, format: "srt")) }
+        let parsed = try stage("subtitle", "library parse") { try Subtitles(content: safe.text, expectedExtension: "srt") }
+        stage("subtitle", "markup+entries") {
+            parsed.cues.prefix(SubtitleDocument.cueLimit).map { SubtitleMarkup.styled($0.text, format: "srt") }
+        }
+        _ = try stage("subtitle", "whole document") { try SubtitleDocument(url: url) }
     }
 }
