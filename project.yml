@@ -85,8 +85,7 @@ targetTemplates:
         CODE_SIGN_ENTITLEMENTS: Extensions/Preview/${dir}/${dir}.entitlements
     dependencies:
       - {target: QLAllKit, embed: false, link: true}
-    frameworks:
-      - {sdk: QuickLookUI.framework, link: true}
+      - {sdk: QuickLookUI.framework}
 
   ThumbnailExt:
     type: app-extension
@@ -101,8 +100,7 @@ targetTemplates:
         CODE_SIGN_ENTITLEMENTS: Extensions/Thumbnail/${dir}/${dir}.entitlements
     dependencies:
       - {target: QLAllKit, embed: false, link: true}
-    frameworks:
-      - {sdk: QuickLookThumbnailing.framework, link: true}
+      - {sdk: QuickLookThumbnailing.framework}
 
 targets:
   # -------------------------------------------------------------------------
