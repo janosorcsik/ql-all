@@ -42,7 +42,7 @@ public struct MOBIDocument: Sendable {
 
     /// `false` for HUFF/CDIC-compressed or DRM-protected books: metadata and
     /// cover are still valid, but there is no text to show.
-    public let isReadable: Bool
+    public var isReadable: Bool { !htmlText.isEmpty }
 
     /// The header declares encryption (Kindle or Mobipocket DRM), which is
     /// why there is no text; otherwise an unreadable book is a compression
@@ -74,10 +74,6 @@ public struct MOBIDocument: Sendable {
     /// only want the metadata and cover (the thumbnail).
     public init(url: URL, includeText: Bool = true) throws {
         let data = try TextFileReader.data(at: url, limit: Self.sizeLimit)
-        guard data.count > 78 else {
-            throw QLAllError.malformed("file too small to be a Palm database")
-        }
-
         guard let numRecords = data.be16(at: 76), numRecords > 0 else {
             throw QLAllError.empty
         }
@@ -97,11 +93,11 @@ public struct MOBIDocument: Sendable {
             guard index >= 0, index < offsets.count else { return nil }
             let start = offsets[index]
             let end = index + 1 < offsets.count ? offsets[index + 1] : data.count
-            guard start >= 0, end <= data.count, start <= end else { return nil }
+            guard end <= data.count, start <= end else { return nil }
             return start..<end
         }
 
-        guard let rec0Range = recordRange(0), rec0Range.count >= 16 else {
+        guard let rec0Range = recordRange(0) else {
             throw QLAllError.malformed("missing or truncated record 0")
         }
         let rec0Offset = rec0Range.lowerBound
@@ -144,7 +140,7 @@ public struct MOBIDocument: Sendable {
                fnLength > 0, fnLength <= Self.metadataLimit {
                 let start = rec0Offset + fnOffset
                 let end = start + fnLength
-                if start >= 0, end <= data.count, start <= end {
+                if end <= data.count {
                     title = Self.string(data.subdata(in: start..<end))
                 }
             }
@@ -187,8 +183,8 @@ public struct MOBIDocument: Sendable {
                         case 106:
                             publishedDate = Self.string(payload)
                         case 201:
-                            if let value = Self.beUInt(payload) {
-                                coverIndexFromEXTH = Int(value)
+                            if (1...4).contains(payload.count) {
+                                coverIndexFromEXTH = payload.reduce(0) { $0 << 8 | Int($1) }
                             }
                         default:
                             break
@@ -200,12 +196,7 @@ public struct MOBIDocument: Sendable {
         }
 
         if title.isEmpty {
-            let nameBytes = data.subdata(in: 0..<min(32, data.count))
-            if let nul = nameBytes.firstIndex(of: 0) {
-                title = Self.string(nameBytes[..<nul])
-            } else {
-                title = Self.string(nameBytes)
-            }
+            title = Self.string(data.prefix(32).prefix { $0 != 0 })
         }
 
         // MARK: Cover image
@@ -215,10 +206,7 @@ public struct MOBIDocument: Sendable {
         // a real calibre-generated .azw3 that carries no EXTH 201 record at
         // all but whose firstImageIndex record is a valid PNG cover.
         var coverImage: Data?
-        let resolvedCoverIndex: Int? = {
-            if let offset = coverIndexFromEXTH, firstImageIndex >= 0 { return firstImageIndex + offset }
-            return firstImageIndex >= 0 ? firstImageIndex : nil
-        }()
+        let resolvedCoverIndex = firstImageIndex >= 0 ? firstImageIndex + (coverIndexFromEXTH ?? 0) : nil
         if let index = resolvedCoverIndex, let range = recordRange(index),
            !range.isEmpty, range.count <= Self.coverLimit {
             coverImage = data.subdata(in: range)
@@ -227,7 +215,6 @@ public struct MOBIDocument: Sendable {
         // MARK: Text decompression
 
         var htmlText = Data()
-        var isReadable = false
         // 1 is uncompressed and 2 is PalmDOC; 17480 is HUFF/CDIC, and any
         // other value is a format this decoder does not know — showing its
         // bytes as text would be garbage.
@@ -265,7 +252,6 @@ public struct MOBIDocument: Sendable {
 
             if !buffer.isEmpty {
                 htmlText = Self.normalizeToUTF8(buffer, textEncoding: textEncoding)
-                isReadable = true
             }
         }
 
@@ -277,7 +263,6 @@ public struct MOBIDocument: Sendable {
         self.publishedDate = publishedDate
         self.coverImage = coverImage
         self.htmlText = htmlText
-        self.isReadable = isReadable
         self.isProtected = isEncrypted
     }
 
@@ -375,14 +360,6 @@ public struct MOBIDocument: Sendable {
         }
         if let string = String(data: raw, encoding: .windowsCP1252) { return Data(string.utf8) }
         return raw
-    }
-
-    /// Reads a big-endian unsigned integer from a 1-4 byte EXTH payload.
-    private static func beUInt(_ data: Data) -> UInt32? {
-        guard (1...4).contains(data.count) else { return nil }
-        var value: UInt32 = 0
-        for byte in data { value = (value << 8) | UInt32(byte) }
-        return value
     }
 }
 

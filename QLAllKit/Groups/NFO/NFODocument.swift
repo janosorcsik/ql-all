@@ -86,8 +86,6 @@ public struct SauceRecord: Sendable {
     public let group: String
     /// `CCYYMMDD` as authored, or `nil` when blank.
     public let date: String?
-    /// Number of 64-byte comment lines preceding the record.
-    public let commentLines: Int
 
     /// Byte range of the record *plus* any comment block, relative to the file.
     let byteRange: Range<Int>
@@ -111,7 +109,6 @@ public struct SauceRecord: Sendable {
         date = rawDate.isEmpty ? nil : rawDate
 
         let comments = Int(record[record.startIndex + 104])
-        commentLines = comments
 
         // The comment block sits immediately before the record, headed by "COMNT".
         var start = base
@@ -133,14 +130,8 @@ public struct SauceRecord: Sendable {
         guard end <= slice.endIndex else { return "" }
         let bytes = Data(slice[start..<end])
         let text = String(data: bytes, encoding: TextFileReader.cp437)
-            ?? String(decoding: bytes, as: UTF8.self)
+            ?? String(data: bytes, encoding: .utf8) ?? ""
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "\0", with: "")
-    }
-}
-
-private extension String {
-    init(decoding data: Data, as _: UTF8.Type) {
-        self = String(data: data, encoding: .utf8) ?? ""
     }
 }

@@ -89,16 +89,7 @@ public enum CodeAttributedBuilder {
             guard NSMaxRange(range) <= length else { continue }
 
             if let level = span.level {
-                let color: NSColor
-                switch level {
-                case .fatal: color = CodePalette.fatal
-                case .error: color = CodePalette.error
-                case .warning: color = CodePalette.warning
-                case .info: color = CodePalette.info
-                case .debug: color = CodePalette.debug
-                case .trace: color = CodePalette.trace
-                }
-                string.addAttribute(.foregroundColor, value: color, range: range)
+                string.addAttribute(.foregroundColor, value: CodePalette.color(for: level), range: range)
                 // Only the level that means "the process is gone" gets weight.
                 if level == .fatal {
                     string.addAttribute(.font, value: bold, range: range)

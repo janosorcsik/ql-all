@@ -56,6 +56,17 @@ struct CodePalette {
         Theme.Color(light: light, dark: dark).nsColor
     }
 
+    static func color(for level: LogHighlighter.Level) -> NSColor {
+        switch level {
+        case .fatal: return fatal
+        case .error: return error
+        case .warning: return warning
+        case .info: return info
+        case .debug: return debug
+        case .trace: return trace
+        }
+    }
+
     func color(for kind: TokenKind) -> NSColor? {
         switch kind {
         case .keyword: return keyword
