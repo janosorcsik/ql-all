@@ -13,7 +13,6 @@ BUILD_DIR   := build
 DERIVED     := $(BUILD_DIR)/DerivedData
 STAGE       := $(BUILD_DIR)/Root
 BUILT_APP   := $(STAGE)/Applications/$(PROJECT).app
-BUILT_ABS   := $(CURDIR)/$(BUILT_APP)
 INSTALL_DIR := /Applications
 INSTALLED   := $(INSTALL_DIR)/$(PROJECT).app
 # App/Info.plist only holds $(MARKETING_VERSION), so read the real value from the xcconfig.
@@ -23,18 +22,13 @@ LSREGISTER  := /System/Library/Frameworks/CoreServices.framework/Frameworks/Laun
 
 ## No SKIP_INSTALL=NO here: a command-line setting applies to every target,
 ## so it overrode the frameworks' and appexes' SKIP_INSTALL=YES and put them
-## into the archive as top-level products. The app already defaults to NO.
+## into the build as top-level products. The app already defaults to NO.
 SIGN_ARGS := CODE_SIGN_IDENTITY="-" CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=""
 
-## Takes the built app back out of Launch Services and pluginkit. Building it
-## registers its extensions, and pluginkit then resolves every one of them to
-## build/Root instead of /Applications.
-UNREGISTER_BUILT = for p in "$(BUILT_ABS)"/Contents/PlugIns/*.appex; do \
-	  [ -d "$$p" ] || continue; \
-	  pluginkit -r "$$p" >/dev/null 2>&1 || true; \
-	  $(LSREGISTER) -u "$$p" >/dev/null 2>&1 || true; \
-	done; \
-	$(LSREGISTER) -u "$(BUILT_ABS)" >/dev/null 2>&1 || true
+## Takes the built app back out of Launch Services. Building it registers its
+## extensions, and pluginkit then resolves every one of them to build/Root
+## instead of /Applications. Unregistering the app takes the extensions along.
+UNREGISTER_BUILT = $(LSREGISTER) -u "$(CURDIR)/$(BUILT_APP)" >/dev/null 2>&1 || true
 
 ## Other apps' Quick Look extensions that claim the same types as ours.
 ## Disabled (not uninstalled) by `make enable`, so which preview wins is not
@@ -137,7 +131,7 @@ dist: ## Package build output as build/dist/QLAll-<version>-arm64.zip (+ sha256)
 	## Same trap as `install`: an LS entry pointing at a path that later
 	## disappears makes ExtensionKit refuse to launch the *installed* copy
 	## ("not found in LS database"). Unregister, then delete the built app.
-	-@$(UNREGISTER_BUILT)
+	@$(UNREGISTER_BUILT)
 	@rm -rf "$(STAGE)"
 	@echo "==> $(DIST_DIR)/$(DIST_NAME).zip"; ls -lh "$(DIST_DIR)/$(DIST_NAME).zip" | awk '{print "    " $$5}'
 
@@ -148,18 +142,16 @@ dist: ## Package build output as build/dist/QLAll-<version>-arm64.zip (+ sha256)
 ## and ExtensionKit then refuses to launch the extension with
 ##   "Launch failed with error: Code=5 ... not found in LS database"
 ## even though the copy in /Applications is perfectly fine. `build` already
-## unregisters what it built; install does it again, for everything under
+## unregisters what it built; install does it again, for every app under
 ## build/, *and* deletes the built app.
 ## See docs/99-KNOWN-ISSUES.md, ISSUE-1 root cause B.
 install: ## Install to /Applications, purge stale registrations, enable extensions
 	@test -d "$(BUILT_APP)" || { echo "Nothing built. Run: make build"; exit 1; }
 	@echo "==> purging stale Launch Services / pluginkit registrations"
-	-@$(UNREGISTER_BUILT)
-	-@$(LSREGISTER) -u "$$(pwd)/$(BUILD_DIR)" >/dev/null 2>&1 || true
-	## Unregistering the directory does not reach apps nested in it: an old
-	## Debug product stayed registered for weeks as a second, untrusted owner
-	## of every exported type.
-	-@find "$$(pwd)/$(BUILD_DIR)" -name "$(PROJECT).app" -type d -prune 2>/dev/null | while read -r app; do \
+	## Every app under build/, not just the one built now: an old Debug
+	## product stayed registered for weeks as a second, untrusted owner of
+	## every exported type.
+	-@find "$(CURDIR)/$(BUILD_DIR)" -name "$(PROJECT).app" -type d -prune 2>/dev/null | while read -r app; do \
 	  $(LSREGISTER) -u "$$app" >/dev/null 2>&1 || true; \
 	done
 	-@for p in "$(INSTALLED)"/Contents/PlugIns/*.appex; do \
@@ -168,7 +160,6 @@ install: ## Install to /Applications, purge stale registrations, enable extensio
 	@rm -rf "$(INSTALLED)"
 	cp -R "$(BUILT_APP)" "$(INSTALLED)"
 	@rm -rf "$(STAGE)"
-	xattr -cr "$(INSTALLED)"
 	-@$(LSREGISTER) -f "$(INSTALLED)" || true
 	-@for p in "$(INSTALLED)"/Contents/PlugIns/*.appex; do \
 	  [ -d "$$p" ] || continue; pluginkit -a "$$p" || true; \
