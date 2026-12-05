@@ -29,7 +29,7 @@ QLAllKit/         every non-video renderer and parser (framework)
 QLAllVideoKit/    video, statically linking Vendor/FFmpeg (framework)
 Tests/            parser unit tests (malformed and hostile input)
 Scripts/          FFmpeg build, icon generator, install.sh for `make dist`
-docs/             research notes and the known-issues log (Hungarian)
+docs/             the UTI rule and the known-issues log (Hungarian)
 ```
 
 The Xcode project is generated from `project.yml` by XcodeGen and is not
@@ -61,9 +61,9 @@ Quick Look extension, which claims `.torrent` too.
 ## Testing a change
 
 - Preview: `make preview F=path/to/file`
-- Thumbnail: `make finder-test F=path/to/file`. This is the only reliable
-  test. `qlmanage -t` and `QLThumbnailGenerator` bypass third-party thumbnail
-  extensions.
+- Thumbnail: `make finder-test F=path/to/file`. It shows what Finder itself
+  draws. `qlmanage -t` is not a substitute: it never calls third-party
+  thumbnail extensions.
 
 ## Rules that are easy to break
 
@@ -89,11 +89,9 @@ Quick Look extension, which claims `.torrent` too.
 
 ## Docs
 
-`docs/99-KNOWN-ISSUES.md` (platform obstacles and their workarounds) and
-`docs/05-UTI-CATALOG.md` are still current. `docs/00`–`08` are the original
-research and planning notes. They record why decisions were made, but parts
-of them describe plans that changed. The code and this README describe what
-exists.
+Both are in Hungarian. `docs/05-UTI-CATALOG.md` is the rule for which UTI an
+extension may claim and how to measure one. `docs/99-KNOWN-ISSUES.md` records
+the platform obstacles that were hit and their workarounds.
 
 ## Third-party
 

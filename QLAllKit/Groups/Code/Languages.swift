@@ -602,7 +602,7 @@ public enum Languages {
                      "pom", "csproj", "vbproj", "fsproj", "vcxproj", "props", "targets",
                      "nuspec", "resx", "config", "tld", "jelly", "mxml", "ui", "qrc",
                      "kml", "gpx", "dae", "graphml", "opml", "webmanifest",
-                     // docs/08 §9.5: MS-ecosystem markup, reusing the XML/HTML
+                     // MS-ecosystem markup, reusing the XML/HTML
                      // spec as-is - cshtml's @-code islands stay uncoloured,
                      // which is an accepted trade-off (no razor tokeniser).
                      "xaml", "cshtml", "razor"])

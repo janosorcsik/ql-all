@@ -1,8 +1,8 @@
 // ql-all — shared build settings
-// Single source of truth for every target. See docs/06-ARCHITECTURE-PLAN.md §0.1
+// Single source of truth for every target.
 //
 // Distribution model: ad-hoc signed, local install only, NO notarization,
-// NO App Store. See docs/00-OVERVIEW.md.
+// NO App Store.
 
 // --- Platform -------------------------------------------------------------
 MACOSX_DEPLOYMENT_TARGET = 26.0
@@ -47,7 +47,7 @@ ENABLE_HARDENED_RUNTIME = NO
 
 // --- Sandbox --------------------------------------------------------------
 // MANDATORY for Quick Look extensions. Disabling it makes previews silently
-// die. See docs/01-PLATFORM-CONSTRAINTS.md.
+// die.
 ENABLE_APP_SANDBOX = YES
 
 // --- Versioning -----------------------------------------------------------

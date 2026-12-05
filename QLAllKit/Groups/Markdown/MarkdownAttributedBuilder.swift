@@ -328,12 +328,12 @@ public enum MarkdownAttributedBuilder {
 
         /// A fenced block: monospaced, tinted background, optional language tag,
         /// and — when the info string names a language we know — the same
-        /// syntax colours the Code group uses (docs/06 §5.3).
+        /// syntax colours the Code group uses.
         private func append(codeText: String, language: String?,
                             to output: NSMutableAttributedString, indent: Int) {
             guard !codeText.isEmpty else { return }
 
-            // Mermaid (docs/08 §9.10): a fenced ```mermaid``` or ```mmd``` block
+            // Mermaid: a fenced ```mermaid``` or ```mmd``` block
             // renders as a diagram image instead of coloured source. Any error —
             // an unsupported diagram type, a syntax mistake, whatever — falls
             // straight through to the normal syntax-highlighted block below, so

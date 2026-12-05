@@ -44,7 +44,7 @@
 				<string>org.idpf.epub-container</string>
 				<string>com.apple.ibooks.epub</string>
 				<!--
-				  Mobipocket/AZW/AZW3/PRC (§9.9): this appex is conceptually
+				  Mobipocket/AZW/AZW3/PRC: this appex is conceptually
 				  "Books", not just "EPUB". Own public.data-only UTI, already
 				  declared in App/Info.plist with the measured dyn.* identifiers
 				  absorbed for mobi/azw/azw3/prc.

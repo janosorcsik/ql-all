@@ -20,8 +20,7 @@ import QuickLookThumbnailing
 ///
 /// Thumbnails are the feature the existing plugins do not have. Only three
 /// groups ship one — NFO, Video and MOBI — because for the rest an icon-sized
-/// rendering says nothing, or Apple already draws it (EPUB covers). The
-/// reasoning per group is in docs/06-ARCHITECTURE-PLAN.md §0.2.
+/// rendering says nothing, or Apple already draws it (EPUB covers).
 ///
 /// ## Hard constraint
 ///

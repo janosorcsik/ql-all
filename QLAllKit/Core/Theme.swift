@@ -18,7 +18,7 @@ import Foundation
 ///
 /// v1 has no settings UI: sharing preferences between the host app and its
 /// sandboxed extensions requires an App Group, which requires a paid developer
-/// account (see docs/01-PLATFORM-CONSTRAINTS.md). Defaults are compiled in.
+/// account. Defaults are compiled in.
 public struct Theme: Sendable {
 
     // MARK: Colour

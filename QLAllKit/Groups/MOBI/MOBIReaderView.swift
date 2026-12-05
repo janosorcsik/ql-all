@@ -3,7 +3,7 @@ import Foundation
 
 /// The Mobipocket/AZW3 reading pane: a header (title/author/cover) above a
 /// single centred reading column — no chapter sidebar, since this parser
-/// does not build a table of contents (§9.9's accepted v1 scope).
+/// does not build a table of contents (accepted v1 scope).
 ///
 /// Reuses `CenteredColumnTextView` (from the EPUB group) for the same
 /// grows-with-the-window reading-column behaviour, and `XHTMLAttributedBuilder`

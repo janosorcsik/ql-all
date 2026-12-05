@@ -1,7 +1,6 @@
 # 99 — Known issues / nyitott hibák
 
-Élő lista. Minden bejegyzés: tünet → amit kimértünk → amit kizártunk → következő lépés.
-A lezárt hibák a végén, áthúzva, hogy a tanulság ne veszjen el.
+Minden bejegyzés: tünet → amit kimértünk → amit kizártunk → a javítás.
 
 ---
 
@@ -39,7 +38,7 @@ conformált a `public.plain-text`-re, mindig a `TextExtension` indult el; minket
 Ár: a Finder nem sorolja szövegnek a `.nfo`-t (dupla klikkre nem a TextEdit nyílik). A space-bar
 preview érintetlen, mert a preview appex explicit `dev.local.qlall.nfo`-t claimel.
 
-### 🔴 Gyökér-ok B — stale LaunchServices regisztráció az xcarchive útvonalra
+### 🔴 Gyökér-ok B — stale LaunchServices regisztráció a build-útvonalra
 
 Amikor az A javítása után a rendszer **végre megpróbálta** indítani (8×):
 ```
@@ -47,46 +46,20 @@ Amikor az A javítása után a rendszer **végre megpróbálta** indítani (8×)
 "Extension `dev.local.qlall.nfo.thumbnail`, URL
 `file:///…/ql-all/build/QLAll.xcarchive/…/QLAllNFOThumbnail.appex/` not found in LS database"
 ```
-Az `xcodebuild archive` az `InstallationBuildProductsLocation`-ból regisztrál → a LS DB a
-build-útvonalra mutat, nem a `/Applications`-ra.
+Az `xcodebuild` a build végén a build-útvonalról regisztrálja az appot → a LS DB oda mutat, nem
+a `/Applications`-ra. **Minden build után újra jelentkezik.** A mai `make build`
+(`xcodebuild install` → `build/Root/Applications/QLAll.app`) után a `pluginkit` mind a 11
+extensiont a `build/Root` alá oldja fel.
 
-**Fix:** a régi útvonalak explicit kivezetése (`pluginkit -r` + `lsregister -u`) **és** a
-`build/QLAll.xcarchive` törlése telepítés után. Lásd „Build + telepítés" lentebb — minden build
-után újra jelentkezik.
-
-**Azóta:** a `make build` már nem `xcodebuild archive`, hanem `xcodebuild install`
-(inkrementális, a kész app a `build/Root/Applications/QLAll.app`). A jelenség ugyanaz: build
-után a `pluginkit` mind a 11 extensiont a `build/Root` alá oldja fel. Ezért a `make build` a
-build végén maga kivezeti a kész appot, a `make install` pedig a `build/Root`-ot törli.
+**Fix:** a `make build` a végén maga kivezeti a kész appot (`lsregister -u`), a `make install`
+pedig a `build/` alatti összes `QLAll.app`-ot kivezeti és a `build/Root`-ot törli.
 
 ### 🔴 SZABÁLY MINDEN TOVÁBBI CSOPORTRA
 
-Az Apple secure thumbnail extensionjei (`/System/Library/ExtensionKit/Extensions/*.appex`,
-`EXAppExtensionAttributes.QLSupportedContentTypes`) az alábbiakat claimelik — **bármi, ami ezekre
-conformál, elveszti a thumbnailt**:
-
-| Extension | Claimelt UTI-k |
-|---|---|
-| **TextThumbnailExtension** | `public.plain-text`, `public.rtf`, `com.apple.rtfd`, `com.apple.property-list`, `public.xml`, `public.json`, `org.oasis-open.opendocument.text` |
-| **AudiovisualThumbnailExtension** | `public.audiovisual-content` |
-| **ImageThumbnailExtension** | `public.image`, `public.svg-image`, `com.apple.live-photo(-bundle)` |
-| **OfficeThumbnailExtension** | Word/Excel/PowerPoint + OOXML (22 UTI) + **`public.comma-separated-values-text`** |
-| **PackageThumbnailExtension** | `com.apple.package` |
-| **FontThumbnailExtension** | `public.font` |
-| **CalendarThumbnailExtension** | `com.apple.ical.*` (5) |
-| **ContactThumbnailExtension** | `public.vcard`, `com.apple.addressbook.person/.group` |
-| **ClippingsThumbnailExtension** | `com.apple.finder.pictclipping`, `…textclipping` |
-
-→ **A saját exported UTI-nk csak `public.data`-ra conformáljon.** Csoportonkénti hatás:
-
-| Csoport | Helyzet |
-|---|---|
-| **Code (P6)** | `public.plain-text`/`xml`/`json`/`property-list` blokkolt. `public.source-code` conformál `public.plain-text`-re → valószínűleg szintén. **Mérni kell.** Saját `public.data`-only UTI-k kellenek a thumbnail oldalon. |
-| **Markdown (P5)** | `net.daringfireball.markdown` → `public.plain-text` → **blokkolt**, saját UTI kell. |
-| **Subtitle (P3)** | `.srt/.vtt/.ass` → `public.plain-text` → **blokkolt**, saját UTI kell. |
-| **Video (P2)** | `public.movie` → `public.audiovisual-content` → **blokkolt**, és nem tudunk saját UTI-t deklarálni a rendszer-típusra. Valószínűleg ezért nem látszott soha a VidPreview thumbnailje sem. |
-| **Archive (P7)** | `public.archive`/`public.zip-archive` → **NINCS** Apple claim → szabad. (`com.apple.package` viszont blokkolt.) |
-| **EPUB (P4)** | `org.idpf.epub-container` → `public.data` + `public.composite-content` → **szabad**. |
+**A saját exported UTI-nk csak `public.data`-ra conformáljon.** Bármi, ami egy Apple secure
+thumbnail extension (`/System/Library/ExtensionKit/Extensions/*.appex`,
+`EXAppExtensionAttributes.QLSupportedContentTypes`) által claimelt UTI-ra conformál, elveszti a
+thumbnailt. A claimek listája és a csoportonkénti helyzet: `05-UTI-CATALOG.md` §0.
 
 ---
 
@@ -259,17 +232,10 @@ Ez egységesen magyarázza minden korábbi leletet:
 - `.mp4` → `public.mpeg-4` → conformál `public.movie`-ra → **`Movie.qlgenerator` nyer** ❌
 - `.nfo` `public.plain-text`-tel → `Text.qlgenerator` nyert volna (ez volt az ISSUE-1 A-része); a `public.data`-only fix épp ezt kerülte meg.
 
-### Csoportonkénti hatás (VÉGLEGES)
-
-| Csoport | Helyzet |
-|---|---|
-| **Video** | `Movie` (`public.movie`) útban. ✅ a 14 saját-UTI-s ext (`mkv mk3d divx m1v vob m2t nsv nuv wtv y4m amv vro tod rec`) · ❌ a 23 rendszer-UTI-s (`mp4 mov m4v avi webm wmv flv rm rmvb mpg mpeg mpe m2v ogv ogm mxf 3gp 3g2 m2ts mts asf f4v qt`) |
-| **NFO** | `Text` útban → megoldva `public.data`-only UTI-val ✅ |
-| **Code** | `Text` (`public.plain-text`/`xml`/`json`/`property-list`) + `Web` (`public.html`/`xhtml`/`svg-image`) útban → **saját `public.data`-only UTI kötelező minden kiterjesztésre**, és előbb `/tmp/utidump`-pal mérni kell melyiket nyerjük el |
-| **Markdown** | `net.daringfireball.markdown` → `public.plain-text` → `Text` útban → saját UTI kell |
-| **Subtitle** | `.srt/.vtt/.ass/…` → `public.plain-text` → `Text` útban → saját UTI kell |
-| **Archive** | **NINCS legacy generator archívum-típusokra → SZABAD** ✅ (kivéve `com.apple.package`) |
-| **EPUB** | **NINCS → SZABAD** ✅ |
+A szabály később szűkebbnek bizonyult: csak az a **konkrét** UTI számít, amit egy generator
+vagy `.secure` extension a listájában felsorol, és egy rendszer-UTI közvetlen claimje gyakran
+nyer (`.md`, `.vtt`, a Code csoport). A finomítás, a mérései és a csoportonkénti helyzet:
+`05-UTI-CATALOG.md` §0.
 
 ### `.mp4` — mit lát a felhasználó
 A `Movie.qlgenerator` fut, ami AVKit-alapú playert ad — a mi contact sheetünk helyett.
@@ -386,8 +352,7 @@ platform-korlát, ugyanaz az osztály, mint a `.mp4`/`.csv` fent.** Nincs új wo
 
 Mindkettő a `QLAllVideoMetadata.mdimporter`-ről szólt (a videók Finder „Show item info"
 sora). Az importer nincs a `project.yml`-ben és a telepített appban sem, így a betöltési
-hibája (ISSUE-6) és a Spotlight elavult `.mkv` UTI-cache-e (ISSUE-7) sem él többé. A számok
-megmaradnak, mert a régebbi doksik (`06`, `08`) hivatkoznak rájuk.
+hibája (ISSUE-6) és a Spotlight elavult `.mkv` UTI-cache-e (ISSUE-7) sem él többé.
 
 Az egyetlen tanulság, ami a projekten túl is érvényes:
 
@@ -411,7 +376,7 @@ Ott a győztes **nemdeterminisztikus, és nem befolyásolható.**
 > com.apple.ibooks-container, com.apple.ibooks-folder`.
 > → Az **EPUB thumbnail továbbra sem a miénk lesz** (és nem is baj, a Books a borítót rajzolja).
 > → A **`mobipocket` (mobi/azw/azw3/prc) viszont NINCS a listában** → a Book Preview törlése
-> után **szabad**, tehát a tervezett MOBI thumbnail (borítókép) működni fog.
+> után **szabad**; a MOBI thumbnail (borítókép) azóta elkészült (`QLAllMOBIThumbnail`).
 
 ### A mérés (EPUB)
 
@@ -475,7 +440,7 @@ Mérés (macOS 27.2.1, `mdimport -t -d1 <fájl>`):
 | `probe.go` | `dev.local.qlall.code.go` | **with no plugIn** |
 | `probe.zzqq` (ismeretlen) | `dyn.*` | with no plugIn |
 
-Következmény a 36 saját kód-UTI-ra (go, rs, cs, kt, lua, zig, vue, scss, tf, proto, tex…),
+Következmény a 39 saját kód-UTI-ra (go, rs, cs, kt, lua, zig, vue, scss, tf, proto, tex…),
 a felirat- és a markdown-variáns típusokra:
 - ❌ a tartalmukat a Spotlight **nem indexeli** (nincs importer);
 - ❌ nem `public.source-code` / `public.plain-text`, tehát az „Open With" és a típusra szűrő
@@ -573,14 +538,14 @@ A `@objc(ThumbnailProvider)` + bare `NSExtensionPrincipalClass` kísérlet vissz
 | Eszköz | Verdikt |
 |---|---|
 | `qlmanage -t -s 512` | ❌ **NEM alkalmas** thumbnail extension tesztelésére. macOS 26-on mindig „produced one thumbnail"-t írt és a **rendszer** renderjét adta; macOS 27.2.1-en pedig **lefagy** minden olyan fájlon, amire a rendszernek nincs saját thumbnailje (`.go`, `.mkv`, ismeretlen kiterjesztés — mérve, 10 s után ki kellett lőni). A dark mode-os fekete hátterű kimenet félrevezető — nem a mi renderünk. Bizonyíték: a `fittingSize` + stem-darkening javítás után a PNG-k **bit-azonosak** maradtak (47258 / 27038 bájt). |
-| `QLThumbnailGenerator.generateBestRepresentation` (saját `/tmp/thumbtest`, `/tmp/ThumbTest.app`) | ❌ Harmadik feles thumbnail providert **nem hív**. A QuickNFO-t sem hívta, a VidPreview-ra `Code 102`. Mindig **44979 bájt** = a rendszer text-thumbnailer aláírása 512px-en. |
-| **Finder ikon-nézet + `pgrep` + `log stream`** | ✅ **Az egyetlen érvényes tesztelő.** |
+| `QLThumbnailGenerator.generateBestRepresentation` | ⚠️ macOS 26-on harmadik feles thumbnail providert **nem hívott** (mindig a rendszer text-thumbnailerét adta). macOS 27.2.1-en **hívja** (mérve 2026-12-05: friss `.nfo`-ra a log `[dev.local.qlall:nfo.thumbnail] drew … at 256x77`). Azt, hogy a Finder mit rajzol, továbbra is csak a Finder mutatja meg. |
+| **Finder ikon-nézet + `pgrep` + `log stream`** | ✅ Ez mutatja, amit a felhasználó lát. |
 | `screencapture` | ❌ Nincs Screen Recording jogosultság → nem tudok screenshotot készíteni. A vizuális ellenőrzés a felhasználón. |
 | `pluginkit -m -v -p com.apple.quicklook.thumbnail` | ⚠️ `(no matches)`-t ad **akkor is, ha van** regisztrált extension. ID szerint kell kérdezni: `pluginkit -mvvv -i <id>`. |
 | `lsregister -kill` | ❌ Eltávolítva ebből az OS-ből. Csak `lsregister -f <path>`. |
 | `timeout` | ❌ Nincs a rendszeren → háttérbe indítás + `sleep` + `kill`. |
 | `log stream` predikátum `&&`-elt zsh egysorosban | ❌ `zsh:log:2: too many arguments` → külön `.sh` scriptbe. |
-| `rtk err` xcodebuild kimeneten | ❌ Hamis „no errors". Használd: `grep -E "error:\|ARCHIVE\|BUILD"`. |
+| `rtk err` xcodebuild kimeneten | ❌ Hamis „no errors". Használd: `grep -E "error:\|INSTALL\|BUILD"`. |
 | plist szerkesztés szöveges kereséssel | ❌ Elhasal az indentálás miatt → `plutil -replace <keypath> -json '...' <file>`. |
 | **`python3 -c "import ctypes; ctypes.CDLL('<bináris>')"`** | ⭐ Azonnali dyld-diagnosztika bármilyen bundle/dylib binárisra. A hibaüzenet **felsorolja az ÖSSZES kipróbált rpath utat** → így derült ki egy `@executable_path` vs `@loader_path` hiba (ISSUE-6), amit sem a build, sem a `codesign`, sem az `otool` nem jelzett. |
 | `mdimport -t -d1\|-d3 <file>` | ✅ Megmutatja, milyen UTI-t lát a **Spotlight** a fájlon (nem mindig ugyanazt, mint a LaunchServices), és hogy van-e rá importer: `with plugIn <path>` vagy `with no plugIn`. `-d3` a maximum (nem `-d4`). |
@@ -592,13 +557,13 @@ A `@objc(ThumbnailProvider)` + bare `NSExtensionPrincipalClass` kísérlet vissz
 ## 📋 Újrahasználható eljárások
 
 A kézi receptek helyett a `Makefile` a mérvadó — a targetek kommentjei leírják, mit miért
-csinálnak (stale LaunchServices regisztrációk kivezetése, az archive törlése telepítés után,
+csinálnak (stale LaunchServices regisztrációk kivezetése, a `build/Root` törlése telepítés után,
 `ThumbnailsAgent` újraindítása).
 
 | Cél | Parancs |
 |---|---|
 | Build + telepítés | `make build && make install` |
 | Preview egy fájlra | `make preview F=<fájl>` |
-| Thumbnail a Finder ikon-nézetében (az egyetlen érvényes teszt) | `make finder-test F=<fájl>` |
+| Thumbnail a Finder ikon-nézetében | `make finder-test F=<fájl>` |
 | Élő log | `make logs` |
 | Regisztrált / engedélyezett extensionök | `make status` |

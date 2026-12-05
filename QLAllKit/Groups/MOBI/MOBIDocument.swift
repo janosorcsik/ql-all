@@ -3,10 +3,9 @@ import Foundation
 /// A parsed Mobipocket / KF8 (`.mobi`, `.azw`, `.azw3`, `.prc`) book.
 ///
 /// This is a from-scratch reader for the Palm Database container that every
-/// Kindle-era book format is built on (§9.9 of docs/08-CONTINUATION-PLAN.md —
-/// the user explicitly chose a small dependency-free parser over linking
-/// libmobi). It covers exactly the pieces needed for a Quick Look preview and
-/// thumbnail:
+/// Kindle-era book format is built on (the user explicitly chose a small
+/// dependency-free parser over linking libmobi). It covers exactly the pieces
+/// needed for a Quick Look preview and thumbnail:
 ///
 /// 1. The Palm Database (PDB) record table.
 /// 2. Record 0's PalmDOC + MOBI headers, for text/cover layout and metadata

@@ -27,7 +27,7 @@
 		<key>NSExtensionAttributes</key>
 		<dict>
 			<!--
-			  §9.9: nobody on the system claims mobipocket for thumbnails -
+			  Nobody on the system claims mobipocket for thumbnails -
 			  Apple's com.apple.iBooksX.BooksThumbnail only claims EPUB/iBooks
 			  types (com.apple.ibooks*, org.idpf.epub-*), not mobipocket. Book
 			  Preview (se.parotid.bookpreview) is already gone. This wins clean.

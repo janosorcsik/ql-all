@@ -107,7 +107,7 @@ public final class CodePreviewRenderer: PreviewRenderer {
     /// arrowed on — cancellation reaches the parse instead of the parse
     /// running to completion for a result nobody installs.
     ///
-    /// CSV/TSV are claimed by this appex too (§9.7): a delimited file reads
+    /// CSV/TSV are claimed by this appex too: a delimited file reads
     /// far better as a table than as monospaced source. Any parse failure —
     /// or a "table" with only one column, which is really just a list — falls
     /// straight through to the plain source view.

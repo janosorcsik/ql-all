@@ -15,7 +15,7 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<!-- Asset-catalog icon (App/Assets.xcassets/AppIcon.appiconset, generated
-	     by `make icon` — see docs/08 §9.11). GENERATE_INFOPLIST_FILE is false
+	     by `make icon`). GENERATE_INFOPLIST_FILE is false
 	     for this target, so Xcode never auto-injects this key the way it
 	     would with a generated plist — it has to be spelled out by hand. -->
 	<key>CFBundleIconName</key>
@@ -44,7 +44,7 @@
 
 	  Deliberately absent: `.ans` (com.byteproject.ascension.ans). Those files carry
 	  ANSI escape sequences for colour and cursor movement, which we do not
-	  interpret — see docs/06-ARCHITECTURE-PLAN.md §5.4. They fall to the Code group.
+	  interpret. They fall to the Code group.
 	-->
 	<key>UTExportedTypeDeclarations</key>
 	<array>
@@ -380,7 +380,7 @@
 		</dict>
 
 		<!--
-		  SUBTITLES (docs/06 §5.5)
+		  SUBTITLES
 
 		  Same rule as everywhere else in this file: conform to public.data and
 		  nothing else. A subtitle file *is* plain text, and declaring that would
@@ -485,7 +485,7 @@
 		</dict>
 
 		<!--
-		  MARKDOWN (docs/06 §5.2)
+		  MARKDOWN
 
 		  Only the spellings macOS has no type for. `.md` and `.markdown`
 		  already resolve to net.daringfireball.markdown, which is Apple's own
@@ -570,7 +570,7 @@
 		</dict>
 
 		<!-- ============================================================
-		     CODE (group 3, docs/06 §5.3)
+		     CODE (group 3)
 
 		     Same public.data-only rule as everywhere else. These are all
 		     extensions macOS resolves to a dyn.* pseudo-UTI, so there is
@@ -1105,7 +1105,7 @@
 			</dict>
 		</dict>
 
-	<!-- ARCHIVE (docs/06 5.6)
+	<!-- ARCHIVE
 	     Only the extensions macOS resolves to a bare dyn.* identifier. Every
 	     other container we handle already has a real system UTI (zip, 7z, tar,
 	     gz, bz2, xz, iso, pkg, jar, xar, xip...) and those cannot be taken over
@@ -1271,11 +1271,11 @@
 			</array>
 		</dict>
 	</dict>
-	<!-- BOOKS (docs/08 §9.9): mobipocket-family e-book formats. Book Preview
+	<!-- BOOKS: mobipocket-family e-book formats. Book Preview
 	     (se.parotid.bookpreview.mobipocket, deleted) used to own these; each
 	     extension currently resolves to its OWN distinct dyn.* identifier, so
 	     all four must be listed in UTTypeConformsTo to absorb every one of
-	     them (mobi/azw/azw3/prc each measured separately, see docs/08 §1).
+	     them (mobi/azw/azw3/prc each measured separately).
 	     .pdb is deliberately excluded - too generic a Palm container. Preview
 	     is routed into the EPUB appex; a dedicated thumbnail appex extracts
 	     the cover image (no competing claimant once Book Preview is gone). -->

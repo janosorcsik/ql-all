@@ -4,7 +4,7 @@ import AppKit
 ///
 /// This is the shared preview surface for the text-shaped groups: NFO now, and
 /// later source code, logs, subtitles and Markdown. Deliberately AppKit + TextKit
-/// rather than a web view — see docs/06-ARCHITECTURE-PLAN.md §1: rendering natively
+/// rather than a web view: rendering natively
 /// is what lets the *same* renderer also produce a thumbnail.
 @MainActor
 public final class MonospaceTextView: NSScrollView {

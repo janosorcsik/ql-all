@@ -1,5 +1,5 @@
 ## ql-all — an all-in-one Quick Look suite (preview + thumbnail) for macOS 26.
-## Ad-hoc signed, installed locally. See docs/06-ARCHITECTURE-PLAN.md.
+## Ad-hoc signed, installed locally.
 
 SHELL       := /bin/bash
 PROJECT     := QLAll
@@ -44,7 +44,7 @@ help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
 	  | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
 
-icon: ## Regenerate App/Assets.xcassets/AppIcon.appiconset (docs/08 §9.11)
+icon: ## Regenerate App/Assets.xcassets/AppIcon.appiconset
 	swift Scripts/generate-icon.swift
 
 ## Package.resolved is the only record of what the `from:` ranges in
@@ -249,10 +249,10 @@ preview: ## Preview a file through Quick Look:  make preview F=path/to/file
 	@test -n "$(F)" || { echo "usage: make preview F=<file>"; exit 1; }
 	qlmanage -p "$(F)"
 
-## The only reliable way to exercise a thumbnail extension. `qlmanage -t` and
-## QLThumbnailGenerator both bypass third-party providers and hand back the
-## system renderer's output, so they cannot be used. The thumbnail cache is
-## keyed on file *content*, so the test file must be unique every run.
+## Shows what Finder itself draws for a file. `qlmanage -t` bypasses third-party
+## providers and hands back the system renderer's output, so it cannot be used.
+## The thumbnail cache is keyed on file *content*, so the test file must be
+## unique every run.
 finder-test: ## Exercise the thumbnail extension via Finder icon view: make finder-test F=<file>
 	@test -n "$(F)" || { echo "usage: make finder-test F=<file>"; exit 1; }
 	@test -f "$(F)" || { echo "no such file: $(F)"; exit 1; }

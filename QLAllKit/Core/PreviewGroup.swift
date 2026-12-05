@@ -4,7 +4,7 @@ import Foundation
 ///
 /// Every group has a preview extension; NFO, Video and the MOBI side of
 /// `epub` also have a thumbnail extension. Separate extensions let the user
-/// toggle each one in System Settings. See docs/06-ARCHITECTURE-PLAN.md §2.
+/// toggle each one in System Settings.
 ///
 /// Transmission ships a competing `org.bittorrent.torrent` preview extension
 /// (`org.m0k.transmission.QuickLookExtension`). `make enable` (run by

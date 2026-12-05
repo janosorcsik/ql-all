@@ -13,7 +13,7 @@ public final class EPUBPreviewRenderer: PreviewRenderer {
     public init() {}
 
     public func prepare(url: URL) async throws -> PreviewContent {
-        // Mobipocket/AZW books (§9.9) live in this same appex — it's
+        // Mobipocket/AZW books live in this same appex — it's
         // conceptually "Books", not just "EPUB" — and reuse XHTMLAttributedBuilder,
         // but they're a completely different container format (Palm Database,
         // not zip) so they get their own document type and reader view.

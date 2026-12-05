@@ -31,8 +31,8 @@
 			<key>QLSupportedContentTypes</key>
 			<array>
 				<!-- org.bittorrent.torrent is a real system-exported UTI
-				     (owned by Transmission's bundle), freely claimable.
-				     docs/08-CONTINUATION-PLAN.md §9.8: no new UTI needed. -->
+				     (owned by Transmission's bundle), freely claimable:
+				     no new UTI needed. -->
 				<string>org.bittorrent.torrent</string>
 			</array>
 			<key>QLSupportsSearchableItems</key>
