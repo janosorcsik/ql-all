@@ -91,13 +91,13 @@ automatikusan örökli**.
 ExtensionKit pont, claim: `public.audiovisual-content`) a mi `public.movie` claimünket?
 
 **Mérés.** A már működő NFO thumbnail appex `QLSupportedContentTypes`-ába ideiglenesen
-bekerült `public.movie` + `org.matroska.mkv`, majd `make finder-test F=../QLCodec/QLnairep/sample.mkv`.
+bekerült `public.movie` + `org.matroska.mkv`, majd `make finder-test F=<egy .mkv>`.
 A `ThumbnailHostProvider` a log sorát a `makeRenderer()` **előtt** írja ki, tehát a puszta
 megjelenése bizonyítja a meghívást (a renderer utána nyugodtan dobhat hibát).
 
 | Próba | `.mkv` UTI | Elindult extension | A miénk meghívódott? |
 |---|---|---|---|
-| **A** — `public.movie` + `org.matroska.mkv` claim | `uk.tarun.vidcore.mkv` → `[public.movie, public.audiovisual-content, …]` | `AudiovisualExtension` **×19** | ❌ **nulla** mkv sor |
+| **A** — `public.movie` + `org.matroska.mkv` claim | `public.movie`-ra conformáló típus → `[public.movie, public.audiovisual-content, …]` | `AudiovisualExtension` **×19** | ❌ **nulla** mkv sor |
 | **B** — saját `dev.local.qlall.probe.matroska`, `UTTypeConformsTo = [public.data]`, tag `.mkv` | `dev.local.qlall.probe.matroska` → `[public.data, public.item]` | `dev.local.qlall.nfo.thumbnail` ×16 | ✅ `drew probe-….mkv at 100x100 in 215 ms` |
 
 **Következtetés (az ISSUE-1 szabály megerősítése, most a videó ágon is):**
@@ -106,11 +106,6 @@ megjelenése bizonyítja a meghívást (a renderer utána nyugodtan dobhat hibá
   (`public.audiovisual-content`) — mégis vesztettünk.
 - **Az egyetlen működő útvonal:** saját exported UTI, ami **kizárólag `public.data`**-ra
   conformál, a kiterjesztés tag-jével.
-
-**Melléklelet — miért nem működött soha a VidPreview thumbnailje.** A `lsregister -dump`
-szerint a VidPreview pontosan ezt a mintát próbálta (`uk.tarun.vidcore.mkv` umbrella UTI,
-amire `org.matroska.mkv` / `org.videolan.mkv` / `org.perian.matroska` conformál) — de
-`conforms to: public.movie`-val. Ezért az `AudiovisualExtension` mindig elnyerte.
 
 ### ⚖️ Az ár, amit a `public.data`-only conformance jelent (döntés a felhasználóé)
 Ha `dev.local.qlall.video.matroska` (stb.) veszi át a `.mkv`/`.webm`/`.avi` UTI-t:
@@ -170,7 +165,7 @@ Mérés (`/tmp/utidump <ext> ...`, mind a 14 UTI deklarálva és `lsregister -f`
 hogy a saját UTI-nk *tényleg* elnyeri-e a kiterjesztést. Ahol a macOS-nek van beépített
 típusa **és** az egy Apple secure-extension claimjére conformál, ott a thumbnail elérhetetlen.
 
-**Ellenőrzött, hogy MŰKÖDIK (`make finder-test F=../QLCodec/QLnairep/sample.mkv`):**
+**Ellenőrzött, hogy MŰKÖDIK (`make finder-test F=<egy .mkv>`):**
 ```
 QLAllVideoThumbnail [video.thumbnail] thumbnail probe-….mkv max 100x100 @2.000000x
 QLAllVideoThumbnail [video.thumbnail] drew probe-….mkv at 100x56 in 38 ms
@@ -267,11 +262,6 @@ ez maga is egy már létező *rendszer*-UTI, nem a miénk, tehát a "saját UTI 
 a kiterjesztés már véglegesen a rendszer UTI-jára van kötve, ISSUE-4 értelmében).
 
 **Platform-korlát, nem javítható** — pontosan ugyanaz az osztály, mint `.mp4`/`.avi`/`.webm`.
-Két független külső projekt (`~/Developer/quicklook/csvql`, `~/Developer/quicklook/better-ql`
-környezetében vizsgálva) ugyanerre a következtetésre jutott: a `csvql` README/AGENTS.md
-szó szerint így fogalmaz: "System `.qlgenerator` plugins unconditionally win over
-third-party `.appex` extensions for the same UTI. No plist key, API, or priority
-setting can override this. SIP protects the system generator from modification."
 A `.tsv` (`public.tab-separated-values-text`) azért működik, mert **egyetlen** legacy
 generátor sem claimeli — nem a mi kódunk jobb, egyszerűen nincs versenytársa.
 
@@ -370,13 +360,12 @@ pont-prioritással veri a publikusat. Az ISSUE-8 más: **két harmadik feles / A
 extension ugyanazon a `com.apple.quicklook.thumbnail` publikus ponton**, ugyanarra a UTI-ra.
 Ott a győztes **nemdeterminisztikus, és nem befolyásolható.**
 
-> **🔄 2026-07-27 kiegészítés.** A felhasználó letörli a `Book Preview.app`-ot, de az
-> Apple **Books.app** rendszer-app marad. A `BooksThumbnail.appex` claimje (mérve):
+> Az Apple **Books.app** `BooksThumbnail.appex`-ének claimje (mérve):
 > `com.apple.ibooks, com.apple.ibooks.epub, org.idpf.epub-folder, org.idpf.epub-container,
 > com.apple.ibooks-container, com.apple.ibooks-folder`.
-> → Az **EPUB thumbnail továbbra sem a miénk lesz** (és nem is baj, a Books a borítót rajzolja).
-> → A **`mobipocket` (mobi/azw/azw3/prc) viszont NINCS a listában** → a Book Preview törlése
-> után **szabad**; a MOBI thumbnail (borítókép) azóta elkészült (`QLAllMOBIThumbnail`).
+> → Az **EPUB thumbnail nem a miénk** (és nem is baj, a Books a borítót rajzolja).
+> → A **`mobipocket` (mobi/azw/azw3/prc) NINCS a listában** → szabad; ezért van saját
+> MOBI thumbnail (`QLAllMOBIThumbnail`, borítókép).
 
 ### A mérés (EPUB)
 
@@ -384,7 +373,7 @@ A `QLAllEPUBThumbnail` appex `QLSupportedContentTypes = [org.idpf.epub-container
 com.apple.ibooks.epub]`, `pluginkit`-ben `+` (enabled). `make finder-test F=<egy .epub>`:
 
 ```
-rtk grep -aoE "bundleID: [a-zA-Z0-9._-]+" build/finder-test.log | sort | uniq -c
+grep -aoE "bundleID: [a-zA-Z0-9._-]+" build/finder-test.log | sort | uniq -c
   24 bundleID: com.apple.iBooksX.BooksThumbnail
   10 bundleID: com.apple.quicklook.thumbnail.TextExtension
 grep -c "epub.thumbnail" build/finder-test.log → 0
@@ -409,7 +398,7 @@ a `project.yml` targetje és a host app dependency-je (a helyükön magyarázó 
 
 ```bash
 make finder-test F=<fájl>
-rtk grep -aoE "bundleID: [a-zA-Z0-9._-]+" build/finder-test.log | sort | uniq -c
+grep -aoE "bundleID: [a-zA-Z0-9._-]+" build/finder-test.log | sort | uniq -c
 ```
 
 Ha egy Apple- vagy harmadik feles bundleID sokszor megjelenik és a miénk nulla,
@@ -517,22 +506,6 @@ Finder újraindítás.
 
 ---
 
-## 📜 ISSUE-1 nyomozás — történeti jegyzet (tömörítve)
-
-A gyökér-ok megtalálása előtt hét hipotézis dőlt meg, mindegyik **kizárva**:
-UTI-ütközés a QuickNFO-val · hiányzó `QLThumbnailMinimumDimension` (a QuickNFO-nak sem volt) ·
-`UTImportedTypeDeclarations` vs `UTExportedTypeDeclarations` · „a rendszer text-thumbnailere
-mindig nyer" (a QuickNFO ugyanezzel a conformance-szel *működött*) · „a preview claim elnyomja
-a thumbnailt" (a preview letiltva sem indult a thumbnail) · érvénytelen UTI a listában ·
-dyld-hiba a `QLAllKit.framework` betöltésekor (a bináris közvetlen futtatása
-`An XPC Service cannot be run directly`-t ad → a `main()` lefutott).
-
-Ellenőrizve és RENDBEN volt közben: `pluginkit -mvvv -i` (`+`, helyes SDK/Path/Parent Bundle),
-a teljes `Info.plist`, ad-hoc `codesign`, `LC_RPATH`, UTI-feloldás, `nm` öröklési lánc
-(`ThumbnailProvider` → `ThumbnailHostProvider` → `QLThumbnailProvider`), nincs crash report.
-Kontroll-teszt: a `QuickNFO` **ad-hoc** buildje sem indult el → nem az aláírás volt a gond.
-A `@objc(ThumbnailProvider)` + bare `NSExtensionPrincipalClass` kísérlet visszavonva.
-
 ## 🔧 Eszköz-tanulságok (fontos, ne ismételjük)
 
 | Eszköz | Verdikt |
@@ -543,14 +516,11 @@ A `@objc(ThumbnailProvider)` + bare `NSExtensionPrincipalClass` kísérlet vissz
 | `screencapture` | ❌ Nincs Screen Recording jogosultság → nem tudok screenshotot készíteni. A vizuális ellenőrzés a felhasználón. |
 | `pluginkit -m -v -p com.apple.quicklook.thumbnail` | ⚠️ `(no matches)`-t ad **akkor is, ha van** regisztrált extension. ID szerint kell kérdezni: `pluginkit -mvvv -i <id>`. |
 | `lsregister -kill` | ❌ Eltávolítva ebből az OS-ből. Csak `lsregister -f <path>`. |
-| `timeout` | ❌ Nincs a rendszeren → háttérbe indítás + `sleep` + `kill`. |
 | `log stream` predikátum `&&`-elt zsh egysorosban | ❌ `zsh:log:2: too many arguments` → külön `.sh` scriptbe. |
-| `rtk err` xcodebuild kimeneten | ❌ Hamis „no errors". Használd: `grep -E "error:\|INSTALL\|BUILD"`. |
 | plist szerkesztés szöveges kereséssel | ❌ Elhasal az indentálás miatt → `plutil -replace <keypath> -json '...' <file>`. |
 | **`python3 -c "import ctypes; ctypes.CDLL('<bináris>')"`** | ⭐ Azonnali dyld-diagnosztika bármilyen bundle/dylib binárisra. A hibaüzenet **felsorolja az ÖSSZES kipróbált rpath utat** → így derült ki egy `@executable_path` vs `@loader_path` hiba (ISSUE-6), amit sem a build, sem a `codesign`, sem az `otool` nem jelzett. |
 | `mdimport -t -d1\|-d3 <file>` | ✅ Megmutatja, milyen UTI-t lát a **Spotlight** a fájlon (nem mindig ugyanazt, mint a LaunchServices), és hogy van-e rá importer: `with plugIn <path>` vagy `with no plugIn`. `-d3` a maximum (nem `-d4`). |
 | Apple doksi `webfetch`-csel | ❌ JS-renderelt („This page requires JavaScript"). Helyette: `curl https://developer.apple.com/tutorials/data/documentation/<path>.json`. |
-| `rtk grep -n "a\|b"` | ⚠️ A kiterjesztett `|` alternatíva nem működik → `\|` escape-elt forma. Log-fájlokhoz `rtk grep -a`, pontos tartalomhoz `sed -n 'N,Mp' \| cut -c1-200`. |
 
 ---
 
