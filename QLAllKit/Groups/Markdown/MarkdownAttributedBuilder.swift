@@ -234,7 +234,8 @@ public enum MarkdownAttributedBuilder {
             let indent = outer + htmlIndent
             switch markup {
             case let heading as Heading:
-                append(heading: heading, to: output, indent: indent)
+                appendHeading(inline(of: heading, style: headingStyle(heading.level)),
+                              level: heading.level, to: output, indent: indent)
             case let paragraph as Paragraph:
                 appendParagraph(inline(of: paragraph, style: .body(bodySize)),
                                 to: output, indent: indent, spacing: blockGap)
@@ -258,12 +259,6 @@ public enum MarkdownAttributedBuilder {
             }
         }
 
-        private func append(heading: Heading, to output: NSMutableAttributedString, indent: Int) {
-            let level = max(1, min(6, heading.level))
-            appendHeading(inline(of: heading, style: headingStyle(level)),
-                          level: level, to: output, indent: indent)
-        }
-
         /// `level` is 1...6.
         private func headingStyle(_ level: Int) -> InlineStyle {
             let sizes: [CGFloat] = [36, 24, 20, 16, 16, 16]
@@ -285,7 +280,7 @@ public enum MarkdownAttributedBuilder {
             text.addAttribute(.paragraphStyle, value: paragraph,
                               range: NSRange(location: 0, length: text.length))
             output.append(text)
-            output.append(newline())
+            output.append(NSAttributedString(string: "\n"))
         }
 
         private func appendParagraph(_ text: NSMutableAttributedString,
@@ -318,7 +313,7 @@ public enum MarkdownAttributedBuilder {
             text.addAttribute(.paragraphStyle, value: paragraph,
                               range: NSRange(location: 0, length: text.length))
             output.append(text)
-            output.append(newline())
+            output.append(NSAttributedString(string: "\n"))
         }
 
         private func append(code: CodeBlock, to output: NSMutableAttributedString, indent: Int) {
@@ -340,14 +335,10 @@ public enum MarkdownAttributedBuilder {
             // a bad diagram never means a blank preview.
             if let language, ["mermaid", "mmd"].contains(language.lowercased()),
                let attachment = mermaidAttachment(for: codeText) {
-                let paragraph = baseParagraph(indent: indent)
-                paragraph.paragraphSpacing = blockGap
-                paragraph.alignment = .center
-                let run = NSMutableAttributedString(attachment: attachment)
-                run.addAttribute(.paragraphStyle, value: paragraph,
-                                  range: NSRange(location: 0, length: run.length))
-                output.append(run)
-                output.append(newline())
+                appendImageParagraph(attachment, to: output, indent: indent) {
+                    $0.paragraphSpacing = blockGap
+                    $0.alignment = .center
+                }
                 return
             }
 
@@ -364,7 +355,7 @@ public enum MarkdownAttributedBuilder {
                 tag.addAttributes([
                     .font: NSFont.monospacedSystemFont(ofSize: 10, weight: .medium),
                     .foregroundColor: theme.secondary.nsColor,
-                    .backgroundColor: codeBackground,
+                    .backgroundColor: Prose.preBackground,
                     .qlBlockBackground: blockID,
                     .paragraphStyle: tagParagraph,
                 ], range: NSRange(location: 0, length: tag.length))
@@ -384,7 +375,7 @@ public enum MarkdownAttributedBuilder {
             block.addAttributes([
                 .font: monospace(size: 14),
                 .foregroundColor: Prose.preCode,
-                .backgroundColor: codeBackground,
+                .backgroundColor: Prose.preBackground,
                 // Paints edge to edge instead of hugging the glyphs, so the head
                 // indent and the tail of every short line are tinted too. See
                 // `BlockBackgroundLayoutManager`.
@@ -394,18 +385,12 @@ public enum MarkdownAttributedBuilder {
 
             let ns = block.string as NSString
             let lastLine = ns.lineRange(for: NSRange(location: max(0, ns.length - 1), length: 0))
-            if !hasTag,
-               let first = paragraph.mutableCopy() as? NSMutableParagraphStyle {
-                first.paragraphSpacingBefore = Self.bandPadding + collapsedBefore(24, output)
-                block.addAttribute(.paragraphStyle, value: first,
-                                   range: ns.lineRange(for: NSRange(location: 0, length: 0)))
+            if !hasTag {
+                edit(block, at: 0, range: ns.lineRange(for: NSRange(location: 0, length: 0))) {
+                    $0.paragraphSpacingBefore = Self.bandPadding + collapsedBefore(24, output)
+                }
             }
-            if let last = (block.attribute(.paragraphStyle, at: lastLine.location,
-                                           effectiveRange: nil) as? NSParagraphStyle)?
-                .mutableCopy() as? NSMutableParagraphStyle {
-                last.paragraphSpacing = 24 + Self.bandPadding
-                block.addAttribute(.paragraphStyle, value: last, range: lastLine)
-            }
+            edit(block, at: lastLine.location, range: lastLine) { $0.paragraphSpacing = 24 + Self.bandPadding }
             applyHangingIndent(to: block, base: paragraph.firstLineHeadIndent,
                                colours: tokenColours(codeText, language: language, limit: block.length))
             output.append(block)
@@ -436,13 +421,9 @@ public enum MarkdownAttributedBuilder {
                     if unit == 0x20 { spaces += 1 } else if unit == 0x09 { spaces += 4 } else { break }
                     index += 1
                 }
-                if spaces > 0,
-                   let style = block.attribute(.paragraphStyle, at: line.location,
-                                               effectiveRange: nil) as? NSParagraphStyle,
-                   let mutable = style.mutableCopy() as? NSMutableParagraphStyle {
+                if spaces > 0 {
                     let hang = min(CGFloat(spaces) * charWidth, Self.tableWidth / 2)
-                    mutable.headIndent = base + hang
-                    block.addAttribute(.paragraphStyle, value: mutable, range: line)
+                    edit(block, at: line.location, range: line) { $0.headIndent = base + hang }
                 }
                 while next < colours.count, colours[next].range.location < NSMaxRange(line) {
                     block.addAttribute(.foregroundColor, value: colours[next].colour,
@@ -480,11 +461,10 @@ public enum MarkdownAttributedBuilder {
             var children = Array(quote.children)
             var label: String?
             if let first = children.first as? Paragraph,
-               let text = first.child(at: 0) as? Markdown.Text,
-               let alert = Self.alertLabel(text.string) {
+               let alert = Self.alert(first) {
                 label = alert.title
-                if let stripped = Self.stripAlertMarker(first) {
-                    children[0] = stripped
+                if let rest = alert.rest {
+                    children[0] = rest
                 } else {
                     children.removeFirst()
                 }
@@ -510,22 +490,17 @@ public enum MarkdownAttributedBuilder {
             // little closer than the list step.
             output.enumerateAttribute(.paragraphStyle,
                                       in: NSRange(location: start, length: output.length - start)) { value, sub, _ in
-                guard let style = (value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle
-                else { return }
-                style.firstLineHeadIndent -= 6
-                style.headIndent -= 6
-                style.tabStops = style.tabStops.map {
-                    NSTextTab(textAlignment: $0.alignment, location: $0.location - 6)
+                edit(output, at: sub.location, range: sub) { style in
+                    style.firstLineHeadIndent -= 6
+                    style.headIndent -= 6
+                    style.tabStops = style.tabStops.map {
+                        NSTextTab(textAlignment: $0.alignment, location: $0.location - 6)
+                    }
                 }
-                output.addAttribute(.paragraphStyle, value: style, range: sub)
             }
             func adjust(at index: Int, _ change: (NSMutableParagraphStyle) -> Void) {
                 let line = (output.string as NSString).lineRange(for: NSRange(location: index, length: 0))
-                guard let style = (output.attribute(.paragraphStyle, at: index, effectiveRange: nil)
-                                   as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle
-                else { return }
-                change(style)
-                output.addAttribute(.paragraphStyle, value: style, range: line)
+                edit(output, at: index, range: line, change)
             }
             output.enumerateAttribute(.foregroundColor,
                                       in: NSRange(location: start, length: output.length - start)) { value, sub, _ in
@@ -615,11 +590,8 @@ public enum MarkdownAttributedBuilder {
         private func closeList(in output: NSMutableAttributedString, isNested: Bool) {
             guard output.length > 0 else { return }
             let last = lastParagraph(of: output)
-            if let style = output.attribute(.paragraphStyle, at: last.location,
-                                            effectiveRange: nil) as? NSParagraphStyle,
-               let mutable = style.mutableCopy() as? NSMutableParagraphStyle {
-                mutable.paragraphSpacing = max(style.paragraphSpacing, isNested ? 12 : blockGap)
-                output.addAttribute(.paragraphStyle, value: mutable, range: last)
+            edit(output, at: last.location, range: last) {
+                $0.paragraphSpacing = max($0.paragraphSpacing, isNested ? 12 : blockGap)
             }
         }
 
@@ -635,17 +607,34 @@ public enum MarkdownAttributedBuilder {
 
         private func append(tableImage attachment: NSTextAttachment,
                             to output: NSMutableAttributedString, indent: Int) {
+            appendImageParagraph(attachment, to: output, indent: indent) {
+                $0.paragraphSpacingBefore = collapsedBefore(32, output)
+                $0.paragraphSpacing = 32
+                // The multiple scales the whole line, image included, and opened
+                // a gap above the table as tall as a third of the table itself.
+                $0.lineHeightMultiple = 1
+            }
+        }
+
+        private func appendImageParagraph(_ attachment: NSTextAttachment,
+                                          to output: NSMutableAttributedString, indent: Int,
+                                          style: (NSMutableParagraphStyle) -> Void) {
             let paragraph = baseParagraph(indent: indent)
-            paragraph.paragraphSpacingBefore = collapsedBefore(32, output)
-            paragraph.paragraphSpacing = 32
-            // The multiple scales the whole line, image included, and opened
-            // a gap above the table as tall as a third of the table itself.
-            paragraph.lineHeightMultiple = 1
+            style(paragraph)
             let run = NSMutableAttributedString(attachment: attachment)
             run.addAttribute(.paragraphStyle, value: paragraph,
                              range: NSRange(location: 0, length: run.length))
             output.append(run)
-            output.append(newline())
+            output.append(NSAttributedString(string: "\n"))
+        }
+
+        private func edit(_ text: NSMutableAttributedString, at index: Int, range: NSRange,
+                          _ change: (NSMutableParagraphStyle) -> Void) {
+            guard let style = (text.attribute(.paragraphStyle, at: index, effectiveRange: nil)
+                               as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle
+            else { return }
+            change(style)
+            text.addAttribute(.paragraphStyle, value: style, range: range)
         }
 
         private var tableHeaderStyle: InlineStyle {
@@ -750,8 +739,6 @@ public enum MarkdownAttributedBuilder {
             for row in table.body.rows.prefix(Self.maxTableRows) {
                 rows.append(Array(row.cells.prefix(Self.maxTableColumns)).map(Self.cellText))
             }
-            guard rows.contains(where: { !$0.isEmpty }) else { return }
-
             let columns = rows.map(\.count).max() ?? 0
             guard columns > 0 else { return }
 
@@ -816,10 +803,8 @@ public enum MarkdownAttributedBuilder {
             // Header row in bold, so the grid has a readable top edge. Measured
             // in UTF-16 units because that is what an `NSRange` counts.
             let headerLength = (headerLines.joined(separator: "\n") as NSString).length
-            if headerLength > 0 {
-                block.addAttribute(.font, value: monospaceBold(size: bodySize - 2),
-                                   range: NSRange(location: 0, length: headerLength))
-            }
+            block.addAttribute(.font, value: monospaceBold(size: bodySize - 2),
+                               range: NSRange(location: 0, length: headerLength))
             output.append(block)
         }
 
@@ -999,16 +984,13 @@ public enum MarkdownAttributedBuilder {
             case is LineBreak:
                 return NSAttributedString(string: "\u{2028}", attributes: attributes(for: style))
             case let code as InlineCode:
-                var inner = style
+                var inner = style.emphasized()
                 inner.isMono = true
-                if style.color == Prose.body { inner.color = Prose.headings }
                 return NSAttributedString(string: code.code, attributes: attributes(for: inner))
             case let emphasis as Emphasis:
                 return inline(of: emphasis, style: style.italic())
             case let strong as Strong:
-                var bold = style.bolder()
-                if style.color == Prose.body { bold.color = Prose.headings }
-                return inline(of: strong, style: bold)
+                return inline(of: strong, style: style.bolder().emphasized())
             case let strike as Strikethrough:
                 let output = inline(of: strike, style: style)
                 output.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue,
@@ -1148,12 +1130,7 @@ public enum MarkdownAttributedBuilder {
                 return .container
             case "details": return .details
             case "summary": return .summary
-            case "h1": return .heading(1)
-            case "h2": return .heading(2)
-            case "h3": return .heading(3)
-            case "h4": return .heading(4)
-            case "h5": return .heading(5)
-            case "h6": return .heading(6)
+            case "h1", "h2", "h3", "h4", "h5", "h6": return .heading(Int(name.dropFirst()) ?? 1)
             case "ul", "menu": return .list(ordered: false)
             case "ol": return .list(ordered: true)
             case "li": return .item
@@ -1198,6 +1175,10 @@ public enum MarkdownAttributedBuilder {
             var pending = NSMutableAttributedString()
             var table: HTMLTable?
             var inline = HTMLInline(style: .body(bodySize))
+
+            func inList() -> Bool {
+                htmlScopes.contains { $0.depth == depth && $0.kind.isList }
+            }
 
             var top: HTMLScope? {
                 htmlScopes.last.flatMap { $0.depth == depth ? $0 : nil }
@@ -1279,8 +1260,7 @@ public enum MarkdownAttributedBuilder {
                 case .term:
                     appendParagraph(text, to: output, indent: level, spacing: 4)
                 default:
-                    let isInList = htmlScopes.contains { $0.depth == depth && $0.kind.isList }
-                    appendParagraph(text, to: output, indent: level, spacing: isInList ? 8 : blockGap)
+                    appendParagraph(text, to: output, indent: level, spacing: inList() ? 8 : blockGap)
                 }
             }
 
@@ -1300,7 +1280,7 @@ public enum MarkdownAttributedBuilder {
                 htmlScopes.removeSubrange(position...)
                 for scope in closed.reversed() where scope.kind.isList && scope.hasContent {
                     closeList(in: output,
-                              isNested: htmlScopes.contains { $0.depth == depth && $0.kind.isList })
+                              isNested: inList())
                 }
             }
 
@@ -1638,8 +1618,7 @@ public enum MarkdownAttributedBuilder {
             var inner = style
             switch tag.name {
             case "b", "strong":
-                inner = style.bolder()
-                if style.color == Prose.body { inner.color = Prose.headings }
+                inner = style.bolder().emphasized()
             case "i", "em", "cite", "var", "dfn":
                 inner.isItalic = true
             case "u", "ins":
@@ -1647,8 +1626,8 @@ public enum MarkdownAttributedBuilder {
             case "s", "del", "strike":
                 inner.isStruck = true
             case "code", "tt", "samp":
+                inner = style.emphasized()
                 inner.isMono = true
-                if style.color == Prose.body { inner.color = Prose.headings }
             case "kbd":
                 inner.isMono = true
             case "mark":
@@ -1713,14 +1692,6 @@ public enum MarkdownAttributedBuilder {
             return paragraph
         }
 
-        private func newline() -> NSAttributedString {
-            NSAttributedString(string: "\n")
-        }
-
-        private var codeBackground: NSColor {
-            Prose.preBackground
-        }
-
         private func monospace(size: CGFloat) -> NSFont {
             NSFont(name: theme.monospaceName, size: size)
                 ?? .monospacedSystemFont(ofSize: size, weight: .regular)
@@ -1767,34 +1738,25 @@ public enum MarkdownAttributedBuilder {
         }
 
         func trimTrailingNewlines(_ output: NSMutableAttributedString) {
-            while output.length > 0,
-                  (output.string as NSString).substring(from: output.length - 1) == "\n" {
-                output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1))
-            }
+            let string = output.string as NSString
+            var end = string.length
+            while end > 0, string.character(at: end - 1) == 0x0A { end -= 1 }
+            output.deleteCharacters(in: NSRange(location: end, length: string.length - end))
         }
 
         // MARK: Alerts
 
-        static func alertLabel(_ text: String) -> (title: String, marker: String)? {
-            let markers = ["[!NOTE]": "Note", "[!TIP]": "Tip", "[!IMPORTANT]": "Important",
-                           "[!WARNING]": "Warning", "[!CAUTION]": "Caution"]
-            let trimmed = text.trimmingCharacters(in: .whitespaces)
-            for (marker, title) in markers where trimmed.uppercased().hasPrefix(marker) {
-                return (title, marker)
-            }
-            return nil
-        }
-
-        /// Rebuilds the alert paragraph without its `[!NOTE]` marker.
-        ///
-        /// Returns `nil` when the marker was the entire paragraph, so the caller
-        /// can drop it outright instead of emitting an empty line.
-        static func stripAlertMarker(_ paragraph: Paragraph) -> Paragraph? {
-            guard let text = paragraph.child(at: 0) as? Markdown.Text,
-                  let alert = alertLabel(text.string) else { return paragraph }
-            var remainder = text.string.trimmingCharacters(in: .whitespaces)
-            remainder = String(remainder.dropFirst(alert.marker.count))
-            remainder = remainder.trimmingCharacters(in: .whitespacesAndNewlines)
+        /// A GitHub alert's title and what is left of its paragraph without the
+        /// `[!NOTE]` marker; `rest` is `nil` when the marker was all there was.
+        private static func alert(_ paragraph: Paragraph) -> (title: String, rest: Paragraph?)? {
+            let markers = [("[!NOTE]", "Note"), ("[!TIP]", "Tip"), ("[!IMPORTANT]", "Important"),
+                           ("[!WARNING]", "Warning"), ("[!CAUTION]", "Caution")]
+            guard let text = paragraph.child(at: 0) as? Markdown.Text else { return nil }
+            let trimmed = text.string.trimmingCharacters(in: .whitespaces)
+            guard let (marker, title) = markers.first(where: { trimmed.uppercased().hasPrefix($0.0) })
+            else { return nil }
+            let remainder = String(trimmed.dropFirst(marker.count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
 
             var children = Array(paragraph.children)
             if remainder.isEmpty {
@@ -1803,7 +1765,7 @@ public enum MarkdownAttributedBuilder {
                 children[0] = Markdown.Text(remainder)
             }
             let survivors = children.compactMap { $0 as? InlineMarkup }
-            return survivors.isEmpty ? nil : Paragraph(survivors)
+            return (title, survivors.isEmpty ? nil : Paragraph(survivors))
         }
 
         // MARK: Images
@@ -2047,6 +2009,13 @@ public enum MarkdownAttributedBuilder {
         func italic() -> InlineStyle {
             var copy = self
             copy.isItalic = true
+            return copy
+        }
+
+        /// Plain body text turns heading-coloured; anything coloured already stays.
+        func emphasized() -> InlineStyle {
+            var copy = self
+            if color == Prose.body { copy.color = Prose.headings }
             return copy
         }
 
