@@ -51,26 +51,12 @@ enum SubtitleSanitizer {
     /// speaker regex is shown. It rescans the text from every tag.
     static let maxVoiceTags = 8
     static let maxCueLength = 4_000
-    /// LRC: time tags on one line. Each becomes a cue carrying the lyric.
-    static let maxTagsPerLine = 16
-    /// MicroDVD: `|` line breaks in one cue and the length of its line. The
-    /// library recounts the text so far at every break.
-    static let maxLineBreaks = 16
+    /// MicroDVD: the length of a cue's line. The library recounts the text
+    /// so far at every `|` line break.
     static let maxMicroDVDLine = 4_000
-    /// MicroDVD frame rate when the file declares none — the library's default.
-    static let defaultFrameRate = 24.0
-    /// ASS: `[` with no `]` after it on one line. The library's section regex
-    /// runs to the end of the line and back from each.
-    static let maxOpenBrackets = 2
-    /// TTML: length of a `begin`/`dur`/`end` value and digits in one number.
-    /// Eighteen digits keep a sum of two below what `UInt` can hold.
-    static let maxAttributeLength = 64
+    /// TTML: digits in one number of a `begin`/`dur`/`end` value. Eighteen
+    /// keep a sum of two below what `UInt` can hold.
     static let maxAttributeDigits = 18
-    /// TTML: the squared lengths of every number in those values, summed
-    /// over the file — what the library's regexes cost on them, at up to a
-    /// fifth of a microsecond each. A film of `00:00:00.000` times spends
-    /// about a hundred thousand.
-    static let maxAttributeWork = 8_000_000
 
     /// A line the library finds no time in, standing in for one it must not see.
     private static let rejected = "-"
@@ -93,9 +79,9 @@ enum SubtitleSanitizer {
 
         let kept: Kept
         switch format {
-        case "srt": kept = sanitizeSRT(lines)
+        case "srt": kept = sanitizeBlocks(lines, .srt)
         case "vtt": kept = sanitizeVTT(lines)
-        case "sbv": kept = sanitizeSBV(lines)
+        case "sbv": kept = sanitizeBlocks(lines, .sbv)
         case "lrc": kept = sanitizeLRC(lines)
         case "ass", "ssa": kept = sanitizeASS(lines)
         case "sub": kept = sanitizeMicroDVD(lines)
@@ -135,14 +121,15 @@ enum SubtitleSanitizer {
         }
     }
 
-    /// SRT: number, timing, text, blank. The library trims each line and
-    /// reads the second one of a block as the timing.
-    private static func sanitizeSRT(_ lines: [String]) -> Kept {
+    /// SRT (number, timing, text, blank) and SBV (timing, text, blank). The
+    /// library trims each SRT line and reads the second one of a block as the
+    /// timing; SBV's is the first.
+    private static func sanitizeBlocks(_ lines: [String], _ timing: Timing) -> Kept {
         var kept = Kept()
         var position = 0
         for line in lines {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard !trimmed.isEmpty else {
+            let text = timing == .srt ? line.trimmingCharacters(in: .whitespaces) : line
+            guard !text.isEmpty else {
                 position = 0
                 kept.lines.append(line)
                 continue
@@ -152,39 +139,13 @@ enum SubtitleSanitizer {
                 kept.isTruncated = true
                 break
             }
-            guard position == 2 else {
+            guard position == (timing == .srt ? 2 : 1) else {
                 kept.lines.append(line)
                 continue
             }
-            let timing = timingLine(trimmed, .srt)
-            if timing != nil { kept.cues += 1 }
-            kept.lines.append(timing ?? rejected)
-        }
-        return kept
-    }
-
-    /// SBV: timing, text, blank.
-    private static func sanitizeSBV(_ lines: [String]) -> Kept {
-        var kept = Kept()
-        var position = 0
-        for line in lines {
-            guard !line.isEmpty else {
-                position = 0
-                kept.lines.append(line)
-                continue
-            }
-            position += 1
-            guard position == 1 else {
-                kept.lines.append(line)
-                continue
-            }
-            if kept.isFull {
-                kept.isTruncated = true
-                break
-            }
-            let timing = timingLine(line, .sbv)
-            if timing != nil { kept.cues += 1 }
-            kept.lines.append(timing ?? rejected)
+            let rewritten = timingLine(text, timing)
+            if rewritten != nil { kept.cues += 1 }
+            kept.lines.append(rewritten ?? rejected)
         }
         return kept
     }
@@ -348,7 +309,8 @@ enum SubtitleSanitizer {
             if ("6"..."9").contains(scalars[index + 4]), ("0"..."9").contains(scalars[index + 5]) {
                 return nil
             }
-            if tags > maxTagsPerLine { return nil }
+            // Each tag becomes a cue carrying the lyric.
+            if tags > 16 { return nil }
         }
         return tags
     }
@@ -372,8 +334,12 @@ enum SubtitleSanitizer {
             guard !cue.isEmpty else { continue }
             if isFirst {
                 isFirst = false
-                kept.frameRate = declaredFrameRate(cue)
-                if kept.frameRate != nil { continue }
+                if cue.hasPrefix("{1}{1}"),
+                   let rate = Double(cue.dropFirst(6).trimmingCharacters(in: .whitespaces)
+                       .replacingOccurrences(of: ",", with: ".")), (1...120).contains(rate) {
+                    kept.frameRate = rate
+                    continue
+                }
             }
             if kept.isFull {
                 kept.isTruncated = true
@@ -384,46 +350,33 @@ enum SubtitleSanitizer {
             var breaks = 0
             let cut = cue.utf8.firstIndex { byte in
                 if byte == UInt8(ascii: "|") { breaks += 1 }
-                return breaks > maxLineBreaks
+                return breaks > 16
             }
             if let cut { cue = String(cue[..<cut]) }
 
-            let head = cue.utf8.firstIndex(of: UInt8(ascii: "|")).map { cue[..<$0] } ?? cue[...]
-            let isSafe = frameItems(head).allSatisfy { item in
-                ((Double(item) ?? 0) / (kept.frameRate ?? defaultFrameRate)).plausibleSeconds != nil
+            // The first two `{…}` items, split the way the library splits them:
+            // braces dropped, an empty item skipped.
+            var items: [String] = []
+            var current = ""
+            for character in cue.prefix(while: { $0 != "|" }) where character != "{" {
+                guard character == "}" else {
+                    current.append(character)
+                    continue
+                }
+                if !current.isEmpty { items.append(current) }
+                if items.count == 2 { break }
+                current = ""
+            }
+            if items.count < 2, !current.isEmpty { items.append(current) }
+            // 24 fps is the library's default when the file declares no rate.
+            let isSafe = items.allSatisfy { item in
+                ((Double(item) ?? 0) / (kept.frameRate ?? 24)).plausibleSeconds != nil
             }
             guard isSafe else { continue }
             kept.cues += 1
             kept.lines.append(cue)
         }
         return kept
-    }
-
-    private static func declaredFrameRate(_ cue: String) -> Double? {
-        guard cue.hasPrefix("{1}{1}") else { return nil }
-        let value = cue.dropFirst(6).trimmingCharacters(in: .whitespaces)
-            .replacingOccurrences(of: ",", with: ".")
-        guard let rate = Double(value), (1...120).contains(rate) else { return nil }
-        return rate
-    }
-
-    /// The first two `{…}` items of a cue, split exactly the way the library
-    /// splits them: braces dropped, an empty item skipped.
-    private static func frameItems(_ head: Substring) -> [String] {
-        var items: [String] = []
-        var current = ""
-        for character in head {
-            if character == "{" { continue }
-            guard character == "}" else {
-                current.append(character)
-                continue
-            }
-            if !current.isEmpty { items.append(current) }
-            if items.count == 2 { return items }
-            current = ""
-        }
-        if !current.isEmpty { items.append(current) }
-        return items
     }
 
     // MARK: SubStation Alpha
@@ -487,8 +440,8 @@ enum SubtitleSanitizer {
         return String(Substring(line.utf8.dropFirst(name.utf8.count)))
     }
 
-    /// Where to cut a line that has more than `maxOpenBrackets` `[` after
-    /// its last `]`.
+    /// Where to cut a line that has more than two `[` after its last `]`:
+    /// the library's section regex runs to the end of the line and back from each.
     private static func excessBracket(_ line: String) -> String.Index? {
         let bytes = line.utf8
         guard bytes.contains(UInt8(ascii: "[")) else { return nil }
@@ -496,7 +449,7 @@ enum SubtitleSanitizer {
         var open = 0
         return tail.firstIndex { byte in
             if byte == UInt8(ascii: "[") { open += 1 }
-            return open > maxOpenBrackets
+            return open > 2
         }
     }
 
@@ -533,11 +486,8 @@ enum SubtitleSanitizer {
         let parser = XMLParser(data: Data(text.utf8))
         parser.delegate = checker
         withExtendedLifetime(checker) { _ = parser.parse() }
-        guard checker.isSafe else {
-            throw QLAllError.malformed("TTML: a time value is out of range")
-        }
-        guard !checker.isOverBudget else {
-            throw QLAllError.malformed("TTML: more time values than a subtitle file has")
+        guard checker.isSafe, !checker.isOverBudget else {
+            throw QLAllError.malformed("TTML: a time value is out of range or there are too many")
         }
     }
 
@@ -546,7 +496,7 @@ enum SubtitleSanitizer {
     /// offset such as `99999999999999999999s` is converted as it stands, and
     /// a `begin` plus a `dur` are added first.
     static func ttmlTimeWork(_ value: String) -> Int? {
-        guard value.utf8.count <= maxAttributeLength else { return nil }
+        guard value.utf8.count <= 64 else { return nil }
         var work = 0
         var run = 0
         for byte in value.utf8 {
@@ -568,7 +518,9 @@ private final class TTMLTimeChecker: NSObject, XMLParserDelegate {
     private var cues = 0
 
     var isOverBudget: Bool {
-        work > SubtitleSanitizer.maxAttributeWork || cues > SubtitleDocument.cueLimit
+        // What the library's regexes cost on the values, at up to a fifth of a
+        // microsecond a unit; a film of `00:00:00.000` times spends about 100,000.
+        work > 8_000_000 || cues > SubtitleDocument.cueLimit
     }
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,

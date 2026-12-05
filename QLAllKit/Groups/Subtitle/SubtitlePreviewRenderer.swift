@@ -44,6 +44,7 @@ final class SubtitleTableView: ThemedBackgroundView {
         table.delegate = self
         table.style = .plain
         table.rowSizeStyle = .custom
+        table.rowHeight = 22
         table.usesAlternatingRowBackgroundColors = true
         table.gridStyleMask = []
         table.headerView = nil            // three self-evident columns
@@ -114,9 +115,9 @@ final class SubtitleTableView: ThemedBackgroundView {
             let range = NSRange(location: shift + style.range.lowerBound, length: style.range.count)
             guard NSMaxRange(range) <= body.length else { continue }
 
-            var traits: NSFontDescriptor.SymbolicTraits = []
-            if style.traits.contains(.italic) { traits.insert(.italic) }
-            if style.traits.contains(.bold) { traits.insert(.bold) }
+            let traits: NSFontDescriptor.SymbolicTraits = [
+                style.traits.contains(.italic) ? .italic : [], style.traits.contains(.bold) ? .bold : [],
+            ]
             if !traits.isEmpty {
                 let descriptor = base.fontDescriptor.withSymbolicTraits(traits)
                 body.addAttribute(.font, value: NSFont(descriptor: descriptor, size: base.pointSize) ?? base, range: range)
@@ -136,7 +137,7 @@ extension SubtitleTableView: NSTableViewDataSource {
 
 extension SubtitleTableView: NSTableViewDelegate {
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard let tableColumn, row < document.entries.count else { return nil }
+        guard let tableColumn else { return nil }
         let entry = document.entries[row]
 
         switch tableColumn.identifier.rawValue {
@@ -150,6 +151,4 @@ extension SubtitleTableView: NSTableViewDelegate {
             return textCell(entry)
         }
     }
-
-    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat { 22 }
 }

@@ -96,9 +96,8 @@ public struct SubtitleDocument: Sendable {
         // LRC usually omit it) and it is not always sequential, so fall back to
         // the ordinal - the column is there to help the eye scan, not to be
         // authoritative.
-        let hasProtectedCommas = ext == "ass" || ext == "ssa"
         self.entries = parsed.cues.prefix(Self.cueLimit).enumerated().map { offset, cue in
-            let raw = hasProtectedCommas
+            let raw = ext == "ass" || ext == "ssa"
                 ? cue.text.replacingOccurrences(of: SubtitleSanitizer.commaStandIn, with: ",")
                 : cue.text
             let (text, styles) = SubtitleMarkup.styled(raw, format: ext)
