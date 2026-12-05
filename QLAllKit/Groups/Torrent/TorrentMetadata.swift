@@ -9,11 +9,6 @@ public struct TorrentFileEntry: Sendable {
 }
 
 /// Everything extracted from a `.torrent` file's bencoded contents.
-///
-/// This is a superset of what a typical bencode-torrent-reader needs: on top
-/// of name/size/hash/trackers/files, it also carries the presentation-layer
-/// fields (piece length, creation date, created-by, comment, private flag)
-/// that a rich preview header wants to show.
 public struct TorrentMetadata: Sendable {
     public let name: String
     public let totalSize: Int64
