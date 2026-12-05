@@ -41,9 +41,6 @@
 			  com.apple.quicklook.thumbnail.AudiovisualExtension 19 times for a
 			  .mkv and never queried us; the private type reached us immediately.
 			  See docs/99-KNOWN-ISSUES.md ISSUE-3.
-
-			  This is also why VidPreview's thumbnail extension never produced a
-			  thumbnail on macOS 26: uk.tarun.vidcore.mkv conformed to public.movie.
 			-->
 			<key>QLSupportedContentTypes</key>
 			<array>

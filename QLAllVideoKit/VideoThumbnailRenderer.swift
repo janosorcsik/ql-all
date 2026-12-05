@@ -5,10 +5,10 @@ import QLAllKit
 /// Video thumbnails: embedded cover art if there is any, otherwise a decoded frame.
 ///
 /// This is the headline feature. macOS 26 ships no thumbnail generator for MKV,
-/// WebM, AVI, WMV or FLV, and third-party plugins do not either — Unfold and
-/// Glance render with WKWebView, which cannot be snapshotted inside a thumbnail
-/// extension, and VidPreview claimed `public.movie`, which the system's private
-/// `.secure` extension always wins (docs/99 ISSUE-3).
+/// WebM, AVI, WMV or FLV. Two things make one possible here: frames are decoded
+/// natively (a WKWebView cannot be snapshotted inside a thumbnail extension),
+/// and the claimed types do not conform to `public.movie`, which the system's
+/// private `.secure` extension always wins (docs/99 ISSUE-3).
 public struct VideoThumbnailRenderer: ThumbnailRenderer {
 
     public init() {}

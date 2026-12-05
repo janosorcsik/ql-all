@@ -10,10 +10,10 @@ enum RepresentativeFrame {
 
     /// Seconds into the video.
     ///
-    /// Two heuristics, blended. VidPreview used 10% in: past idents, past a
-    /// series' cold open and title card, into the episode proper. QuickLookVideo
-    /// used a flat 60 s: for a two-hour film, 10% is twelve minutes in — deep
-    /// enough to spoil, and a long seek on a slow volume. So: 10%, but never
+    /// Two heuristics, blended. 10% in gets past idents, past a series' cold
+    /// open and title card, into the episode proper. But for a two-hour film,
+    /// 10% is twelve minutes in — deep enough to spoil, and a long seek on a
+    /// slow volume, where a flat 60 s would do. So: 10%, but never
     /// past 90 s; and clips too short for any of that get their midpoint, since
     /// frame 0 of a short clip is almost always black or a fade-in.
     static func time(duration: Double) -> Double {

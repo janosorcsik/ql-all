@@ -123,9 +123,8 @@ public struct ThumbnailPlan: Sendable {
 /// `com.apple.quicklook.ThumbnailsAgent`, with a **much** tighter
 /// time budget than a preview, and off the main thread. Two hard rules follow:
 ///
-/// 1. **No WKWebView.** Offscreen web snapshots are unreliable here — this is
-///    precisely why Unfold ships zero thumbnail extensions. Native CoreText /
-///    CoreGraphics only.
+/// 1. **No WKWebView.** Offscreen web snapshots are unreliable here. Native
+///    CoreText / CoreGraphics only.
 /// 2. **No AppKit text layout.** Use CoreText (`CTFontCreateWithName`,
 ///    `CTLineDraw`) rather than `NSFont` / `NSAttributedString` drawing, which
 ///    wants a main-thread graphics context.

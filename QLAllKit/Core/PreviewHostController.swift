@@ -16,7 +16,7 @@ import QuickLookUI
 /// ```
 ///
 /// All logic lives in `QLAllKit`; the extension bundles exist only to carry an
-/// `Info.plist` full of UTIs. This is the one idea worth stealing from Unfold.
+/// `Info.plist` full of UTIs.
 ///
 /// Note this is the **view-controller** flavour of the Quick Look preview API
 /// (`QLIsDataBasedPreview = false`). The data-based flavour can only return

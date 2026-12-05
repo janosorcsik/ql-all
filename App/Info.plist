@@ -96,9 +96,7 @@
 		  Measured (docs/99 ISSUE-3): claiming public.movie + org.matroska.mkv
 		  launched com.apple.quicklook.thumbnail.AudiovisualExtension 19 times
 		  and never queried us. A private public.data-only type for the same
-		  .mkv reached our extension on the first try. This is also why
-		  VidPreview's thumbnail extension never worked on macOS 26 — it
-		  declared uk.tarun.vidcore.mkv conforming to public.movie.
+		  .mkv reached our extension on the first try.
 
 		  ⚠️ MEASURED LIMIT (docs/99 ISSUE-4): a third-party exported type
 		  CANNOT take over an extension for which macOS already ships a
@@ -1271,14 +1269,13 @@
 			</array>
 		</dict>
 	</dict>
-	<!-- BOOKS: mobipocket-family e-book formats. Book Preview
-	     (se.parotid.bookpreview.mobipocket, deleted) used to own these; each
-	     extension currently resolves to its OWN distinct dyn.* identifier, so
+	<!-- BOOKS: mobipocket-family e-book formats. Without this type each
+	     extension resolves to its OWN distinct dyn.* identifier, so
 	     all four must be listed in UTTypeConformsTo to absorb every one of
 	     them (mobi/azw/azw3/prc each measured separately).
 	     .pdb is deliberately excluded - too generic a Palm container. Preview
 	     is routed into the EPUB appex; a dedicated thumbnail appex extracts
-	     the cover image (no competing claimant once Book Preview is gone). -->
+	     the cover image (no competing claimant). -->
 	<dict>
 		<key>UTTypeIdentifier</key>
 		<string>dev.local.qlall.book.mobipocket</string>

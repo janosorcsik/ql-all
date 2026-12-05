@@ -73,8 +73,8 @@ public final class MonospaceTextView: NSScrollView {
 /// Box-drawing and block glyphs (U+2500–U+259F) are meant to tile seamlessly.
 /// With subpixel antialiasing the edge pixels of adjacent glyphs blend towards the
 /// background and a faint seam appears between them, which is very visible in a
-/// wall of ▓ and ═ characters. QuickNFO solves this in CSS with
-/// `-webkit-font-smoothing: none`; this is the AppKit equivalent.
+/// wall of ▓ and ═ characters. This is the AppKit equivalent of CSS
+/// `-webkit-font-smoothing: none`.
 @MainActor
 public final class NoSmoothingTextView: NSTextView {
     /// Set to `false` to keep normal smoothing, e.g. for prose.
