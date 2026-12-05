@@ -1,21 +1,23 @@
 #!/bin/bash
 #
-# Installs QLAll.app from the folder this script sits in (a `make dist` zip)
-# into /Applications and registers its Quick Look extensions. No Xcode needed.
+# Installs QLAll.app into /Applications and registers its Quick Look
+# extensions. No Xcode needed. The app is the one beside this script (a
+# `make dist` zip) unless a path is given: `install.sh [path/to/QLAll.app]`,
+# which is how `make install` calls it.
 #
 # The app is ad-hoc signed and not notarized (personal use), so Gatekeeper
 # would refuse it while the download quarantine flag is set — `xattr -cr`
-# clears that. Everything else is the same dance `make install` does:
-# unregister whatever was there, copy, register, kick Quick Look.
+# clears that. Then: unregister whatever was there, copy, register, kick
+# Quick Look.
 #
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SRC="$HERE/QLAll.app"
+SRC="${1:-$HERE/QLAll.app}"
 DEST="/Applications/QLAll.app"
 LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
-[ -d "$SRC" ] || { echo "QLAll.app not found next to this script"; exit 1; }
+[ -d "$SRC" ] || { echo "QLAll.app not found: $SRC"; exit 1; }
 [ "$(uname -m)" = "arm64" ] || { echo "QLAll is built for Apple Silicon only"; exit 1; }
 
 echo "==> removing previous registrations"

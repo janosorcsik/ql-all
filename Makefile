@@ -35,6 +35,14 @@ UNREGISTER_BUILT = $(LSREGISTER) -u "$(CURDIR)/$(BUILT_APP)" >/dev/null 2>&1 || 
 ## left to chance. Transmission's claims org.bittorrent.torrent.
 COMPETING_EXTENSIONS := org.m0k.transmission.QuickLookExtension
 
+## Runs $(1) for every installed appex, with its bundle id in $$id.
+each_appex_id = for p in "$(INSTALLED)"/Contents/PlugIns/*.appex; do \
+  [ -d "$$p" ] || continue; \
+  id=$$(plutil -extract CFBundleIdentifier raw -o - "$$p/Contents/Info.plist" 2>/dev/null); \
+  [ -n "$$id" ] || continue; \
+  $(1); \
+done
+
 .DEFAULT_GOAL := help
 .PHONY: help bootstrap generate resolve test build dist install uninstall reload status logs enable disable clean distclean preview finder-test icon
 
@@ -147,34 +155,15 @@ dist: ## Package build output as build/dist/QLAll-<version>-arm64.zip (+ sha256)
 ## See docs/99-KNOWN-ISSUES.md, ISSUE-1 root cause B.
 install: ## Install to /Applications, purge stale registrations, enable extensions
 	@test -d "$(BUILT_APP)" || { echo "Nothing built. Run: make build"; exit 1; }
-	@echo "==> purging stale Launch Services / pluginkit registrations"
 	## Every app under build/, not just the one built now: an old Debug
 	## product stayed registered for weeks as a second, untrusted owner of
-	## every exported type.
+	## every exported type. Scripts/install.sh purges the pluginkit side,
+	## and does the copying, registering and reloading shared with `make dist`.
 	-@find "$(CURDIR)/$(BUILD_DIR)" -name "$(PROJECT).app" -type d -prune 2>/dev/null | while read -r app; do \
 	  $(LSREGISTER) -u "$$app" >/dev/null 2>&1 || true; \
 	done
-	-@for p in "$(INSTALLED)"/Contents/PlugIns/*.appex; do \
-	  [ -d "$$p" ] || continue; pluginkit -r "$$p" >/dev/null 2>&1 || true; \
-	done
-	@rm -rf "$(INSTALLED)"
-	cp -R "$(BUILT_APP)" "$(INSTALLED)"
+	@./Scripts/install.sh "$(BUILT_APP)"
 	@rm -rf "$(STAGE)"
-	-@$(LSREGISTER) -f "$(INSTALLED)" || true
-	-@for p in "$(INSTALLED)"/Contents/PlugIns/*.appex; do \
-	  [ -d "$$p" ] || continue; pluginkit -a "$$p" || true; \
-	done
-	## Right after a reboot, pluginkit's discovery daemon sometimes doesn't
-	## have every appex show up in `pluginkit -m` yet on the very first pass
-	## even though the -a call above returned success — a second pass, after
-	## a beat, reliably makes the stragglers stick. Cheap and idempotent, so
-	## just always do it rather than debugging the exact race.
-	-@sleep 1
-	-@for p in "$(INSTALLED)"/Contents/PlugIns/*.appex; do \
-	  [ -d "$$p" ] || continue; pluginkit -a "$$p" || true; \
-	done
-	@$(MAKE) --no-print-directory enable
-	@$(MAKE) --no-print-directory reload
 	@echo "==> installed $(INSTALLED)"
 	@codesign -dv "$(INSTALLED)" 2>&1 | head -3 || true
 
@@ -216,30 +205,17 @@ reload: ## Kick Launch Services + Quick Look so changes take effect
 ## `pluginkit -p <extension point>` reports "(no matches)" on macOS 26 even for
 ## registered extensions, so we always query by bundle identifier instead.
 status: ## Show registration state of every qlall extension
-	@for p in "$(INSTALLED)"/Contents/PlugIns/*.appex; do \
-	  [ -d "$$p" ] || continue; \
-	  id=$$(plutil -extract CFBundleIdentifier raw -o - "$$p/Contents/Info.plist" 2>/dev/null); \
-	  [ -n "$$id" ] || continue; \
-	  printf '%s\n' "$$(pluginkit -mvvv -i "$$id" 2>/dev/null | head -1)"; \
-	done
+	@$(call each_appex_id,printf '%s\n' "$$(pluginkit -mvvv -i "$$id" 2>/dev/null | head -1)")
 	@echo "  (leading '+' = enabled, '-' = disabled, blank = default)"
 
 enable: ## Force-enable all qlall extensions
-	-@for p in "$(INSTALLED)"/Contents/PlugIns/*.appex; do \
-	  [ -d "$$p" ] || continue; \
-	  id=$$(plutil -extract CFBundleIdentifier raw -o - "$$p/Contents/Info.plist" 2>/dev/null); \
-	  [ -n "$$id" ] && pluginkit -e use -i "$$id" || true; \
-	done
+	-@$(call each_appex_id,pluginkit -e use -i "$$id" || true)
 	-@for id in $(COMPETING_EXTENSIONS); do \
 	  pluginkit -m -i "$$id" 2>/dev/null | grep -q . && pluginkit -e ignore -i "$$id" || true; \
 	done
 
 disable: ## Force-disable all qlall extensions
-	-@for p in "$(INSTALLED)"/Contents/PlugIns/*.appex; do \
-	  [ -d "$$p" ] || continue; \
-	  id=$$(plutil -extract CFBundleIdentifier raw -o - "$$p/Contents/Info.plist" 2>/dev/null); \
-	  [ -n "$$id" ] && pluginkit -e ignore -i "$$id" || true; \
-	done
+	-@$(call each_appex_id,pluginkit -e ignore -i "$$id" || true)
 
 logs: ## Stream our own + the thumbnail agent's logs (Ctrl-C to stop)
 	log stream --style compact --level debug --predicate \
