@@ -10,6 +10,7 @@ import Testing
         ("./ch1.xhtml", "OEBPS", "OEBPS/ch1.xhtml"),
         ("ch1.xhtml", "", "ch1.xhtml"),
         ("../../../../etc/passwd", "OEBPS", "etc/passwd"),
+        ("../Text/ch%201.xhtml", "OEBPS/nav", "OEBPS/Text/ch 1.xhtml"),
         ("a//b/./c/../d.xhtml", "", "a/b/d.xhtml"),
         ("~/x.xhtml", "", "~/x.xhtml"),
     ])

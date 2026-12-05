@@ -175,7 +175,7 @@ private indirect enum Tree: Equatable {
     /// than the file is allowed to make the decoder allocate.
     @Test func aStringLongerThanTheInputIsRefused() {
         Property.check { g, _ in
-            let promised = Int.random(in: 1...Int.max / 2, using: &g)
+            let promised = Int.random(in: 1...Int.max, using: &g)
             let available = Int.random(in: 0..<promised.clamped(to: 0...64), using: &g)
             var decoder = BencodeDecoder(data: Data(Array("\(promised):".utf8) + [UInt8](repeating: 0x61, count: available)))
             #expect(throws: BencodeError.self) { try decoder.decodeRoot() }

@@ -42,3 +42,16 @@ final class Fixture {
         }
     }
 }
+
+/// Bencode string: `<length>:<bytes>`.
+func s(_ text: String) -> String { "\(text.utf8.count):\(text)" }
+
+/// A `.torrent` whose `info` dictionary lists `files`; `root` adds keys beside `info`.
+func torrent(files: String, root: String = "", name: String = "pack") -> String {
+    "d\(root)4:infod5:files\(files)4:name\(s(name))12:piece lengthi16384e6:pieces0:ee"
+}
+
+/// Rows in an outline, folders included.
+func rowCount<Node>(_ nodes: [Node], _ children: KeyPath<Node, [Node]>) -> Int {
+    nodes.reduce(0) { $0 + 1 + rowCount($1[keyPath: children], children) }
+}

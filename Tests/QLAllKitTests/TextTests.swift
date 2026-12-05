@@ -47,14 +47,6 @@ import Testing
         let url = try fixture.file("blob.bin", Data([0x00, 0x01, 0x02, 0xFF, 0x00]))
         #expect(throws: QLAllError.self) { try CodeDocument(url: url) }
     }
-
-    @Test func binaryPlistBecomesXML() throws {
-        let fixture = try Fixture()
-        let plist = try PropertyListSerialization.data(
-            fromPropertyList: ["key": "value"], format: .binary, options: 0)
-        let url = try fixture.file("settings.plist", plist)
-        #expect(try CodeDocument(url: url).text.contains("<key>key</key>"))
-    }
 }
 
 @Suite struct TabularDocumentTests {

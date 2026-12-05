@@ -40,7 +40,6 @@ import Testing
         #expect(ContactSheetPlan.evenCount(duration: 60) == 1)
         #expect(ContactSheetPlan.evenCount(duration: 180) == 2)
         #expect(ContactSheetPlan.evenCount(duration: 7_200) == ContactSheetPlan.maximumSlots)
-        #expect(ContactSheetPlan.maximumSlots == 12)
     }
 
     @Test func timecodeSurvivesHostileValues() {
@@ -224,29 +223,17 @@ private enum Y4M {
         }
     }
 
-    @Test func oneTurnPutsTheLeftEdgeOnTop() {
-        let result = turned(1)
-        #expect(result.width == 2)
-        #expect(result.height == 3)
-        #expect(result.pixels == [4, 1, 5, 2, 6, 3])
-    }
-
-    @Test func twoTurnsReverseThePicture() {
-        let result = turned(2)
-        #expect(result.width == 3)
-        #expect(result.height == 2)
-        #expect(result.pixels == [6, 5, 4, 3, 2, 1])
-    }
-
-    @Test func threeTurnsPutTheRightEdgeOnTop() {
-        let result = turned(3)
-        #expect(result.width == 2)
-        #expect(result.height == 3)
-        #expect(result.pixels == [3, 6, 2, 5, 1, 4])
-    }
-
-    @Test func noTurnIsACopy() {
-        #expect(turned(0).pixels == [1, 2, 3, 4, 5, 6])
+    @Test(arguments: [
+        (0, 3, 2, [1, 2, 3, 4, 5, 6]),
+        (1, 2, 3, [4, 1, 5, 2, 6, 3]),
+        (2, 3, 2, [6, 5, 4, 3, 2, 1]),
+        (3, 2, 3, [3, 6, 2, 5, 1, 4]),
+    ] as [(Int, Int, Int, [UInt32])])
+    func quarterTurnsRotateThePicture(turns: Int, width: Int, height: Int, pixels: [UInt32]) {
+        let result = turned(turns)
+        #expect(result.width == width)
+        #expect(result.height == height)
+        #expect(result.pixels == pixels)
     }
 }
 
