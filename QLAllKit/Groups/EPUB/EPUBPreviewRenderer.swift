@@ -219,23 +219,16 @@ final class EPUBReaderView: ThemedBackgroundView {
         }
     }
 
-    /// The outline's one column is as wide as the sidebar shows, no wider.
-    /// Sizing it from the outline's own width never shrinks it: the outline
-    /// is as wide as its columns, so a column that started too wide kept the
-    /// titles laid out for a pane they were then clipped out of.
-    private func fitOutlineColumn() {
-        // `sizeLastColumnToFit` knows the table's own padding and the source
-        // list's insets; computing them by hand is how this went wrong before.
-        outline.sizeLastColumnToFit()
-        if let column = outline.tableColumns.first, column.width < 60 { column.width = 60 }
-    }
-
     /// After the sidebar changes width: refit the column, tell the rows already
     /// on screen how wide they may wrap, and re-measure their heights. Rows
     /// keep the wrap width they were created with, so without this a row built
     /// for a narrower pane stays tall after the pane grows, and vice versa.
     private func refreshSidebarLayout() {
-        fitOutlineColumn()
+        // The outline's one column is as wide as the sidebar shows, no wider.
+        // `sizeLastColumnToFit` knows the table's own padding and the source
+        // list's insets; computing them by hand is how this went wrong before.
+        outline.sizeLastColumnToFit()
+        if let column = outline.tableColumns.first, column.width < 60 { column.width = 60 }
         outline.enumerateAvailableRowViews { rowView, row in
             guard let cell = rowView.view(atColumn: 0) as? NSTableCellView,
                   let item = outline.item(atRow: row) else { return }
@@ -384,21 +377,19 @@ final class EPUBReaderView: ThemedBackgroundView {
         // like the preview failed. Walk forward to the first document with real
         // prose (title/copyright pages are short, so ask for a few hundred
         // characters), falling back to the first spine item if nothing has.
-        var probed: (path: String, rendered: XHTMLAttributedBuilder.Rendered)?
-        var fallback: XHTMLAttributedBuilder.Rendered?
+        var built: [String: XHTMLAttributedBuilder.Rendered] = [:]
         let first = document.spine.prefix(8).enumerated().first { index, path in
             guard !Task.isCancelled,
                   let rendered = render(path, of: document, theme: theme, textScale: textScale) else { return false }
-            probed = (path, rendered)
-            // Kept, so a book with no prose at all does not build it twice.
-            if index == 0 { fallback = rendered }
-            let text = rendered.text.string.trimmingCharacters(in: .whitespacesAndNewlines)
-            return text.count >= 400
+            let isProse = rendered.text.string.trimmingCharacters(in: .whitespacesAndNewlines).count >= 400
+            // The first is kept too, so a book with no prose at all does not build it twice.
+            if index == 0 || isProse { built[path] = rendered }
+            return isProse
         }?.element ?? document.spine.first
         let cover = document.coverImage.flatMap {
             EPUBImages.coverAttachment(for: $0, border: theme.secondary.withAlpha(0.35).nsColor)
         }
-        return Opening(path: first, rendered: probed?.path == first ? probed?.rendered : fallback, cover: cover)
+        return Opening(path: first, rendered: first.flatMap { built[$0] }, cover: cover)
     }
 
     private func showFirstChapter(_ opening: Opening) {
@@ -446,25 +437,18 @@ final class EPUBReaderView: ThemedBackgroundView {
             isLoadingChapter = false
             // The place to scroll to as an offset into the whole text; `nil`
             // is the very top (with the cover, if there is one).
-            var target: Int?
             let segment = segments[index]
-            if let local = localOffset ?? fragment.flatMap({ segment.anchors[$0] }) {
-                target = segment.start + local
-            } else if index > 0 {
-                target = segment.start
-            }
-            reveal(target, flashes: localOffset == nil)
+            reveal(Self.target(in: segment, fragment: fragment, localOffset: localOffset)
+                   ?? (index > 0 ? segment.start : nil), flashes: localOffset == nil)
             completion?()
             return
         }
 
         let token = showToken
         isLoadingChapter = true
-        let (document, theme, textScale) = (self.document, self.theme, self.textScale)
+        let scale = textScale
         Task { [weak self] in
-            let rendered = try? await buildOffMain {
-                Self.render(path, of: document, theme: theme, textScale: textScale)
-            }
+            let rendered = await self?.renderAsync(path, scale: scale)
             guard let self, token == self.showToken else { return }
             self.display(path: path, rendered: rendered, fragment: fragment,
                          localOffset: localOffset, spineIndex: spineIndex)
@@ -503,11 +487,26 @@ final class EPUBReaderView: ThemedBackgroundView {
         // Even when the chapter was already on screen the fragment may
         // differ: many books put every section of a part into one XHTML
         // file and point the table of contents at anchors inside it.
-        var target: Int?
-        if let local = localOffset ?? fragment.flatMap({ segment.anchors[$0] }) {
-            target = start + local
+        reveal(Self.target(in: segment, fragment: fragment, localOffset: localOffset),
+               flashes: localOffset == nil)
+    }
+
+    private static func target(in segment: Segment, fragment: String?, localOffset: Int?) -> Int? {
+        (localOffset ?? fragment.flatMap { segment.anchors[$0] }).map { segment.start + $0 }
+    }
+
+    private func renderAsync(_ path: String, scale: CGFloat) async -> XHTMLAttributedBuilder.Rendered? {
+        let (document, theme) = (self.document, self.theme)
+        return try? await buildOffMain {
+            Self.render(path, of: document, theme: theme, textScale: scale)
         }
-        reveal(target, flashes: localOffset == nil)
+    }
+
+    private func later(ms: Int, _ body: @escaping @MainActor (EPUBReaderView) -> Void) {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(ms))
+            if let self { body(self) }
+        }
     }
 
     private func reveal(_ target: Int?, flashes: Bool) {
@@ -521,10 +520,7 @@ final class EPUBReaderView: ThemedBackgroundView {
     /// would otherwise re-select the outline row they started from.
     private func beginNavigation() {
         isNavigating = true
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(300))
-            self?.isNavigating = false
-        }
+        later(ms: 300) { $0.isNavigating = false }
     }
 
     private func scroll(to offset: Int?) {
@@ -572,13 +568,12 @@ final class EPUBReaderView: ThemedBackgroundView {
         layoutManager.addTemporaryAttribute(
             .backgroundColor, value: theme.accent.withAlpha(0.22).nsColor, forCharacterRange: range)
         let token = flashToken
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(1400))
+        later(ms: 1400) { view in
             // A different chapter in the meantime has already dropped the tint.
-            guard let self, token == self.flashToken,
-                  let length = self.textView.textStorage?.length,
+            guard token == view.flashToken,
+                  let length = view.textView.textStorage?.length,
                   range.upperBound <= length else { return }
-            self.textView.layoutManager?.removeTemporaryAttribute(.backgroundColor, forCharacterRange: range)
+            view.textView.layoutManager?.removeTemporaryAttribute(.backgroundColor, forCharacterRange: range)
         }
     }
 
@@ -714,11 +709,8 @@ final class EPUBReaderView: ThemedBackgroundView {
             present(source.rendered)
             return
         }
-        let (document, theme) = (self.document, self.theme)
         Task { [weak self] in
-            let rendered = try? await buildOffMain {
-                Self.render(path, of: document, theme: theme, textScale: scale)
-            }
+            let rendered = await self?.renderAsync(path, scale: scale)
             if let rendered { self?.noteSource = (path, scale, rendered) }
             present(self?.noteSource?.path == path ? self?.noteSource?.rendered : nil)
         }
@@ -742,10 +734,7 @@ final class EPUBReaderView: ThemedBackgroundView {
     /// A chapter that fits the view leaves nothing to scroll, so no scroll
     /// event would ever ask for the next one; ask once the text is in place.
     private func scheduleAppendCheck() {
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(120))
-            self?.appendWhileNearEnd()
-        }
+        later(ms: 120) { $0.appendWhileNearEnd() }
     }
 
     /// Reading to the end of a chapter carries on into the next one: its text
@@ -775,11 +764,9 @@ final class EPUBReaderView: ThemedBackgroundView {
 
         isAppending = true
         let token = showToken
-        let (document, theme, textScale) = (self.document, self.theme, self.textScale)
+        let scale = textScale
         Task { [weak self] in
-            let rendered = try? await buildOffMain {
-                Self.render(path, of: document, theme: theme, textScale: textScale)
-            }
+            let rendered = await self?.renderAsync(path, scale: scale)
             guard let self else { return }
             self.isAppending = false
             // Another chapter was asked for in the meantime.

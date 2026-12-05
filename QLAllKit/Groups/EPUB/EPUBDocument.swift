@@ -125,9 +125,7 @@ public struct EPUBDocument: Sendable {
 
         // Hrefs inside the OPF are relative to the OPF's own directory.
         let base = (opfPath as NSString).deletingLastPathComponent
-        func resolve(_ href: String) -> String {
-            Self.archivePath(href.removingPercentEncoding ?? href, relativeTo: base)
-        }
+        func resolve(_ href: String) -> String { Self.archivePath(href, relativeTo: base) }
 
         let spinePaths = package.spine.compactMap { package.manifest[$0]?.href }.map(resolve)
         // Font obfuscation lists fonts only. When the text itself is listed
@@ -151,11 +149,9 @@ public struct EPUBDocument: Sendable {
         var chapters: [Chapter] = []
         if let navPath, let navData = payload[navPath] {
             let navBase = (navPath as NSString).deletingLastPathComponent
-            if package.navigationIsNCX {
-                chapters = NavigationParser.parseNCX(navData, base: navBase)
-            } else {
-                chapters = NavigationParser.parseNav(navData, base: navBase)
-            }
+            chapters = package.navigationIsNCX
+                ? NavigationParser.parseNCX(navData, base: navBase)
+                : NavigationParser.parseNav(navData, base: navBase)
         }
         // Some books ship a broken or absent TOC. Falling back to the spine is
         // better than showing an empty sidebar, and the document titles are
@@ -205,7 +201,9 @@ public struct EPUBDocument: Sendable {
     /// no spine entry, and every table-of-contents link written with `../`
     /// opened an empty chapter. It also expands a leading `~`. A `..` that
     /// would climb above the archive root is dropped.
+    /// `href` is percent-decoded first.
     static func archivePath(_ href: String, relativeTo base: String) -> String {
+        let href = href.removingPercentEncoding ?? href
         var components: [Substring] = []
         let joined = href.hasPrefix("/") || base.isEmpty ? href : base + "/" + href
         for component in joined.split(separator: "/", omittingEmptySubsequences: true) {
@@ -229,37 +227,47 @@ public struct EPUBDocument: Sendable {
     }
 }
 
+// MARK: - XML helpers
+
+private func parseXML(_ data: Data, _ delegate: XMLParserDelegate) {
+    let parser = XMLParser(data: data)
+    parser.delegate = delegate
+    parser.shouldProcessNamespaces = true
+    parser.parse()
+}
+
+/// Calls `visit` for every start tag; `visit` may stop the parse.
+private final class ElementScanner: NSObject, XMLParserDelegate {
+    private let visit: (_ name: String, _ attributes: [String: String], _ parser: XMLParser) -> Void
+
+    private init(_ visit: @escaping (String, [String: String], XMLParser) -> Void) {
+        self.visit = visit
+    }
+
+    static func scan(_ data: Data,
+                     _ visit: @escaping (String, [String: String], XMLParser) -> Void) {
+        parseXML(data, ElementScanner(visit))
+    }
+
+    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
+                qualifiedName: String?, attributes: [String: String]) {
+        visit(elementName, attributes, parser)
+    }
+}
+
 // MARK: - container.xml
 
 private enum ContainerParser {
     /// `<rootfiles><rootfile full-path="OEBPS/content.opf" .../></rootfiles>`
+    /// Takes the first rootfile: media-type is advisory, and some books get it wrong.
     static func rootfile(in data: Data) -> String? {
-        let delegate = Delegate()
-        let parser = XMLParser(data: data)
-        parser.delegate = delegate
-        parser.shouldProcessNamespaces = true
-        parser.parse()
-        return delegate.path
-    }
-
-    private final class Delegate: NSObject, XMLParserDelegate {
         var path: String?
-
-        func parser(
-            _ parser: XMLParser,
-            didStartElement elementName: String,
-            namespaceURI: String?,
-            qualifiedName: String?,
-            attributes: [String: String]
-        ) {
-            guard path == nil, elementName == "rootfile" else { return }
-            // media-type is advisory; some books get it wrong, so take the
-            // first rootfile if nothing declares itself as the package.
-            if let full = attributes["full-path"] {
-                path = (full.removingPercentEncoding ?? full)
-                parser.abortParsing()
-            }
+        ElementScanner.scan(data) { name, attributes, parser in
+            guard path == nil, name == "rootfile", let full = attributes["full-path"] else { return }
+            path = full.removingPercentEncoding ?? full
+            parser.abortParsing()
         }
+        return path
     }
 }
 
@@ -270,27 +278,12 @@ private enum EncryptionParser {
     /// `<EncryptedData><CipherData><CipherReference URI="OEBPS/ch1.xhtml"/>`.
     /// The URIs are relative to the archive root.
     static func encryptedPaths(in data: Data) -> Set<String> {
-        let delegate = Delegate()
-        let parser = XMLParser(data: data)
-        parser.delegate = delegate
-        parser.shouldProcessNamespaces = true
-        parser.parse()
-        return delegate.paths
-    }
-
-    private final class Delegate: NSObject, XMLParserDelegate {
         var paths = Set<String>()
-
-        func parser(
-            _ parser: XMLParser,
-            didStartElement elementName: String,
-            namespaceURI: String?,
-            qualifiedName: String?,
-            attributes: [String: String]
-        ) {
-            guard elementName == "CipherReference", let uri = attributes["URI"] else { return }
-            paths.insert(EPUBDocument.archivePath(uri.removingPercentEncoding ?? uri, relativeTo: ""))
+        ElementScanner.scan(data) { name, attributes, _ in
+            guard name == "CipherReference", let uri = attributes["URI"] else { return }
+            paths.insert(EPUBDocument.archivePath(uri, relativeTo: ""))
         }
+        return paths
     }
 }
 
@@ -319,10 +312,7 @@ private struct Package {
 private enum PackageParser {
     static func parse(_ data: Data) -> Package {
         let delegate = Delegate()
-        let parser = XMLParser(data: data)
-        parser.delegate = delegate
-        parser.shouldProcessNamespaces = true
-        parser.parse()
+        parseXML(data, delegate)
         return delegate.finish()
     }
 
@@ -422,30 +412,23 @@ private enum PackageParser {
 enum NavigationParser {
     static func parseNav(_ data: Data, base: String) -> [EPUBDocument.Chapter] {
         let delegate = NavDelegate(base: base)
-        let parser = XMLParser(data: data)
-        parser.delegate = delegate
-        parser.shouldProcessNamespaces = true
-        parser.parse()
+        parseXML(data, delegate)
         return delegate.chapters
     }
 
     static func parseNCX(_ data: Data, base: String) -> [EPUBDocument.Chapter] {
         let delegate = NCXDelegate(base: base)
-        let parser = XMLParser(data: data)
-        parser.delegate = delegate
-        parser.shouldProcessNamespaces = true
-        parser.parse()
+        parseXML(data, delegate)
         return delegate.chapters
     }
 
     /// Turn an href from a navigation document into an archive path plus the
     /// optional fragment.
     static func resolve(_ href: String, base: String) -> (path: String, fragment: String?) {
-        let decoded = href.removingPercentEncoding ?? href
-        let parts = decoded.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
-        let file = String(parts.first ?? "")
+        let parts = href.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
         let fragment = parts.count > 1 ? String(parts[1]) : nil
-        return (EPUBDocument.archivePath(file, relativeTo: base), fragment)
+        return (EPUBDocument.archivePath(String(parts.first ?? ""), relativeTo: base),
+                fragment.map { $0.removingPercentEncoding ?? $0 })
     }
 
     /// EPUB 3: `<nav epub:type="toc"><ol><li><a href="...">Title</a>…`
@@ -590,10 +573,7 @@ private enum TitleExtractor {
     static func title(of data: Data?) -> String? {
         guard let data else { return nil }
         let delegate = Delegate()
-        let parser = XMLParser(data: data)
-        parser.delegate = delegate
-        parser.shouldProcessNamespaces = true
-        parser.parse()
+        parseXML(data, delegate)
         return delegate.title
     }
 

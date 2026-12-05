@@ -95,18 +95,16 @@ public enum XHTMLAttributedBuilder {
 
         // A well-formed document with nothing to show is an empty page, not
         // a failure: the fallbacks below would print its `<title>` and CSS.
-        if ok {
-            return Rendered(text: delegate.finish(), anchors: delegate.anchors, anchorEnds: delegate.anchorEnds,
-                            pageBreaks: delegate.pageBreaks)
+        func rendered(_ delegate: Delegate, _ text: NSAttributedString) -> Rendered {
+            Rendered(text: text, anchors: delegate.anchors, anchorEnds: delegate.anchorEnds,
+                     pageBreaks: delegate.pageBreaks)
         }
+        if ok { return rendered(delegate, delegate.finish()) }
 
         let html = Delegate(theme: theme, context: context)
         if HTMLTreeWalker.walk(data, into: html) {
             let text = html.finish()
-            if text.length > 0 {
-                return Rendered(text: text, anchors: html.anchors, anchorEnds: html.anchorEnds,
-                                pageBreaks: html.pageBreaks)
-            }
+            if text.length > 0 { return rendered(html, text) }
         }
 
         // Nothing parsed at all: strip the tags and show the words. A reader
@@ -154,6 +152,11 @@ public enum XHTMLAttributedBuilder {
         /// Deepest list indentation, in levels: more would push the text
         /// out of the reading column.
         private static let maxListIndent = 16
+
+        private static let blockTags: Set<String> = [
+            "p", "div", "section", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre",
+            "article", "aside", "header", "footer", "figure", "figcaption", "dl", "address",
+        ]
 
         private let theme: Theme
         private let context: Context?
@@ -284,8 +287,7 @@ public enum XHTMLAttributedBuilder {
             if let id, Self.isPageBreak(attributes) { pageBreaks.insert(id) }
 
             switch tag {
-            case "p", "div", "section", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre",
-                 "article", "aside", "header", "footer", "figure", "figcaption", "dl", "address":
+            case _ where Self.blockTags.contains(tag):
                 breakParagraph()
             case "dt", "dd":
                 breakLine()
@@ -371,8 +373,7 @@ public enum XHTMLAttributedBuilder {
             }
 
             switch tag {
-            case "p", "div", "section", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre",
-                 "article", "aside", "header", "footer", "figure", "figcaption", "dl", "address":
+            case _ where Self.blockTags.contains(tag):
                 breakParagraph()
             case "dt", "dd":
                 breakLine()
@@ -528,20 +529,15 @@ public enum XHTMLAttributedBuilder {
         private func resolveLink(_ href: String?) -> URL? {
             guard let context, let href, !href.isEmpty else { return nil }
             let parts = href.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
-            let file = String(parts[0]).removingPercentEncoding ?? String(parts[0])
+            let file = String(parts[0])
             let fragment = parts.count > 1
                 ? (String(parts[1]).removingPercentEncoding ?? String(parts[1]))
                 : nil
             if let scheme = URL(string: file)?.scheme, !scheme.isEmpty { return nil }
             let path = file.isEmpty
                 ? context.chapterPath
-                : EPUBDocument.archivePath(file, relativeTo: Self.directory(of: context.chapterPath))
+                : EPUBDocument.archivePath(file, relativeTo: (context.chapterPath as NSString).deletingLastPathComponent)
             return EPUBLink.url(path: path, fragment: fragment)
-        }
-
-        private static func directory(of path: String) -> String {
-            guard let slash = path.lastIndex(of: "/") else { return "" }
-            return String(path[..<slash])
         }
 
         // MARK: Images
@@ -581,10 +577,10 @@ public enum XHTMLAttributedBuilder {
 
         private func loadImage(_ source: String?) -> NSTextAttachment? {
             guard let context, let source, !source.isEmpty, imageCount < Self.maxImages else { return nil }
-            var file = source.removingPercentEncoding ?? source
+            var file = source
             if let cut = file.firstIndex(where: { $0 == "#" || $0 == "?" }) { file = String(file[..<cut]) }
             if let scheme = URL(string: file)?.scheme, !scheme.isEmpty { return nil }
-            let path = EPUBDocument.archivePath(file, relativeTo: Self.directory(of: context.chapterPath))
+            let path = EPUBDocument.archivePath(file, relativeTo: (context.chapterPath as NSString).deletingLastPathComponent)
             guard let data = context.images[path] else { return nil }
             imageCount += 1
             return EPUBImages.attachment(for: data, isVector: path.lowercased().hasSuffix(".svg"))
@@ -768,21 +764,19 @@ private enum HTMLTreeWalker {
         guard let document else { return false }
         defer { xmlFreeDoc(document) }
         guard let root = xmlDocGetRootElement(document) else { return false }
-        visit(root, into: delegate, depth: 0)
+        visit(root, into: delegate)
         return true
     }
 
-    private static func visit(_ first: xmlNodePtr, into delegate: XHTMLAttributedBuilder.Delegate, depth: Int) {
+    private static func visit(_ first: xmlNodePtr, into delegate: XHTMLAttributedBuilder.Delegate) {
         var node: xmlNodePtr? = first
         while let current = node {
             switch current.pointee.type {
             case XML_ELEMENT_NODE:
                 let name = current.pointee.name.map { String(cString: $0) } ?? ""
                 delegate.start(name, attributes: attributes(of: current))
-                // libxml2 already caps nesting at 256; this is belt and braces.
-                if depth < 512, let children = current.pointee.children {
-                    visit(children, into: delegate, depth: depth + 1)
-                }
+                // libxml2 already caps nesting at 256.
+                if let children = current.pointee.children { visit(children, into: delegate) }
                 delegate.end(name)
             case XML_TEXT_NODE, XML_CDATA_SECTION_NODE:
                 if let content = current.pointee.content {
@@ -812,9 +806,7 @@ private enum HTMLTreeWalker {
 /// Last resort for books whose XHTML does not parse.
 enum TextFallback {
     static func strip(_ data: Data) -> String {
-        let source = String(data: data, encoding: .utf8)
-            ?? String(data: data, encoding: .isoLatin1)
-            ?? ""
+        let source = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
         var result = ""
         var insideTag = false
         for character in source {
@@ -824,12 +816,8 @@ enum TextFallback {
             default: if !insideTag { result.append(character) }
             }
         }
-        return result
-            .replacingOccurrences(of: "&nbsp;", with: " ")
-            .replacingOccurrences(of: "&amp;", with: "&")
-            .replacingOccurrences(of: "&lt;", with: "<")
-            .replacingOccurrences(of: "&gt;", with: ">")
-            .replacingOccurrences(of: "&quot;", with: "\"")
+        return [("nbsp", " "), ("amp", "&"), ("lt", "<"), ("gt", ">"), ("quot", "\"")]
+            .reduce(result) { $0.replacingOccurrences(of: "&\($1.0);", with: $1.1) }
             .split(separator: "\n")
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
