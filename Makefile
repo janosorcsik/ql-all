@@ -7,8 +7,13 @@ XCODEPROJ   := $(PROJECT).xcodeproj
 SCHEME      := $(PROJECT)
 CONFIG      := Release
 BUILD_DIR   := build
-ARCHIVE     := $(BUILD_DIR)/$(PROJECT).xcarchive
-APP_IN_ARCH := $(ARCHIVE)/Products/Applications/$(PROJECT).app
+## DERIVED is xcodebuild's cache and survives between builds, which is what
+## makes `make build` incremental. STAGE is where the finished app lands;
+## `install` and `dist` delete it once they have used it.
+DERIVED     := $(BUILD_DIR)/DerivedData
+STAGE       := $(BUILD_DIR)/Root
+BUILT_APP   := $(STAGE)/Applications/$(PROJECT).app
+BUILT_ABS   := $(CURDIR)/$(BUILT_APP)
 INSTALL_DIR := /Applications
 INSTALLED   := $(INSTALL_DIR)/$(PROJECT).app
 # App/Info.plist only holds $(MARKETING_VERSION), so read the real value from the xcconfig.
@@ -20,6 +25,16 @@ LSREGISTER  := /System/Library/Frameworks/CoreServices.framework/Frameworks/Laun
 ## so it overrode the frameworks' and appexes' SKIP_INSTALL=YES and put them
 ## into the archive as top-level products. The app already defaults to NO.
 SIGN_ARGS := CODE_SIGN_IDENTITY="-" CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=""
+
+## Takes the built app back out of Launch Services and pluginkit. Building it
+## registers its extensions, and pluginkit then resolves every one of them to
+## build/Root instead of /Applications.
+UNREGISTER_BUILT = for p in "$(BUILT_ABS)"/Contents/PlugIns/*.appex; do \
+	  [ -d "$$p" ] || continue; \
+	  pluginkit -r "$$p" >/dev/null 2>&1 || true; \
+	  $(LSREGISTER) -u "$$p" >/dev/null 2>&1 || true; \
+	done; \
+	$(LSREGISTER) -u "$(BUILT_ABS)" >/dev/null 2>&1 || true
 
 ## Other apps' Quick Look extensions that claim the same types as ours.
 ## Disabled (not uninstalled) by `make enable`, so which preview wins is not
@@ -71,20 +86,27 @@ resolve: generate ## Re-resolve Swift packages and update the committed Package.
 
 ## Builds only ever use the committed Package.resolved: two builds a week
 ## apart must compile the same dependency code. `make resolve` changes it.
-build: generate ## Build + archive (Release, ad-hoc signed)
-	@rm -rf "$(ARCHIVE)"
-	xcodebuild archive \
+##
+## `xcodebuild install`, not `archive`: both run the same install-style build
+## (stripped, dSYMs split off), but `archive` wipes its intermediates first,
+## so every build was a full one (~60 s). This one is incremental: ~5 s with
+## nothing changed. The built app is unregistered whether or not the build
+## succeeded, so the installed copy stays the one Quick Look uses.
+build: generate ## Build the app into build/Root (Release, ad-hoc signed, incremental)
+	xcodebuild install \
 	  -project "$(XCODEPROJ)" \
 	  -scheme "$(SCHEME)" \
 	  -configuration $(CONFIG) \
-	  -archivePath "$(ARCHIVE)" \
+	  -derivedDataPath "$(DERIVED)" \
 	  -destination 'generic/platform=macOS' \
 	  ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
 	  -onlyUsePackageVersionsFromResolvedFile \
-	  $(SIGN_ARGS)
+	  DSTROOT="$(CURDIR)/$(STAGE)" \
+	  $(SIGN_ARGS); \
+	  status=$$?; $(UNREGISTER_BUILT); exit $$status
 	@echo ""
-	@echo "==> $(APP_IN_ARCH)"
-	@ls -1 "$(APP_IN_ARCH)/Contents/PlugIns" 2>/dev/null || echo "!! no PlugIns embedded"
+	@echo "==> $(BUILT_APP)"
+	@ls -1 "$(BUILT_APP)/Contents/PlugIns" 2>/dev/null || echo "!! no PlugIns embedded"
 
 ## Only the frameworks and the test bundle are built, never the app, so the
 ## run registers no extensions with Launch Services.
@@ -99,51 +121,40 @@ test: generate ## Run the parser unit tests (malformed and hostile input)
 ## A zip you can carry to another Apple Silicon Mac: the app plus an
 ## install.sh that does what `make install` does, without Xcode. Ad-hoc
 ## signed, so the installer strips the quarantine flag instead of relying on
-## notarization. Build first: `make build dist`. `dist` consumes the
-## archive, so to also install locally run `make install` before `dist`.
+## notarization. Build first: `make build dist`. `dist` and `install` each
+## delete the built app when done, so to do both: `make build install build dist`
+## (the second build takes a few seconds).
 DIST_DIR  := $(BUILD_DIR)/dist
 DIST_NAME := $(PROJECT)-$(VERSION)-arm64
 dist: ## Package build output as build/dist/QLAll-<version>-arm64.zip (+ sha256)
-	@test -d "$(APP_IN_ARCH)" || { echo "Nothing built. Run: make build"; exit 1; }
+	@test -d "$(BUILT_APP)" || { echo "Nothing built. Run: make build"; exit 1; }
 	@rm -rf "$(DIST_DIR)/$(DIST_NAME)" && mkdir -p "$(DIST_DIR)/$(DIST_NAME)"
-	cp -R "$(APP_IN_ARCH)" "$(DIST_DIR)/$(DIST_NAME)/"
+	cp -R "$(BUILT_APP)" "$(DIST_DIR)/$(DIST_NAME)/"
 	cp Scripts/install.sh "$(DIST_DIR)/$(DIST_NAME)/install.sh"
 	@cd "$(DIST_DIR)" && rm -f "$(DIST_NAME).zip" && ditto -c -k --keepParent "$(DIST_NAME)" "$(DIST_NAME).zip" \
 	  && shasum -a 256 "$(DIST_NAME).zip" > "$(DIST_NAME).zip.sha256"
 	@rm -rf "$(DIST_DIR)/$(DIST_NAME)"
-	## Same trap as `install`: xcodebuild registered the archive's appexes
-	## with Launch Services, and an LS entry pointing at a path that later
+	## Same trap as `install`: an LS entry pointing at a path that later
 	## disappears makes ExtensionKit refuse to launch the *installed* copy
-	## ("not found in LS database"). Unregister and delete the archive.
-	-@for p in "$(APP_IN_ARCH)"/Contents/PlugIns/*.appex; do \
-	  [ -d "$$p" ] || continue; \
-	  abs="$$(cd "$$(dirname "$$p")" && pwd)/$$(basename "$$p")"; \
-	  pluginkit -r "$$abs" >/dev/null 2>&1 || true; \
-	  $(LSREGISTER) -u "$$abs" >/dev/null 2>&1 || true; \
-	done
-	-@$(LSREGISTER) -u "$$(pwd)/$(APP_IN_ARCH)" >/dev/null 2>&1 || true
-	@rm -rf "$(ARCHIVE)"
+	## ("not found in LS database"). Unregister, then delete the built app.
+	-@$(UNREGISTER_BUILT)
+	@rm -rf "$(STAGE)"
 	@echo "==> $(DIST_DIR)/$(DIST_NAME).zip"; ls -lh "$(DIST_DIR)/$(DIST_NAME).zip" | awk '{print "    " $$5}'
 
-## Install is deliberately paranoid. `xcodebuild archive` registers the app
-## extensions with Launch Services from its *intermediate* build location, so
+## Install is deliberately paranoid. xcodebuild registers the app
+## extensions with Launch Services from the location it built them into, so
 ## after every build the LS database points at
-##   build/QLAll.xcarchive/.../QLAllFooThumbnail.appex
+##   build/Root/.../QLAllFooThumbnail.appex
 ## and ExtensionKit then refuses to launch the extension with
 ##   "Launch failed with error: Code=5 ... not found in LS database"
-## even though the copy in /Applications is perfectly fine. So we must
-## explicitly unregister the build paths *and* delete the archive.
+## even though the copy in /Applications is perfectly fine. `build` already
+## unregisters what it built; install does it again, for everything under
+## build/, *and* deletes the built app.
 ## See docs/99-KNOWN-ISSUES.md, ISSUE-1 root cause B.
 install: ## Install to /Applications, purge stale registrations, enable extensions
-	@test -d "$(APP_IN_ARCH)" || { echo "Nothing built. Run: make build"; exit 1; }
+	@test -d "$(BUILT_APP)" || { echo "Nothing built. Run: make build"; exit 1; }
 	@echo "==> purging stale Launch Services / pluginkit registrations"
-	-@for p in "$(APP_IN_ARCH)"/Contents/PlugIns/*.appex; do \
-	  [ -d "$$p" ] || continue; \
-	  abs="$$(cd "$$(dirname "$$p")" && pwd)/$$(basename "$$p")"; \
-	  pluginkit -r "$$abs" >/dev/null 2>&1 || true; \
-	  $(LSREGISTER) -u "$$abs" >/dev/null 2>&1 || true; \
-	done
-	-@$(LSREGISTER) -u "$$(pwd)/$(APP_IN_ARCH)" >/dev/null 2>&1 || true
+	-@$(UNREGISTER_BUILT)
 	-@$(LSREGISTER) -u "$$(pwd)/$(BUILD_DIR)" >/dev/null 2>&1 || true
 	## Unregistering the directory does not reach apps nested in it: an old
 	## Debug product stayed registered for weeks as a second, untrusted owner
@@ -155,8 +166,8 @@ install: ## Install to /Applications, purge stale registrations, enable extensio
 	  [ -d "$$p" ] || continue; pluginkit -r "$$p" >/dev/null 2>&1 || true; \
 	done
 	@rm -rf "$(INSTALLED)"
-	cp -R "$(APP_IN_ARCH)" "$(INSTALLED)"
-	@rm -rf "$(ARCHIVE)"
+	cp -R "$(BUILT_APP)" "$(INSTALLED)"
+	@rm -rf "$(STAGE)"
 	xattr -cr "$(INSTALLED)"
 	-@$(LSREGISTER) -f "$(INSTALLED)" || true
 	-@for p in "$(INSTALLED)"/Contents/PlugIns/*.appex; do \

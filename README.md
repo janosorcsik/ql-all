@@ -43,7 +43,7 @@ Requirements: macOS 26 on Apple Silicon, Xcode 26, and
 ```bash
 make bootstrap   # build the project's FFmpeg once (~5 min)
 make test        # parser unit tests; builds no app, registers nothing
-make build       # xcodegen + Release archive, ad-hoc signed
+make build       # xcodegen + incremental Release build, ad-hoc signed
 make install     # copy to /Applications, purge stale registrations, enable
 make status      # which extensions are registered and enabled
 make logs        # stream the extensions' logs
@@ -51,8 +51,9 @@ make logs        # stream the extensions' logs
 
 After a first install, enable the extensions in System Settings › General ›
 Login Items & Extensions › Quick Look if they are not already on. `make dist`
-packages the build as a zip with an `install.sh` for another Mac. It consumes
-the archive, so run `make install` first if you want both.
+packages the build as a zip with an `install.sh` for another Mac. `install`
+and `dist` each delete the built app, so for both run
+`make build install build dist`.
 
 `make enable` (which `make install` runs) also disables Transmission's
 Quick Look extension, which claims `.torrent` too.

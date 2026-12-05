@@ -279,7 +279,7 @@ EPUB, Archive, Torrent (mind preview) + `QLAllVideoMetadata.mdimporter`.
 
 ```bash
 cd ql-all
-make build            # xcodegen + xcodebuild archive
+make build            # xcodegen + xcodebuild install → build/Root (inkrementális)
 make install          # + lsregister purge + pluginkit + open/quit (ExtensionKit election!)
 make status           # pluginkit -mvvv minden appexre
 make preview F=<file> # qlmanage -p
@@ -301,7 +301,7 @@ make logs
 - Plist szerkesztés: `plutil -replace <kulcs> -json '...'`. A `plistlib` **kitörli
   a kommenteket** → előtte backup.
 - `rtk grep`: `|` helyett `\|`, log-fájlhoz `-a`. Build-hibához:
-  `make build > /tmp/qlall-logs/build.log 2>&1; grep -E "error:|ARCHIVE|BUILD FAILED" ...`
+  `make build > /tmp/qlall-logs/build.log 2>&1; grep -E "error:|INSTALL (SUCCEEDED|FAILED)" ...`
 
 **Nyitott, felhasználóra váró:** ISSUE-7 — `.mkv` Spotlight stale UTI-cache
 (`uk.tarun.vidcore.mkv`). `sudo killall mds mds_stores`, ha nem elég

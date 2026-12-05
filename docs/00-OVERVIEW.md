@@ -139,7 +139,7 @@ cd ql-all
 
 make bootstrap      # a projekt saját FFmpeg-je (egyszer)
 make test           # parser unit tesztek
-make build          # xcodegen + xcodebuild archive (ad-hoc signing)
+make build          # xcodegen + xcodebuild install → build/Root (ad-hoc signing, inkrementális)
 make install        # a stale LS-regisztrációk kivezetésével együtt — ez KÖTELEZŐ lépés
 make status         # melyik appex van engedélyezve (+ / -)
 make logs           # log stream a mi subsystemünkre + a ThumbnailsAgentre

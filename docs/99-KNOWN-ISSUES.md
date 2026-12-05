@@ -54,6 +54,11 @@ build-útvonalra mutat, nem a `/Applications`-ra.
 `build/QLAll.xcarchive` törlése telepítés után. Lásd „Build + telepítés" lentebb — minden build
 után újra jelentkezik.
 
+**Azóta:** a `make build` már nem `xcodebuild archive`, hanem `xcodebuild install`
+(inkrementális, a kész app a `build/Root/Applications/QLAll.app`). A jelenség ugyanaz: build
+után a `pluginkit` mind a 11 extensiont a `build/Root` alá oldja fel. Ezért a `make build` a
+build végén maga kivezeti a kész appot, a `make install` pedig a `build/Root`-ot törli.
+
 ### 🔴 SZABÁLY MINDEN TOVÁBBI CSOPORTRA
 
 Az Apple secure thumbnail extensionjei (`/System/Library/ExtensionKit/Extensions/*.appex`,
