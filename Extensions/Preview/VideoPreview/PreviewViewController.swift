@@ -32,6 +32,8 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
     /// Set when no still could be decoded, so every later layout pass does not
     /// start another multi-second attempt at the same file.
     private var stillFailed = false
+    /// Loaded into Finder's Get Info pane (see `preferredSize(for:)`).
+    private var isInspector = false
 
     private let log = QLAllLog.preview(.video)
 
@@ -69,7 +71,7 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
         ])
         self.sheet = sheet
 
-        preferredContentSize = ContactSheetView.preferredSize(for: header)
+        preferredContentSize = preferredSize(for: header)
         updateCompactMode()
 
         log.debug("prepared \(url.lastPathComponent, privacy: .public) — \(header.plan.slots.count) frames, chapters: \(header.plan.fromChapters)")
@@ -97,9 +99,34 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
         updateCompactMode()
     }
 
+    // MARK: - Size
+
+    /// Finder's Get Info sizes a not-yet-loaded preview to a 128 pt placeholder
+    /// and asks for the natural size once. The sheet's size (strip and header
+    /// included) has another aspect than the still shown there, and the
+    /// difference becomes black bars. A 400 pt Get Info window, Finder's
+    /// widest, gives a 368 pt preview.
+    private static let inlinePlaceholderHeight: CGFloat = 128
+    private static let widestInspectorPreviewWidth: CGFloat = 368
+
+    private func preferredSize(for header: ContactSheetLoader.Header) -> NSSize {
+        let bounds = view.bounds
+        guard bounds.width > 1, bounds.height <= Self.inlinePlaceholderHeight + 0.5,
+              header.aspectRatio > 0 else {
+            isInspector = false
+            return ContactSheetView.preferredSize(for: header)
+        }
+        isInspector = true
+        let width = max(bounds.width, Self.widestInspectorPreviewWidth)
+        return NSSize(width: width, height: max(1, (width / header.aspectRatio).rounded()))
+    }
+
     // MARK: - Compact mode
 
     private var isCompact: Bool {
+        // The panel grows to the size asked for in `preferredSize(for:)`, so
+        // the size thresholds below no longer see a Get Info pane.
+        if isInspector { return true }
         let size = view.bounds.size
         guard size.width > 0, size.height > 0 else { return false }
         // The width limit is for hosts that squeeze a grid into a column. A
@@ -202,5 +229,6 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
         stillView?.removeFromSuperview()
         stillView = nil
         stillFailed = false
+        isInspector = false
     }
 }

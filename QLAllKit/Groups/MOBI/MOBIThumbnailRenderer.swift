@@ -16,7 +16,11 @@ public struct MOBIThumbnailRenderer: ThumbnailRenderer {
 
     public func plan(url: URL, maximumSize: CGSize, scale: CGFloat) async throws -> ThumbnailPlan {
         let document = try MOBIDocument(url: url, includeText: false)
+        return try Self.plan(coverData: document.coverImage, maximumSize: maximumSize, scale: scale)
+    }
 
+    /// Shared with `EPUBCoverThumbnailRenderer`.
+    static func plan(coverData: Data?, maximumSize: CGSize, scale: CGFloat) throws -> ThumbnailPlan {
         // Decoded at tile size: covers are often thousands of pixels tall.
         let maxPixels = Int((max(maximumSize.width, maximumSize.height) * scale).rounded(.up))
         let options: [CFString: Any] = [
@@ -24,7 +28,7 @@ public struct MOBIThumbnailRenderer: ThumbnailRenderer {
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: max(maxPixels, 1),
         ]
-        guard let data = document.coverImage,
+        guard let data = coverData,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let cover = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
         else {

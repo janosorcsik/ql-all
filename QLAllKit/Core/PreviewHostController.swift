@@ -40,6 +40,12 @@ open class PreviewHostController: NSViewController, QLPreviewingController {
     /// Fallback size used before the renderer has an opinion.
     open class var defaultSize: CGSize { PreviewContent.documentSize }
 
+    /// A thumbnail renderer for `url`, or `nil` when the group has none.
+    ///
+    /// Finder's Get Info shows a preview in a pane with no room to read. Where
+    /// a group draws a thumbnail, that one picture is the better answer there.
+    open func makeInspectorThumbnailRenderer(for url: URL) -> (any ThumbnailRenderer)? { nil }
+
     // MARK: Lifecycle
 
     private var log: Logger { QLAllLog.preview(Self.group) }
@@ -58,6 +64,8 @@ open class PreviewHostController: NSViewController, QLPreviewingController {
     open func preparePreviewOfFile(at url: URL) async throws {
         let started = ContinuousClock.now
         log.debug("preparing \(url.lastPathComponent, privacy: .public)")
+
+        if await installInspectorThumbnail(for: url) { return }
 
         let renderer = makeRenderer()
         do {
@@ -94,6 +102,51 @@ open class PreviewHostController: NSViewController, QLPreviewingController {
             install(PreviewProblemView(group: Self.group, error: error))
             preferredContentSize = PreviewContent.documentSize
         }
+    }
+
+    // MARK: Get Info
+
+    /// Finder's Get Info sizes a not-yet-loaded preview to a 128 pt placeholder
+    /// and asks for the natural size once. A 400 pt Get Info window, Finder's
+    /// widest, gives a 368 pt preview.
+    private static let inspectorPlaceholderHeight: CGFloat = 128
+    private static let widestInspectorPreviewWidth: CGFloat = 368
+
+    /// Shows the thumbnail instead of the preview when loaded into Get Info.
+    /// Returns whether it did; on `false` the normal preview takes over.
+    private func installInspectorThumbnail(for url: URL) async -> Bool {
+        let bounds = view.bounds
+        guard bounds.width > 1, bounds.height <= Self.inspectorPlaceholderHeight + 0.5,
+              let renderer = makeInspectorThumbnailRenderer(for: url) else { return false }
+
+        let width = max(bounds.width, Self.widestInspectorPreviewWidth)
+        let scale: CGFloat = 2
+        guard let plan = try? await renderer.plan(
+            url: url, maximumSize: CGSize(width: width, height: width), scale: scale
+        ), !Task.isCancelled else { return false }
+
+        let pixels = CGSize(width: plan.contextSize.width * scale, height: plan.contextSize.height * scale)
+        guard let context = CGContext(
+            data: nil, width: Int(pixels.width), height: Int(pixels.height),
+            bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { return false }
+        context.scaleBy(x: scale, y: scale)
+        guard plan.draw(context), let image = context.makeImage() else { return false }
+
+        let imageView = NSImageView(image: NSImage(cgImage: image, size: plan.contextSize))
+        imageView.imageScaling = .scaleProportionallyUpOrDown
+        imageView.imageAlignment = .alignCenter
+        for axis in [NSLayoutConstraint.Orientation.horizontal, .vertical] {
+            imageView.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: axis)
+            imageView.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: axis)
+        }
+        install(imageView)
+        preferredContentSize = plan.contextSize
+        log.debug("inspector thumbnail for \(url.lastPathComponent, privacy: .public)")
+        return true
     }
 
     // MARK: Helpers
