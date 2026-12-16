@@ -38,11 +38,65 @@ public struct NFODocument: Sendable {
             data = data.prefix(eof)
         }
 
-        let (text, encoding) = try TextFileReader.decode(data, legacy: TextFileReader.cp437)
+        var (text, encoding) = try TextFileReader.decode(data, legacy: TextFileReader.cp437)
+        if encoding == TextFileReader.cp437, let mixed = Self.decodeCP437WithCP1250Letters(data) {
+            text = mixed
+        }
         self.encoding = encoding
 
         let raw = TextFileReader.lines(text)
         self.lines = TextFileReader.trimmingTrailingBlankLines(raw.map { Self.expandTabs($0) })
+    }
+
+    /// Hungarian scene NFOs often mix two codepages: the art is CP437, but the
+    /// text was typed in Windows-1250 (`v\xE9gs\xF5` for "végső"). Decoded as pure
+    /// CP437 the accents come out as Greek and maths symbols.
+    ///
+    /// Only taken when a byte that is a Hungarian vowel in 1250 sits between two
+    /// ASCII letters (in CP437 that would be φ or ⌠ inside a word, which real
+    /// art never does) and no CP437 accented letter (0x80–0xAF) sits in a word.
+    /// Then every high byte next to an ASCII letter is read as 1250 and the
+    /// rest, the box and block characters, stays CP437.
+    static func decodeCP437WithCP1250Letters(_ data: Data) -> String? {
+        let bytes = [UInt8](data)
+        func isLetter(_ i: Int) -> Bool {
+            guard i >= 0, i < bytes.count else { return false }
+            let b = bytes[i] | 0x20
+            return b >= 0x61 && b <= 0x7A && bytes[i] < 0x80
+        }
+        func isArt(_ i: Int) -> Bool {
+            guard i >= 0, i < bytes.count else { return false }
+            return bytes[i] >= 0xB0 && bytes[i] <= 0xDF
+        }
+        let hungarianVowels: Set<UInt8> = [0xE9, 0xED, 0xF3, 0xF5, 0xF6, 0xFA, 0xFB, 0xFC]
+        var triggered = false
+        for i in bytes.indices where bytes[i] >= 0x80 {
+            let inWord = isLetter(i - 1) && isLetter(i + 1)
+            if inWord, bytes[i] <= 0xAF { return nil }
+            if inWord, hungarianVowels.contains(bytes[i]) { triggered = true }
+        }
+        guard triggered else { return nil }
+
+        let cp437 = TextFileReader.cp437
+        var out = Data()
+        var result = ""
+        func flush() {
+            if !out.isEmpty { result += String(data: out, encoding: cp437) ?? ""; out.removeAll() }
+        }
+        for i in bytes.indices {
+            let byte = bytes[i]
+            let isText = byte >= 0x80
+                && (isLetter(i - 1) || isLetter(i + 1))
+                && !isArt(i - 1) && !isArt(i + 1)
+            if isText {
+                flush()
+                result += String(data: Data([byte]), encoding: .windowsCP1250) ?? ""
+            } else {
+                out.append(byte)
+            }
+        }
+        flush()
+        return result
     }
 
     /// Expands tabs to the classic 8-column DOS tab stops.

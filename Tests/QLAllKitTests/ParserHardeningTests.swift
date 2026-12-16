@@ -45,6 +45,15 @@ import Testing
         #expect(layout.raster != nil)
     }
 
+    @Test func hungarianTextInACP437ArtFileKeepsBothAlphabets() throws {
+        let fixture = try Fixture()
+        let bytes: [UInt8] = [0xDB, 0xDB, 0x20, 0xB3, 0x20] + Array("A v".utf8) + [0xE9] + Array("gs".utf8)
+            + [0xF5] + Array(" lista ".utf8) + [0xD5, 0x52, 0x20, 0xB3, 0xDB, 0xDB, 0x0A]
+        let url = try fixture.file("hu.nfo", Data(bytes))
+        let document = try NFODocument(url: url)
+        #expect(document.lines == ["██ │ A végső lista ŐR │██"])
+    }
+
     @Test func tallArtIsShownWholeInANarrowerTile() async throws {
         let fixture = try Fixture()
         let text = String(repeating: String(repeating: "▓", count: 80) + "\r\n", count: 200)
