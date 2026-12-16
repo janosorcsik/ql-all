@@ -45,6 +45,27 @@ import Testing
         #expect(layout.raster != nil)
     }
 
+    @Test func tallArtIsShownWholeInANarrowerTile() async throws {
+        let fixture = try Fixture()
+        let text = String(repeating: String(repeating: "▓", count: 80) + "\r\n", count: 200)
+        let url = try fixture.file("poster.nfo", text)
+
+        let tile = CGSize(width: 512, height: 512)
+        let plan = try await NFOThumbnailRenderer(showsWholeArt: true).plan(url: url, maximumSize: tile, scale: 2)
+        #expect(plan.contextSize.height == tile.height)
+        #expect(plan.contextSize.width < tile.width / 2)
+    }
+
+    @Test func finderTileShowsTheTopOfTallArtInAPortraitTile() async throws {
+        let fixture = try Fixture()
+        let text = String(repeating: String(repeating: "▓", count: 80) + "\r\n", count: 200)
+        let url = try fixture.file("poster.nfo", text)
+
+        let tile = CGSize(width: 512, height: 512)
+        let plan = try await NFOThumbnailRenderer().plan(url: url, maximumSize: tile, scale: 2)
+        #expect(plan.contextSize == CGSize(width: 314, height: 512))
+    }
+
     @Test func planForAWideFileFitsTheTile() async throws {
         let fixture = try Fixture()
         let text = String(repeating: "A", count: 100_000) + "\r\n" + String(repeating: "x\r\n", count: 400)
@@ -52,7 +73,7 @@ import Testing
 
         let tile = CGSize(width: 256, height: 256)
         let plan = try await NFOThumbnailRenderer().plan(url: url, maximumSize: tile, scale: 2)
-        #expect(plan.contextSize.width == tile.width)
+        #expect(plan.contextSize.width <= tile.width)
         #expect(plan.contextSize.height <= tile.height)
     }
 

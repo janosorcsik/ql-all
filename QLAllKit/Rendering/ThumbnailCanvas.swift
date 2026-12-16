@@ -52,10 +52,11 @@ public enum ThumbnailCanvas {
         in maximumSize: CGSize,
         theme: Theme,
         inset: CGFloat = 4,
-        maximumFontSize: CGFloat = 14
+        maximumFontSize: CGFloat = 14,
+        showsWholeHeight: Bool = true
     ) -> CGSize {
         let columns = min(max(columns, 1), maximumColumns)
-        let rows = max(rows, 1)
+        let rows = min(max(rows, 1), maximumRows)
         let width = max(maximumSize.width, 16)
 
         let metrics = Metrics(theme: theme)
@@ -64,14 +65,27 @@ public enum ThumbnailCanvas {
 
         // Not rounded: the font size is fractional, so a whole-point pitch would
         // leave a gap under every row and break up block/box-drawing art.
-        let lineHeight = metrics.lineHeightRatio * fontSize
-        let needed = CGFloat(rows) * lineHeight + inset * 2
+        var lineHeight = metrics.lineHeightRatio * fontSize
+        var needed = CGFloat(rows) * lineHeight + inset * 2
+
+        // Poster-sized art (a whole 80 x 250 NFO is common) is shown whole, not
+        // as its top: shrink to the height and let the tile get narrower.
+        var canvasWidth = width
+        if showsWholeHeight, needed > maximumSize.height {
+            let fitted = max((maximumSize.height - inset * 2) / (metrics.lineHeightRatio * CGFloat(rows)), 0.1)
+            if fitted < fontSize {
+                fontSize = fitted
+                lineHeight = metrics.lineHeightRatio * fontSize
+                needed = CGFloat(rows) * lineHeight + inset * 2
+                canvasWidth = min(width, metrics.advanceRatio * fontSize * CGFloat(columns) + inset * 2)
+            }
+        }
 
         // Never collapse to a sliver: a handful of lines still deserves a thumbnail
         // with enough presence to read as an icon.
         let floor = maximumSize.height * 0.30
         let height = min(max(needed, floor), maximumSize.height)
-        return CGSize(width: width.rounded(), height: height.rounded())
+        return CGSize(width: max(canvasWidth, 16).rounded(), height: height.rounded())
     }
 
     /// Fits a block of monospaced text into `size`.
@@ -95,7 +109,8 @@ public enum ThumbnailCanvas {
         theme: Theme,
         inset: CGFloat = 4,
         maximumFontSize: CGFloat = 14,
-        scale: CGFloat = 1
+        scale: CGFloat = 1,
+        showsWholeHeight: Bool = true
     ) -> MonospaceLayout {
         let usableWidth = max(size.width - inset * 2, 1)
         let usableHeight = max(size.height - inset * 2, 1)
@@ -107,13 +122,18 @@ public enum ThumbnailCanvas {
         // Point size at which `columns` characters exactly fill the usable width.
         var fontSize = usableWidth / (metrics.advanceRatio * CGFloat(columns))
         fontSize = min(fontSize, maximumFontSize)
-        fontSize = max(fontSize, 1)
+        // Tall art is shrunk to show it whole rather than cropped to its top.
+        let rowCount = CGFloat(min(max(lines.count, 1), maximumRows))
+        if showsWholeHeight {
+            fontSize = min(fontSize, usableHeight / (metrics.lineHeightRatio * rowCount))
+        }
+        fontSize = max(fontSize, 0.1)
 
         let advance = metrics.advanceRatio * fontSize
         // Exact pitch, same as the glyph cell — rows must tile like the preview's.
         let lineHeight = metrics.lineHeightRatio * fontSize
 
-        let fittingLines = min(max(Int(usableHeight / max(lineHeight, 1)), 1), maximumRows)
+        let fittingLines = min(max(Int(usableHeight / max(lineHeight, 0.01)), 1), maximumRows)
         // Wider lines are cropped, the same way taller art is.
         let visible = lines.prefix(fittingLines).map { String($0.prefix(columns)) }
         // Rasterised here, with the layout, so that drawing only paints.

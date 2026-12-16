@@ -5,7 +5,17 @@ import Foundation
 /// than a generic document glyph.
 public struct NFOThumbnailRenderer: ThumbnailRenderer {
 
-    public init() {}
+    /// Get Info shows the whole poster; Finder icons show its top at a legible
+    /// size, in a portrait tile like the classic QuickNFO one (490 x 800).
+    private let showsWholeArt: Bool
+
+    public init() {
+        showsWholeArt = false
+    }
+
+    public init(showsWholeArt: Bool) {
+        self.showsWholeArt = showsWholeArt
+    }
 
     public func plan(url: URL, maximumSize: CGSize, scale: CGFloat) async throws -> ThumbnailPlan {
         let document = try NFODocument(url: url)
@@ -15,12 +25,17 @@ public struct NFOThumbnailRenderer: ThumbnailRenderer {
         // Scaled to the tile: a fixed 4pt border is invisible at 512pt and
         // eats half the canvas at 32pt.
         let inset = (min(maximumSize.width, maximumSize.height) * 0.03).rounded()
+        var tile = maximumSize
+        if !showsWholeArt {
+            tile.width = min(maximumSize.width, (maximumSize.height * 490 / 800).rounded())
+        }
         let size = ThumbnailCanvas.fittingSize(
             columns: document.columns,
             rows: document.lines.count,
-            in: maximumSize,
+            in: tile,
             theme: theme,
-            inset: inset
+            inset: inset,
+            showsWholeHeight: showsWholeArt
         )
         // Lay out and rasterise once, here. The draw block must only paint.
         let layout = ThumbnailCanvas.layoutMonospace(
@@ -28,7 +43,8 @@ public struct NFOThumbnailRenderer: ThumbnailRenderer {
             in: size,
             theme: theme,
             inset: inset,
-            scale: scale
+            scale: scale,
+            showsWholeHeight: showsWholeArt
         )
 
         return ThumbnailPlan(contextSize: size) { context in
