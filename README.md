@@ -1,9 +1,14 @@
 # QLAll
 
-Native Quick Look previews and Finder thumbnails for macOS 26 (Tahoe), for the
-file types the system handles badly or not at all. Swift, AppKit, TextKit and
-CoreGraphics only: no WebKit anywhere. Personal use: ad-hoc signed and not
-notarized.
+Press space in Finder on an MKV, a README, a log, an NFO, a ZIP or an EPUB and
+see what is inside, without opening anything. QLAll adds Quick Look previews
+and Finder thumbnails for macOS 26 (Tahoe) for the file types the system
+handles badly or not at all.
+
+Everything is native: Swift, AppKit, TextKit and CoreGraphics, no WebKit.
+Every preview uses the same small design system (`QLAllKit/Core/Design.swift`):
+system fonts and colours, a 4-point spacing grid, one material header bar, so
+it looks like part of macOS. Personal use: ad-hoc signed and not notarized.
 
 ## What it covers
 
@@ -23,12 +28,13 @@ That is 11 app extensions: 8 preview and 3 thumbnail (NFO, Video, MOBI).
 ## Layout
 
 ```
-App/              host app: exports the UTIs, carries the extensions
+App/              host app: exports the UTIs, carries the extensions;
+                  AppIcon.icon is the Icon Composer icon (`make icon`)
 Extensions/       one tiny shim per extension (Info.plist + a few lines)
 QLAllKit/         every non-video renderer and parser (framework)
 QLAllVideoKit/    video, statically linking Vendor/FFmpeg (framework)
 Tests/            parser unit tests (malformed and hostile input)
-Scripts/          FFmpeg build, icon generator, install.sh for `make dist`
+Scripts/          FFmpeg build, install.sh for `make dist`
 docs/             the UTI rule and the known-issues log (Hungarian)
 ```
 
