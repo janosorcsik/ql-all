@@ -1,13 +1,9 @@
 import AppKit
 import QLAllKit
 
-/// The video preview: header, a vertical strip of frames on the left, the
-/// selected frame large on the right. QuickLookVideo's arrangement.
-///
-/// No player. A Quick Look panel is for finding out *what* a file is, and a
-/// dozen stills answer that faster than one playing frame with a transport bar —
-/// with no audio to tear down and no decoder to keep warm. The strip fills in
-/// as frames decode; click or arrow-key through it, the big picture follows.
+/// The video preview: header, a strip of frames on the left, the selected
+/// frame large on the right. No player: a dozen stills say what a file is
+/// faster than one playing frame. Always dark, the way video is watched.
 @MainActor
 public final class ContactSheetView: NSView {
 
@@ -17,27 +13,25 @@ public final class ContactSheetView: NSView {
     private let strip = NSCollectionView()
     private let stripScroll = NSScrollView()
     private let stripLayout = NSCollectionViewFlowLayout()
-    private let stage = NSImageView()
+    private let stage = NSImageView.filling(nil)
+    private let stagePane = NSView()
     private let split = NSSplitView()
     private var summaryLabel: NSTextField?
-    private var barHeight: CGFloat = 0
     private var didPlaceDivider = false
     private var loadTask: Task<Void, Never>?
     private var stageTask: Task<Void, Never>?
     private var stageCache: [(index: Int, image: CGImage)] = []
     private var stageIndex: Int?
-    private var hasSelection = false
     private var didReportNoFrames = false
 
-    // Layout constants, in points. The default strip width is
-    // QuickLookVideo's: 170 pt tiles, 160 pt image plus a 10 pt gutter. The
-    // strip is a split-view pane, so the user can drag it wider or narrower
-    // and the tiles follow.
-    private static let headerHeight: CGFloat = 58
-    private static let stripWidth: CGFloat = 190
-    private static let stripRange: ClosedRange<CGFloat> = 120...420
-    private static let stripInset: CGFloat = 15
-    private static let captionHeight: CGFloat = 16
+    /// A two-line bar, for sizing the panel before the real one is measured.
+    private static let estimatedBarHeight: CGFloat = 52
+    private static let stripWidth: CGFloat = 192
+    private static let stripRange: ClosedRange<CGFloat> = 128...416
+    private static let stripInset = Design.Margin.chrome
+    private static let stageInset = Design.Margin.chrome
+    /// The largest the stage asks to be: 720p, in points.
+    public static let largestStage = NSSize(width: 1280, height: 720)
 
     private struct Item {
         let caption: String
@@ -56,6 +50,7 @@ public final class ContactSheetView: NSView {
         self.items = items
         super.init(frame: .zero)
 
+        appearance = NSAppearance(named: .darkAqua)
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
 
@@ -111,25 +106,14 @@ public final class ContactSheetView: NSView {
         split.setHoldingPriority(NSLayoutConstraint.Priority(rawValue: 260), forSubviewAt: 0)
         split.setHoldingPriority(NSLayoutConstraint.Priority(rawValue: 240), forSubviewAt: 1)
 
-        // The same bar every other group has, pinned to the dark appearance
-        // because the sheet is black in every appearance — a video is viewed
-        // on black the way a photo is viewed on white.
-        var parts = header.document.videoSummaryFields
-        let audio = header.document.audioSummaryFields
-        if !audio.isEmpty { parts.append(audio.joined(separator: " · ")) }
+        var parts = header.document.videoSummaryFields + header.document.audioSummaryFields
         if header.plan.fromChapters { parts.append(Human.count(header.plan.chapterCount, "chapter")) }
 
-        let bar = MaterialBar(theme: .asciiArt)
-        bar.appearance = NSAppearance(named: .darkAqua)
-        let summary = bar.addSummary(Human.fields(parts))
-        summary.font = Human.digits(.subheadline, weight: .medium)
-        summaryLabel = summary
+        let bar = MaterialBar(dark: true)
+        summaryLabel = bar.addSummary(Human.fields(parts))
         if let tracks = header.document.trackSummary { bar.addDetail(tracks) }
         bar.install(over: [stripScroll], content: split, in: self)
-        barHeight = bar.barHeight
-        // Pin the stage's top to the bar's bottom so it always clears the
-        // header exactly, regardless of what barHeight measures to.
-        stage.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 8).isActive = true
+        stage.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: Self.stageInset).isActive = true
     }
 
     public override func layout() {
@@ -148,8 +132,9 @@ public final class ContactSheetView: NSView {
 
     private func buildStrip() {
         stripLayout.scrollDirection = .vertical
-        stripLayout.minimumLineSpacing = 8
-        stripLayout.sectionInset = NSEdgeInsets(top: 8, left: Self.stripInset, bottom: 8, right: Self.stripInset)
+        stripLayout.minimumLineSpacing = Design.Space.xs
+        stripLayout.sectionInset = NSEdgeInsets(top: Design.Space.xs, left: Self.stripInset,
+                                                bottom: Design.Space.xs, right: Self.stripInset)
         fitTiles(toStripWidth: Self.stripWidth)
 
         strip.collectionViewLayout = stripLayout
@@ -177,45 +162,28 @@ public final class ContactSheetView: NSView {
     /// height from the aspect. Portrait (phone clips) the other way round,
     /// so a tall frame does not eat the strip.
     private func fitTiles(toStripWidth width: CGFloat) {
-        let imageWidth = max(60, width - 2 * Self.stripInset)
-        let size: NSSize
-        if header.aspectRatio >= 4.0 / 3.0 {
-            size = NSSize(width: imageWidth,
-                          height: (imageWidth / header.aspectRatio).rounded() + Self.captionHeight)
-        } else {
-            let imageHeight = min(160, (imageWidth / header.aspectRatio).rounded())
-            size = NSSize(width: (imageHeight * header.aspectRatio).rounded(),
-                          height: imageHeight + Self.captionHeight)
+        let pictureWidth = max(Design.Space.xxl, width - 2 * Self.stripInset - 2 * Tile.ring)
+        var picture = NSSize(width: pictureWidth, height: (pictureWidth / header.aspectRatio).rounded())
+        if header.aspectRatio < 4.0 / 3.0, picture.height > 160 {
+            picture = NSSize(width: (160 * header.aspectRatio).rounded(), height: 160)
         }
+        let size = NSSize(width: picture.width + 2 * Tile.ring,
+                          height: picture.height + Tile.ring + Tile.captionHeight)
         guard size != stripLayout.itemSize else { return }
         stripLayout.itemSize = size
         stripLayout.invalidateLayout()
     }
 
-    private let stagePane = NSView()
-
     private func buildStage() {
-        stage.imageScaling = .scaleProportionallyUpOrDown
-        stage.imageAlignment = .alignCenter
+        // A pixel-sized frame must never size the panel: `stage` asks for nothing.
         stage.translatesAutoresizingMaskIntoConstraints = false
-        // An NSImageView asks for its image's own size (compression resistance
-        // 750) and the stage holds pixel-sized frames, so left alone it makes
-        // the whole panel as big as the video: a 720×1280 clip grows the
-        // window to 665×1214 pt and Quick Look, which caps it at the screen,
-        // clips the header and the picture. The picture must follow the pane,
-        // never the other way round.
-        for axis in [NSLayoutConstraint.Orientation.horizontal, .vertical] {
-            stage.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: axis)
-            stage.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: axis)
-        }
         stagePane.translatesAutoresizingMaskIntoConstraints = false
         stagePane.addSubview(stage)
-        // Constraints without a top anchor — the top is added in
-        // buildSplitAndHeader once the bar's bottomAnchor is known.
+        // The top is pinned to the bar in buildSplitAndHeader.
         NSLayoutConstraint.activate([
-            stage.leadingAnchor.constraint(equalTo: stagePane.leadingAnchor, constant: 8),
-            stage.trailingAnchor.constraint(equalTo: stagePane.trailingAnchor, constant: -16),
-            stage.bottomAnchor.constraint(equalTo: stagePane.bottomAnchor, constant: -16),
+            stage.leadingAnchor.constraint(equalTo: stagePane.leadingAnchor, constant: Self.stageInset),
+            stage.trailingAnchor.constraint(equalTo: stagePane.trailingAnchor, constant: -Self.stageInset),
+            stage.bottomAnchor.constraint(equalTo: stagePane.bottomAnchor, constant: -Self.stageInset),
         ])
     }
 
@@ -238,7 +206,9 @@ public final class ContactSheetView: NSView {
                 // not carry. Say so instead of leaving a grid of grey boxes.
                 // Once: every hide and show of the panel is a "first run" again.
                 self.didReportNoFrames = true
-                self.summaryLabel?.stringValue += "  ·  no decodable frames"
+                if let label = self.summaryLabel {
+                    label.stringValue = Human.fields([label.stringValue, "no decodable frames"])
+                }
             }
             self.updateStripVisibility()
         }
@@ -259,11 +229,10 @@ public final class ContactSheetView: NSView {
         }
         // First real frame becomes the stage picture unless the user (or the
         // cover) already picked one.
-        if !hasSelection { select(index) }
+        if stageIndex == nil { select(index) }
     }
 
     private func select(_ index: Int) {
-        hasSelection = true
         strip.selectionIndexPaths = [IndexPath(item: index, section: 0)]
         showOnStage(index)
     }
@@ -331,17 +300,17 @@ public final class ContactSheetView: NSView {
 
     // MARK: Sizing
 
-    /// Preferred panel size: the video at up to 1280×720 (landscape) or
-    /// 405×720 (portrait) plus the strip and header.
+    /// The video at up to `largestStage`, plus the strip, the bar and the margins.
     public static func preferredSize(for header: ContactSheetLoader.Header) -> NSSize {
         let totalItems = header.plan.slots.count + (header.coverArt != nil ? 1 : 0)
-        let stripW = totalItems > 1 ? stripWidth : 0
-        let chrome = NSSize(width: stripW + 16, height: headerHeight + 24)
+        let thinDivider: CGFloat = 1
+        let stripW = totalItems > 1 ? stripWidth + thinDivider : 0
+        let chrome = NSSize(width: stripW + 2 * stageInset, height: estimatedBarHeight + 2 * stageInset)
 
         // Max stage area that fits comfortably on screen.
         let screen = NSScreen.main?.visibleFrame.size ?? NSSize(width: 1440, height: 900)
-        let maxW = min(1280, screen.width  - chrome.width)
-        let maxH = min(720,  screen.height - chrome.height)
+        let maxW = min(largestStage.width, screen.width - chrome.width)
+        let maxH = min(largestStage.height, screen.height - chrome.height)
 
         var stageW = maxW
         var stageH = (stageW / header.aspectRatio).rounded()
@@ -355,9 +324,9 @@ public final class ContactSheetView: NSView {
     // MARK: Captions
 
     private static func caption(for slot: ContactSheetPlan.Slot) -> String {
-        let time = VideoDocument.timecode(slot.time)
-        if let title = slot.title, !title.isEmpty { return "\(time)  \(title)" }
-        if let number = slot.chapterNumber { return "\(time)  Chapter \(number)" }
+        let time = Human.timecode(slot.time)
+        if let title = slot.title, !title.isEmpty { return Human.fields([time, title]) }
+        if let number = slot.chapterNumber { return Human.fields([time, "Chapter \(number)"]) }
         return time
     }
 }
@@ -399,114 +368,97 @@ extension ContactSheetView: NSCollectionViewDataSource, NSCollectionViewDelegate
 
     public func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
         guard let index = indexPaths.first?.item else { return }
-        hasSelection = true
         showOnStage(index)
     }
 }
 
 // MARK: - Tile
 
-/// One strip entry: frame (or a dim placeholder until it lands) plus caption.
+/// One strip entry: frame (or a placeholder until it lands) plus caption.
+/// The selection ring is the tile's own background showing around the picture.
 @MainActor
 private final class Tile: NSCollectionViewItem {
     static let identifier = NSUserInterfaceItemIdentifier("ContactSheetTile")
+    static let ring: CGFloat = 2
+    static let captionHeight = Design.Space.m
 
     private let picture = NSImageView()
     private let caption = NSTextField(labelWithString: "")
 
-    /// Set by the data source before `configure`. HDR frames get the
-    /// constrained range in the strip so a dozen bright tiles do not glare next to
-    /// the stage, which gets the full range.
+    /// HDR frames get the constrained range in the strip so a dozen bright
+    /// tiles do not glare next to the stage, which gets the full range.
     var isHDR = false {
         didSet { picture.preferredImageDynamicRange = isHDR ? .constrainedHigh : .standard }
     }
 
     override func loadView() {
         view = NSView()
+        // Colours resolve before the tile joins the dark sheet; resolve them
+        // dark from the start.
+        view.appearance = NSAppearance(named: .darkAqua)
         view.wantsLayer = true
-        view.layer?.cornerRadius = 5
-        view.layer?.masksToBounds = true
+        view.layer?.cornerRadius = Design.Radius.block
+        view.layer?.cornerCurve = .continuous
 
         picture.imageScaling = .scaleProportionallyUpOrDown
-        picture.imageAlignment = .alignCenter
         picture.wantsLayer = true
-        picture.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.06).cgColor
-        picture.layer?.cornerRadius = 4
+        picture.layer?.cornerRadius = Design.Radius.block - Self.ring
+        picture.layer?.cornerCurve = .continuous
         picture.layer?.masksToBounds = true
         picture.translatesAutoresizingMaskIntoConstraints = false
 
         caption.font = Human.digits(.caption1)
-        caption.textColor = NSColor.white.withAlphaComponent(0.7)
+        caption.textColor = .secondaryLabelColor
         caption.lineBreakMode = .byTruncatingTail
         caption.translatesAutoresizingMaskIntoConstraints = false
 
-        // Explicit heights: an NSImageView's intrinsic size is its image, and
-        // Auto Layout was happy to satisfy that by squeezing the caption to
-        // zero. The caption owns a fixed band at the bottom; the picture gets
-        // the rest.
-        caption.setContentCompressionResistancePriority(.required, for: .vertical)
         view.addSubview(picture)
         view.addSubview(caption)
         NSLayoutConstraint.activate([
-            picture.topAnchor.constraint(equalTo: view.topAnchor, constant: 2),
-            picture.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 2),
-            picture.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -2),
-            picture.bottomAnchor.constraint(equalTo: caption.topAnchor, constant: -1),
-            caption.heightAnchor.constraint(equalToConstant: 14),
-            caption.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 4),
-            caption.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -4),
-            caption.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -1),
+            picture.topAnchor.constraint(equalTo: view.topAnchor, constant: Self.ring),
+            picture.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: Self.ring),
+            picture.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -Self.ring),
+            picture.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -Self.captionHeight),
+            caption.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: Design.Space.xxs),
+            caption.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -Design.Space.xxs),
+            caption.centerYAnchor.constraint(equalTo: view.bottomAnchor, constant: -Self.captionHeight / 2),
         ])
     }
 
     func configure(image: CGImage?, caption text: String) {
         caption.stringValue = text
         picture.alphaValue = 1
-        if let image {
-            picture.image = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
-            picture.layer?.backgroundColor = NSColor.black.cgColor
-        } else {
-            picture.image = nil
-            picture.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.06).cgColor
-        }
-        applySelection()
+        picture.image = image.map(Self.image)
+        applyColors()
     }
 
-    /// A decoded frame landing in a visible tile. The hard cut from grey
-    /// placeholder to picture was a small jolt, a dozen times per video, so the
-    /// frame fades in — 200 ms, strong ease-out — unless the user has asked
-    /// for reduced motion, in which case it simply appears.
+    /// A decoded frame landing in a visible tile fades in over its placeholder.
     func reveal(_ image: CGImage) {
         let picture = self.picture
-        let nsImage = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-            picture.image = nsImage
-            picture.layer?.backgroundColor = NSColor.black.cgColor
-            return
-        }
         picture.alphaValue = 0
-        picture.image = nsImage
-        NSAnimationContext.runAnimationGroup({ context in
-            context.duration = 0.2
-            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1, 0.32, 1)
-            picture.animator().alphaValue = 1
-        }, completionHandler: {
-            MainActor.assumeIsolated {
-                picture.layer?.backgroundColor = NSColor.black.cgColor
-            }
+        picture.image = Self.image(image)
+        Design.Motion.fade({ picture.alphaValue = 1 }, completion: { [weak self] in
+            MainActor.assumeIsolated { self?.applyColors() }
         })
     }
 
     override var isSelected: Bool {
-        didSet { applySelection() }
+        didSet { applyColors() }
     }
 
     override var highlightState: NSCollectionViewItem.HighlightState {
-        didSet { applySelection() }
+        didSet { applyColors() }
     }
 
-    private func applySelection() {
+    private func applyColors() {
         let on = isSelected || highlightState == .forSelection
-        view.layer?.backgroundColor = on ? NSColor.controlAccentColor.withAlphaComponent(0.35).cgColor : nil
+        view.effectiveAppearance.performAsCurrentDrawingAppearance {
+            view.layer?.backgroundColor = on ? NSColor.controlAccentColor.cgColor : nil
+            picture.layer?.backgroundColor = picture.image == nil ? Design.fill.cgColor : nil
+        }
+    }
+
+    private static func image(_ image: CGImage) -> NSImage {
+        NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
     }
 }

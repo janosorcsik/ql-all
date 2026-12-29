@@ -41,7 +41,7 @@ public struct VideoThumbnailRenderer: ThumbnailRenderer {
                 aspectRatio: CGFloat(cover.width) / CGFloat(cover.height),
                 in: maximumSize
             )
-            return Self.imagePlan(cover, size: size)
+            return .picture(cover, size: size, gray: 0)
         }
 
         // 2. A real frame.
@@ -54,7 +54,7 @@ public struct VideoThumbnailRenderer: ThumbnailRenderer {
 
         let aspect = Self.aspectRatio(for: info, fallback: frame)
         let size = ThumbnailGeometry.fit(aspectRatio: aspect, in: maximumSize)
-        return Self.imagePlan(frame, size: size)
+        return .picture(frame, size: size, gray: 0)
     }
 
     // MARK: Frame extraction
@@ -119,30 +119,5 @@ public struct VideoThumbnailRenderer: ThumbnailRenderer {
             return CGFloat(info.width) / CGFloat(info.height)
         }
         return CGFloat(image.width) / CGFloat(max(image.height, 1))
-    }
-
-    // MARK: Painting
-
-    /// Wraps the decoded image in a plan.
-    ///
-    /// `SendableImage` exists because `ThumbnailPlan.draw` is `@Sendable` and has
-    /// to capture the bitmap. A `CGImage` handed over here is immutable and never
-    /// touched again, so the unchecked conformance is sound.
-    private static func imagePlan(_ image: CGImage, size: CGSize) -> ThumbnailPlan {
-        let box = SendableImage(image)
-        return ThumbnailPlan(contextSize: size) { context in
-            // Fill first: transparent source images (a PNG poster with rounded
-            // corners) would otherwise composite onto whatever the tile contains.
-            context.setFillColor(gray: 0, alpha: 1)
-            context.fill(CGRect(origin: .zero, size: size))
-            context.interpolationQuality = .high
-            context.draw(box.image, in: CGRect(origin: .zero, size: size))
-            return true
-        }
-    }
-
-    private struct SendableImage: @unchecked Sendable {
-        let image: CGImage
-        init(_ image: CGImage) { self.image = image }
     }
 }

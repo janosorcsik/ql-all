@@ -13,7 +13,6 @@ public struct VideoDocument: Sendable {
     public let height: Int
     public let frameRate: Double
     public let duration: Double
-    public let containerName: String
     public let codecName: String
     public let fileSize: Int64
 
@@ -48,7 +47,6 @@ public struct VideoDocument: Sendable {
         self.height = info.height
         self.frameRate = info.frameRate
         self.duration = info.duration
-        self.containerName = info.containerName
         self.codecName = info.codecName
         self.fileSize = fileSize
         self.isHDR = info.isHDR
@@ -79,16 +77,6 @@ public struct VideoDocument: Sendable {
 
 extension VideoDocument {
 
-    /// `1:47:22` / `4:31` — the QuickTime convention: hours only when present,
-    /// minutes never zero-padded at the front.
-    public static func timecode(_ seconds: Double) -> String {
-        guard let seconds = seconds.plausibleSeconds else { return "--:--" }
-        let total = Int(seconds.rounded())
-        let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60)
-        return h > 0
-            ? String(format: "%d:%02d:%02d", h, m, s)
-            : String(format: "%d:%02d", m, s)
-    }
 
     /// `8.4 Mbps` / `812 kbps`.
     public static func bitrateLabel(_ bitsPerSecond: Double) -> String {
@@ -194,7 +182,7 @@ extension VideoDocument {
         if !fps.isEmpty { fields.append(fps) }
         if let bitrate { fields.append(Self.bitrateLabel(bitrate)) }
         if isHDR || isDolbyVision { fields.append(dynamicRangeLabel) }
-        if duration > 0 { fields.append(Self.timecode(duration)) }
+        if duration > 0 { fields.append(Human.timecode(duration)) }
         return fields
     }
 

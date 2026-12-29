@@ -43,8 +43,8 @@ import Testing
     }
 
     @Test func timecodeSurvivesHostileValues() {
-        #expect(VideoDocument.timecode(9e18) == "--:--")
-        #expect(VideoDocument.timecode(271) == "4:31")
+        #expect(Human.timecode(9e18) == "--:--")
+        #expect(Human.timecode(271) == "4:31")
     }
 
     @Test func thinnedChaptersKeepTheirOwnNumbers() {

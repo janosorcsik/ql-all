@@ -419,15 +419,9 @@ public final class MediaFile {
         return context
     }
 
-    /// Query the number of performance-core logical CPUs via `sysctlbyname`,
-    /// capped at 8. Falls back to 4 on error.
+    /// One decoder thread per performance core, at most eight.
     private static func preferredThreadCount() -> Int32 {
-        var count: Int32 = 0
-        var size = MemoryLayout<Int32>.size
-        if sysctlbyname("hw.perflevel0.logicalcpu", &count, &size, nil, 0) == 0, count > 0 {
-            return min(count, 8)
-        }
-        return 4
+        Int32(min(ProcessInfo.processInfo.performanceCoreCount, 8))
     }
 
     /// Decides whether a decoded frame should be treated as HDR, based on its
