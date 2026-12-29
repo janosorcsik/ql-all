@@ -404,8 +404,8 @@ public final class MediaFile {
         let hdr = Self.frameIsHDR(frame)
 
         // Area averaging when shrinking: bilinear aliases badly at 4:1.
-        // Full chroma interpolation keeps coloured edges from fringing.
-        var flags = (width < sourceWidth ? SWS_AREA : SWS_BILINEAR).rawValue | SWS_FULL_CHR_H_INT.rawValue
+        // No SWS_FULL_CHR_H_INT: in FFmpeg 9.1 it garbles 10-bit X2RGB10 output.
+        var flags = (width < sourceWidth ? SWS_AREA : SWS_BILINEAR).rawValue
         // swscale's unscaled converter skips the last column of odd widths;
         // accurate rounding opts out of it.
         if width == sourceWidth, sourceWidth & 1 == 1 { flags |= SWS_ACCURATE_RND.rawValue }
