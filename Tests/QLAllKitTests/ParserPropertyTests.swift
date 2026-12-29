@@ -47,8 +47,7 @@ import Testing
         }
     }
 
-    /// Whatever the bytes, output stops within one token of the limit: the
-    /// longest token is a ten byte back-reference.
+    /// The longest token is a ten-byte back-reference.
     @Test func outputNeverRunsMoreThanOneTokenOverTheLimit() {
         Property.check(cases: 1_000) { g, _ in
             let bytes = (0..<Int.random(in: 0...200, using: &g)).map { _ in UInt8.random(in: 0...255, using: &g) }
@@ -58,7 +57,6 @@ import Testing
         }
     }
 
-    /// A smaller limit gives the start of what a larger one gives.
     @Test func aSmallerLimitGivesAPrefix() {
         Property.check(cases: 1_000) { g, _ in
             let (bytes, _) = Self.stream(&g)
@@ -81,8 +79,7 @@ import Testing
 
     private static func isUTF8(_ data: Data) -> Bool { String(data: data, encoding: .utf8) != nil }
 
-    /// A window cut anywhere in valid UTF-8 and then trimmed must still be
-    /// valid UTF-8, or the decoder falls back to a legacy codepage.
+    /// Otherwise the decoder falls back to a legacy codepage.
     @Test func trimmedHeadWindowIsValidUTF8() {
         Property.check(cases: 2_000) { g, _ in
             let data = Self.text(&g)
@@ -166,7 +163,6 @@ import Testing
         }
     }
 
-    /// Damaged torrents are refused with the parser's own errors, never a trap.
     @Test func damagedTorrentsOnlyThrowTheirOwnErrors() {
         Property.check(cases: 1_000) { g, _ in
             var bytes = [UInt8](Self.torrent(&g).data)

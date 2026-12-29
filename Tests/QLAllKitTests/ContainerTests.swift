@@ -113,7 +113,6 @@ import Testing
         let html = "<html><body><p>Hello&nbsp;<b>world<p>second<br>line<mbp:pagebreak/><p id=\"c2\">end</body></html>"
         let rendered = XHTMLAttributedBuilder.build(Data(html.utf8), theme: .editor)
         let text = rendered.text.string
-        // The builder collapses whitespace the way HTML does, &nbsp; included.
         #expect(text.contains("Hello world"))
         #expect(text.contains("second\nline"))
         #expect(rendered.anchors["c2"] != nil)
@@ -194,8 +193,7 @@ import Testing
         #expect(last.string == "The next note.")
     }
 
-    /// The note's number is a link back to the text, run straight into the
-    /// first word.
+    /// The note's number is a back-link run straight into the first word.
     @Test func noteLosesItsOwnNumber() throws {
         let rendered = build("""
             <p id="a2DZ"><a href="c1.xhtml#a2E3">1</a>There exist languages that do this.</p>
@@ -208,8 +206,6 @@ import Testing
         #expect(EPUBNote.text(for: "n3", in: rendered, declared: false)?.string == "1984 is a novel.")
     }
 
-    /// An index entry's `145` looks like a note number and points at the
-    /// top of a printed page.
     @Test func pageNumbersInAnIndexAreNotNotes() {
         let rendered = build("""
             <p><span epub:type="pagebreak" id="p-145" role="doc-pagebreak" title="145"/>The page opens here.</p>
@@ -228,8 +224,7 @@ import Testing
         }
     }
 
-    /// The `[4]` beside a note leads back into the text. Its target is in
-    /// the middle of a sentence, and that is no note.
+    /// The `[4]` beside a note links back to mid-sentence.
     @Test func unmarkedLinkBackIntoTheTextIsNotANote() {
         let rendered = build("""
             <p>Tracer bullets work because they operate in the same environment\
@@ -264,7 +259,6 @@ import Testing
 
     private static let chapter = "OEBPS/text/c1.xhtml"
 
-    /// A real, tiny PNG.
     private static func png(width: Int = 40, height: Int = 60) -> Data {
         let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
                                    bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,

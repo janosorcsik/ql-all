@@ -6,12 +6,8 @@ import Testing
 import UniformTypeIdentifiers
 @testable import QLAllKit
 
-// Hostile and awkward input for the Markdown, EPUB and Code groups. Every
-// input here once crashed, hung, ran out of memory or rendered wrongly.
-// Swift Testing runs these off the main thread, on a 512 KB stack, which is
-// also where the previews now parse.
-
-// MARK: - Helpers
+// Hostile input for the Markdown, EPUB and Code groups. Swift Testing runs
+// these off the main thread on a 512 KB stack, like the previews parse.
 
 private func attachmentCount(in text: NSAttributedString) -> Int {
     var count = 0
@@ -29,7 +25,6 @@ private func linkTargets(in text: NSAttributedString) -> [String: URL] {
     return targets
 }
 
-/// A real, small grey PNG.
 private func png(width: Int = 40, height: Int = 20) -> Data {
     let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
                             space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
@@ -40,9 +35,7 @@ private func png(width: Int = 40, height: Int = 20) -> Data {
     return data as Data
 }
 
-/// A PNG whose header claims `side` × `side` pixels, a few hundred bytes
-/// long: the size is read from the header, and nothing here should get as
-/// far as decoding it.
+/// A tiny PNG whose header claims `side` × `side` pixels.
 private func pngClaiming(side: UInt32) -> Data {
     var data = png()
     // Signature (8), chunk length (4), "IHDR" (4), then width and height.
@@ -86,8 +79,7 @@ private func xhtml(_ body: String) -> Data {
                                               stoppingPast: 64) == 65)
     }
 
-    /// Quotes, quotes and lists on one line, nested images, and lists
-    /// nested by indentation, which cmark's own limit does not stop.
+    /// Includes lists nested by indentation, which cmark's own limit doesn't stop.
     private static let tooDeep: [String] = {
         let quotes: String = String(repeating: ">", count: 6_000) + " INNER\n"
         let quotedLists: String = String(repeating: "> - ", count: 2_000) + "INNER\n"
@@ -152,7 +144,6 @@ private func xhtml(_ body: String) -> Data {
 
 @Suite struct MarkdownFileAccessTests {
 
-    /// project/docs/README.md with images and links in and around it.
     private func project() throws -> (fixture: Fixture, document: URL) {
         let fixture = try Fixture()
         try fixture.file("a/b/project/docs/img/in.png", png())
@@ -265,8 +256,7 @@ private func xhtml(_ body: String) -> Data {
 
 @Suite struct MarkdownRenderingTests {
 
-    /// Paragraph styles as the text view will see them, keyed by the
-    /// paragraph's text.
+    /// Keyed by the paragraph's text.
     private func styles(_ source: String) throws -> [String: NSParagraphStyle] {
         let fixture = try Fixture()
         let storage = NSTextStorage(attributedString: try markdown(source, in: fixture))
@@ -335,8 +325,6 @@ private func xhtml(_ body: String) -> Data {
     }
 
     @Test func largeFenceBuildsInLinearTime() throws {
-        // 20,000 indented, highlighted lines. The old order of work was
-        // quadratic and needed over a second for this; a hang would show here.
         let fixture = try Fixture()
         let line = "    let value = compute(\"string\", 42) // comment\n"
         let text = try markdown("```swift\n" + String(repeating: line, count: 20_000) + "```\n", in: fixture)
@@ -361,7 +349,7 @@ private func xhtml(_ body: String) -> Data {
         let font: NSFont?
     }
 
-    /// The paragraphs of the rendered document, in order, blank ones left out.
+    /// Blank paragraphs left out.
     private func paragraphs(_ source: String, in fixture: Fixture) throws -> [Paragraph] {
         let text = try markdown(source, in: fixture)
         let string = text.string as NSString
@@ -389,8 +377,6 @@ private func xhtml(_ body: String) -> Data {
         guard range.location != NSNotFound else { return nil }
         return text.attribute(key, at: range.location, effectiveRange: nil) as? T
     }
-
-    // Tokens
 
     @Test func tagsTextAndEntitiesAreToldApart() {
         let tokens = MarkdownHTML.tokens("<P Align='center'>a &amp; b&nbsp;&#233;<br/></p><!-- gone -->")
@@ -421,8 +407,6 @@ private func xhtml(_ body: String) -> Data {
         #expect(MarkdownHTML.alignment(of: .init(name: "div", attributes: [:])) == nil)
     }
 
-    // Inline
-
     @Test func inlineTagsStyleTheTextBetweenThem() throws {
         let fixture = try Fixture()
         let text = try markdown("Press <kbd>Cmd</kbd> for <b>bold</b>, <i>slanted</i>, <u>lined</u>, H<sub>2</sub>O and <a href=\"https://example.com\">site</a>.\n", in: fixture)
@@ -450,8 +434,6 @@ private func xhtml(_ body: String) -> Data {
         let fixture = try Fixture()
         #expect(try markdown("one<br>two\n", in: fixture).string == "one\u{2028}two")
     }
-
-    // Blocks
 
     @Test func centredParagraphWithAnImage() throws {
         let fixture = try Fixture()
@@ -553,8 +535,6 @@ private func xhtml(_ body: String) -> Data {
         #expect(text.string.contains("▾ Contents"))
     }
 
-    // Hostile input
-
     @Test func unclosedTagsByTheThousandStayCheap() throws {
         let fixture = try Fixture()
         let inline = try markdown("x " + String(repeating: "<b><i>", count: 50_000) + "y\n", in: fixture)
@@ -623,13 +603,11 @@ private func xhtml(_ body: String) -> Data {
 
     @Test(arguments: ["<div>", "<ul><li>", "<table><tr><td>", "<b>"])
     func deepNestingFinishes(open: String) {
-        // 20,000 levels: `XMLParser` has no depth limit, and every run of
-        // text used to walk every open element.
+        // `XMLParser` has no depth limit.
         let close = open.split(separator: "<").reversed().map { "</" + $0 }.joined()
         let body = String(repeating: open, count: 20_000) + "INNER" + String(repeating: close, count: 20_000)
         #expect(XHTMLAttributedBuilder.build(xhtml(body), theme: .editor).text.string.contains("INNER"))
-        // The same, unclosed, through the HTML parser, which stops at its
-        // own depth limit: what matters is that it comes back.
+        // Unclosed, through the HTML parser: it only has to return.
         let broken = Data(("<html><body>" + String(repeating: open, count: 20_000) + "INNER&nbsp;").utf8)
         _ = XHTMLAttributedBuilder.build(broken, theme: .editor)
     }
@@ -675,7 +653,6 @@ private func xhtml(_ body: String) -> Data {
         #expect(chapters.map(\.depth) == [0, 1, 0])
     }
 
-    /// A one-chapter book, optionally with an `encryption.xml`.
     private func book(encrypting encrypted: String?) throws -> (Fixture, URL) {
         let fixture = try Fixture()
         try fixture.file("book/mimetype", "application/epub+zip")
@@ -814,8 +791,6 @@ private func xhtml(_ body: String) -> Data {
     }
 
     @Test func bracketLinesDoNotStallTheLogHighlighter() {
-        // 256 KB of lines that open a bracket and never close it: minutes,
-        // with the old pattern.
         #expect(LogHighlighter.highlight(String(repeating: "[\n", count: 128 * 1024)).isEmpty)
     }
 

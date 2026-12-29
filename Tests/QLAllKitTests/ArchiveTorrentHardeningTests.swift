@@ -2,9 +2,7 @@ import Foundation
 import Testing
 @testable import QLAllKit
 
-/// Stream archives whose bodies inflate to gigabytes, built without ever
-/// writing the gigabytes out: gzip members concatenate, so one small
-/// compressed block of zeros repeated is a body of any size.
+/// Gzip members concatenate, so one small compressed block repeated is a body of any size.
 private enum Bomb {
     /// 32 MB of zeros, gzipped: about 32 KB.
     static let zeros = Result {
@@ -14,8 +12,7 @@ private enum Bomb {
         return try Data(contentsOf: fixture.directory.appendingPathComponent("zeros.gz"))
     }
 
-    /// What the archives below unpack to: 16 GB, some three seconds of
-    /// inflating for a reader that walks through it.
+    /// 16 GB, about three seconds of inflating.
     static let chunks = 512
     static var size: Int { chunks * 32 * 1024 * 1024 }
 
@@ -26,8 +23,7 @@ private enum Bomb {
         return try Data(contentsOf: fixture.directory.appendingPathComponent("part.gz"))
     }
 
-    /// A ustar header, with the size in GNU's binary form so it can pass 8 GB.
-    /// `prefix` is the leading part of a path too long for the name field.
+    /// Size in GNU's binary form so it can pass 8 GB.
     static func tarHeader(_ name: String, size: Int, prefix: String = "") -> Data {
         var block = [UInt8](repeating: 0, count: 512)
         func put(_ text: String, at offset: Int) {
@@ -104,8 +100,7 @@ private enum Bomb {
         await #expect(throws: CancellationError.self) { try await task.value }
     }
 
-    /// No body to skip here: cpio hunts through the zeros for its next
-    /// header inside one libarchive call, which only the byte source can end.
+    /// cpio hunts through the zeros for its next header inside one libarchive call.
     @Test func deadlineHoldsInsideAHeaderRead() throws {
         let fixture = try Fixture()
         try fixture.file("a.txt", "a")
@@ -174,9 +169,7 @@ private enum Bomb {
         #expect(document.roots.map(\.name) == ["README"])
     }
 
-    /// zstd, lz4, lzop, grzip and lrzip are only readable by running the
-    /// program of that name; the stream's opening bytes are enough to be
-    /// told so instead.
+    /// zstd, lz4, lzop, grzip and lrzip need an external program; magic bytes identify them.
     @Test(arguments: [
         ("pkg.tar.lzo", [0x89, 0x4C, 0x5A, 0x4F, 0x00, 0x0D, 0x0A, 0x1A, 0x0A] as [UInt8]),
         ("pkg.tar.lz4", [0x04, 0x22, 0x4D, 0x18]),
@@ -191,8 +184,7 @@ private enum Bomb {
         }
     }
 
-    /// A real Zstandard frame (one raw block), which lists wherever a `zstd`
-    /// is on PATH if libarchive is allowed to go looking for it.
+    /// Would list if libarchive were allowed to run `zstd` from PATH.
     @Test(arguments: ["pkg.tar.zst", "pkg.tzst", "README.zst"])
     func zstandardIsRefusedNotHandedToAProgram(name: String) throws {
         let fixture = try Fixture()

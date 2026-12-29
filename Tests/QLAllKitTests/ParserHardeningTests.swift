@@ -3,9 +3,8 @@ import Foundation
 import Testing
 @testable import QLAllKit
 
-// Hostile inputs for the NFO thumbnail, the subtitle parser and the MOBI
-// reader. Each of these crashed, stalled or allocated without bound before
-// its fix; they are kept small so the whole file runs in about a second.
+// Hostile inputs that would crash, stall or allocate without bound; kept small
+// so the file runs in about a second.
 
 // MARK: - NFO thumbnail
 
@@ -23,7 +22,6 @@ import Testing
         #expect(layout.lines.count <= ThumbnailCanvas.maximumRows)
 
         let raster = try #require(layout.raster)
-        // This layout was 108,000 px wide: 2.7 GB for a 12 KB file.
         #expect(raster.width * raster.height
                 <= Self.cellPixels * ThumbnailCanvas.maximumColumns * ThumbnailCanvas.maximumRows)
     }
@@ -113,8 +111,7 @@ import Testing
         return sum / count
     }
 
-    /// Shade glyphs are dither patterns. Averaged on gamma-encoded values they
-    /// came out at less than half the light, so the icon was darker than the art.
+    /// Shade glyphs are dither patterns; averaging gamma-encoded values darkens them.
     @Test func shadeGlyphsKeepTheirBrightnessWhenScaledDown() throws {
         let native = try Self.shadeLevel(side: 720, maximumFontSize: 16)
         let small = try Self.shadeLevel(side: 180, maximumFontSize: 16)
@@ -135,8 +132,7 @@ import Testing
     private static let ttmlHead = "<tt xmlns=\"http://www.w3.org/ns/ttml\"><body>"
     private static let ttmlTail = "</body></tt>"
 
-    /// Each of these reached `UInt(Double)` inside SwiftSubtitles with a
-    /// value it traps on. The cue with the bad time goes; the rest stay.
+    /// Values SwiftSubtitles' `UInt(Double)` traps on; only the bad cue goes.
     @Test(arguments: [
         ("nan.sub", "{0}{25}fine\n{nan}{25}Hello\n"),
         ("negative.sub", "{0}{25}fine\n{-100}{25}Hello\n"),
@@ -150,7 +146,7 @@ import Testing
         ("more-marks.sub", "\u{FEFF}\u{FEFF}\u{FEFF}{nan}{1}Hello\n{0}{25}fine\n"),
         ("negative.ass", "[Events]\nFormat: Start, End, Text\nDialogue: 0:00:01.00,0:00:02.00,fine\nDialogue: -5000,0,Hello\n"),
         ("negative.ssa", "[Events]\nFormat: Start, End, Text\nDialogue: 0:00:01.00,0:00:02.00,fine\nDialogue: 0,-5000,Hello\n"),
-        // Past 59 the library only asserts, which is still a crash in a debug build.
+        // Past 59 the library asserts (a crash in debug builds).
         ("minutes.ass", "[Events]\nFormat: Start, End, Text\nDialogue: 0:00:01.00,0:00:02.00,fine\nDialogue: 0:99:00.00,0:99:75.00,Hello\n"),
         ("seconds.lrc", "[00:01.00]fine\n[00:99.00]Hello\n"),
     ])
@@ -170,7 +166,6 @@ import Testing
         "long duration": "<p begin=\"1s\" dur=\"\(run("1", 60_000))\">x</p>",
     ]
 
-    /// TTML is XML and cannot be edited a line at a time, so it is refused.
     @Test(arguments: badTTML.keys.sorted())
     func unrepresentableTTMLTimesAreRefused(name: String) throws {
         let body = try #require(Self.badTTML[name])
@@ -185,8 +180,6 @@ import Testing
         #expect(throws: QLAllError.self) { try parse("marks.ttml", text) }
     }
 
-    /// Release builds computed with these; debug builds asserted. Now the
-    /// overflow is carried before the library sees the line.
     @Test(arguments: [
         ("minutes.srt", "1\n00:00:01,000 --> 00:00:02,000\nfine\n\n2\n00:99:00,000 --> 00:99:75,000\nlate\n\n"),
         ("minutes.vtt", "WEBVTT\n\n00:01.000 --> 00:02.000\nfine\n\n99:00.000 --> 99:75.000\nlate\n\n"),
@@ -208,12 +201,12 @@ import Testing
         "digits.sbv": "\(run("1", 60_000))\ntext\n\n",
         "digits.ass": "[Events]\nFormat: Start, End, Text\nDialogue: \(run("1", 60_000)),0:00:01.00,x\n",
         "brackets.ass": "[Events]\nFormat: Start, End, Text\n\(run("[", 60_000))\n",
-        // And these two were quadratic outside any regex.
+        // Quadratic outside any regex.
         "breaks.sub": "{0}{25}\(run("x|", 200_000))\n",
         "tags.lrc": "\(run("[00:01.00]", 50_000))\(run("y", 100_000))\n",
     ]
 
-    /// The library's unanchored time regexes took minutes over these.
+    /// The library's unanchored time regexes backtrack for minutes on these.
     @Test(arguments: slow.keys.sorted())
     func pathologicalLinesFinishQuickly(name: String) throws {
         let text = try #require(Self.slow[name])
@@ -232,8 +225,7 @@ import Testing
         #expect(throws: QLAllError.self) { try parse("cues.csv", "1,00:00:01.000,00:00:02.000,x\n") }
     }
 
-    // Ordinary files, to pin down that the pass in front of the library
-    // changes nothing about them.
+    // Ordinary files: the sanitizer must leave them unchanged.
 
     @Test func subRip() throws {
         let entries = try parse("ok.srt", """
@@ -337,8 +329,7 @@ import Testing
     private static func be16(_ value: Int) -> [UInt8] { [UInt8(value >> 8 & 0xFF), UInt8(value & 0xFF)] }
     private static func be32(_ value: Int) -> [UInt8] { be16(value >> 16) + be16(value) }
 
-    /// A Palm database holding one book. `encoding == nil` leaves the MOBI
-    /// header out, which makes it plain PalmDOC.
+    /// `encoding == nil` omits the MOBI header, making it plain PalmDOC.
     private static func book(
         records: [[UInt8]], compression: Int = 1, textLength: Int? = nil, recordSize: Int = 4096,
         encoding: Int? = 65001, exth: [(type: Int, value: [UInt8])] = [], exthCount: Int? = nil,

@@ -91,8 +91,7 @@ import Testing
 /// a text header, then `FRAME\n` and three raw planes per picture.
 private enum Y4M {
 
-    /// Luma is a top-to-bottom ramp, so every row is one flat colour and the
-    /// picture as a whole is not mistaken for a blank frame.
+    /// Luma is a vertical ramp, so the picture is not mistaken for a blank frame.
     static func data(width: Int, height: Int, frames: Int = 2, header: String? = nil) -> Data {
         var data = Data((header ?? "YUV4MPEG2 W\(width) H\(height) F25:1 Ip A1:1 C420jpeg\n").utf8)
         let chroma = ((width + 1) / 2) * ((height + 1) / 2)
@@ -108,7 +107,6 @@ private enum Y4M {
         return data
     }
 
-    /// The image as 8-bit RGBA rows, whatever its own pixel layout is.
     static func rgba(_ image: CGImage) -> [UInt8] {
         var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)
         pixels.withUnsafeMutableBytes { buffer in
@@ -144,8 +142,7 @@ private enum Y4M {
         #expect(short.height <= 12 && short.width <= 16)
     }
 
-    /// swscale's unscaled YUV→RGB converter writes pixels in pairs and never
-    /// reaches the last column of an odd-width picture.
+    /// swscale's unscaled converter works in pixel pairs and skips an odd last column.
     @Test func oddWidthPaintsTheLastColumn() throws {
         let fixture = try Fixture()
         let url = try fixture.file("odd.y4m", Y4M.data(width: 33, height: 32))
@@ -167,8 +164,6 @@ private enum Y4M {
         #expect(throws: (any Error).self) { try MediaFile(url: garbage) }
     }
 
-    /// A header may declare any picture size; the decoder must not be asked
-    /// to allocate it.
     @Test func absurdPictureSizeIsNotDecoded() throws {
         let fixture = try Fixture()
         let header = "YUV4MPEG2 W20000 H20000 F25:1 Ip A1:1 C420jpeg\n"

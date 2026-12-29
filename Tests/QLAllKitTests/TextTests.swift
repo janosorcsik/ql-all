@@ -84,7 +84,6 @@ import Testing
     }
 
     @Test func delimiterTieIsStable() throws {
-        // One comma, one semicolon: the comma wins every launch.
         let document = try parse("a,b;c\n1,2;3\n")
         #expect(document.columns.count == 2)
     }
@@ -227,9 +226,7 @@ import Testing
 
 @Suite struct ThemeFontTests {
 
-    /// The NFO theme names a font shipped inside the framework; if the
-    /// resource is missing or unregistered, CoreText silently substitutes
-    /// Helvetica and the art breaks.
+    /// CoreText silently substitutes Helvetica if the bundled font is missing.
     @Test func asciiArtFontIsTheBundledDOSFont() {
         let font = Theme.asciiArt.ctFont()
         #expect(CTFontCopyPostScriptName(font) as String == "MorePerfectDOSVGA")

@@ -2,10 +2,9 @@ import Foundation
 import Testing
 @testable import QLAllKit
 
-// Property tests: each one states a rule a past fix protects, and checks it on
-// many generated inputs. A failure prints its seed, so it can be replayed.
+// A failure prints its seed, so it can be replayed.
 
-/// SplitMix64: small, fast and the same sequence on every run.
+/// SplitMix64: deterministic across runs.
 struct SeededGenerator: RandomNumberGenerator {
     private var state: UInt64
     init(seed: UInt64) { state = seed }
@@ -20,7 +19,6 @@ struct SeededGenerator: RandomNumberGenerator {
 }
 
 enum Property {
-    /// Runs `body` once per seed. `Issue.record` carries the seed on failure.
     static func check(cases: Int = 300, _ body: (inout SeededGenerator, UInt64) throws -> Void,
                       sourceLocation: SourceLocation = #_sourceLocation) {
         for seed in 0..<UInt64(cases) {
@@ -40,7 +38,6 @@ struct PropertyFailure: Error, CustomStringConvertible {
 
 // MARK: - Bencode
 
-/// A bencode tree in the shape the decoder is expected to give back.
 private indirect enum Tree: Equatable {
     case integer(Int64)
     case string([UInt8])
@@ -123,8 +120,7 @@ private indirect enum Tree: Equatable {
         }
     }
 
-    /// Bencode is prefix-free: a root value ends where its closing byte is,
-    /// so no strict prefix of a valid file may decode.
+    /// Bencode is prefix-free.
     @Test func everyStrictPrefixIsRefused() {
         Property.check(cases: 100) { g, _ in
             let bytes = Tree.random(&g).encoded
@@ -146,7 +142,6 @@ private indirect enum Tree: Equatable {
         }
     }
 
-    /// Whatever the bytes, the decoder returns or throws its own error type.
     @Test func arbitraryBytesNeverEscapeTheErrorType() {
         Property.check(cases: 2_000) { g, _ in
             let alphabet = Array("dlie:0123456789-xyz".utf8)
@@ -171,8 +166,6 @@ private indirect enum Tree: Equatable {
         }
     }
 
-    /// A length prefix may promise more than the file holds, never more
-    /// than the file is allowed to make the decoder allocate.
     @Test func aStringLongerThanTheInputIsRefused() {
         Property.check { g, _ in
             let promised = Int.random(in: 1...Int.max, using: &g)
@@ -193,8 +186,7 @@ private extension Int {
 
     private static let formats = ["srt", "vtt", "sbv", "lrc", "ass", "ssa", "sub"]
 
-    /// Lines made of the pieces the formats look for, so generated files get
-    /// past the first check often enough to reach the timing code.
+    /// Built from format tokens so generated files reach the timing code.
     private static func line(_ g: inout SeededGenerator) -> String {
         let pieces = ["00:00:01,000", "00:00:02.500", "-->", " ", "[00:12.34]", "{1}{25}", "Dialogue:", "Format:",
                       "99:99:99,999", "0", "1", "text", "<i>", "{\\b1}", "WEBVTT", "[Events]", "\u{FEFF}", "\t",
@@ -207,7 +199,7 @@ private extension Int {
             .joined(separator: ["\n", "\r\n", "\r"].randomElement(using: &g)!)
     }
 
-    /// Only TTML is allowed to throw; every other format is rewritten.
+    /// Only TTML may throw.
     @Test func lineFormatsNeverThrowAndKnownFormatsAreRecognised() {
         Property.check(cases: 1_500) { g, _ in
             let text = Self.file(&g)
@@ -222,8 +214,7 @@ private extension Int {
         }
     }
 
-    /// The library drops a leading byte order mark; the sanitiser's output
-    /// must never begin with one for it to drop a second time.
+    /// The library drops a leading BOM itself, so the output must not start with one.
     @Test func outputNeverStartsWithAByteOrderMark() {
         Property.check(cases: 1_500) { g, _ in
             let text = Self.file(&g)
@@ -234,9 +225,7 @@ private extension Int {
         }
     }
 
-    /// A second pass finds nothing left to remove. Trailing blank lines are
-    /// the exception: `enumerateLines` reports none after the last newline,
-    /// so each pass drops one, which loses no cue.
+    /// Except trailing blank lines: `enumerateLines` drops one per pass.
     @Test func sanitisingTwiceChangesNothing() {
         Property.check(cases: 1_500) { g, _ in
             let text = Self.file(&g)
