@@ -1,0 +1,50 @@
+{
+  "fill": {
+    "automatic-gradient": "extended-srgb:0.03922,0.51765,1.00000,1.00000"
+  },
+  "groups": [
+    {
+      "name": "Lens",
+      "layers": [
+        {
+          "name": "lens",
+          "image-name": "lens.svg",
+          "glass": true
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.4
+      }
+    },
+    {
+      "name": "Page",
+      "layers": [
+        {
+          "name": "page",
+          "image-name": "page.svg",
+          "glass": false
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}

@@ -52,8 +52,8 @@ help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
 	  | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
 
-icon: ## Regenerate App/Assets.xcassets/AppIcon.appiconset
-	swift Scripts/generate-icon.swift
+icon: ## Open App/AppIcon.icon in Icon Composer
+	open -a "Icon Composer" App/AppIcon.icon
 
 ## Package.resolved is the only record of what the `from:` ranges in
 ## project.yml actually resolved to, but Xcode keeps it inside the generated
