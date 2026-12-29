@@ -1,13 +1,8 @@
 import AppKit
 import Markdown
 
-/// Draws a GFM table as a picture: proportional type, inline formatting kept
-/// inside the cells and rules between the rows.
-///
-/// TextKit has no table layout; drawing the cells measures them in points.
-///
-/// The price is that the table is one attachment: it cannot be selected,
-/// copied or found with ⌘F, and links inside it are not clickable.
+/// Draws a GFM table as an image because TextKit has no table layout. The
+/// cost: it can't be selected, copied or searched, and links don't click.
 ///
 /// Column sizing and cell drawing are adapted from swift-markdown-engine's
 /// `MarkdownStyler+Tables.swift` (https://github.com/nodes-app/swift-markdown-engine),
@@ -19,17 +14,13 @@ enum MarkdownTableImage {
     private static let borderWidth: CGFloat = 1
     private static let minColumnContentWidth: CGFloat = 16
 
-    /// Tallest table drawn as an image, in points. Past this the backing
-    /// bitmap becomes hundreds of megabytes; the caller shows the table as code.
+    /// Points. Taller and the backing bitmap runs to hundreds of MB.
     private static let maxHeight: CGFloat = 12_000
 
     private static let drawingOptions: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
 
-    /// `nil` when the table cannot be drawn within `availableWidth` without
-    /// breaking words apart, or would be implausibly tall.
-    ///
-    /// `rows[0]` is the header. Every row must already be padded to
-    /// `alignments.count` cells. `lineHeight` is the height of an empty row.
+    /// `nil` when it can't fit `availableWidth` without breaking words, or is too tall.
+    /// `rows[0]` is the header; every row must have `alignments.count` cells.
     static func render(rows: [[NSAttributedString]],
                        alignments: [Table.ColumnAlignment?],
                        availableWidth: CGFloat,
@@ -38,8 +29,7 @@ enum MarkdownTableImage {
         guard columnCount > 0, !rows.isEmpty,
               rows.allSatisfy({ $0.count == columnCount }) else { return nil }
 
-        // CSS automatic table layout (W3C 17.5.2.2): each column has a maximum
-        // width (content on one line) and a minimum width (its widest word).
+        // CSS automatic table layout (W3C 17.5.2.2).
         var maxWidths = [CGFloat](repeating: minColumnContentWidth, count: columnCount)
         var minWidths = [CGFloat](repeating: minColumnContentWidth, count: columnCount)
         for row in rows {
@@ -49,10 +39,7 @@ enum MarkdownTableImage {
             }
         }
 
-        // Everything fits on one line → natural widths. Too wide → shrink, but
-        // never below a column's widest word, sharing the slack above the
-        // minimums in proportion to each column's stretch. Even the minimums
-        // do not fit → give up.
+        // Too wide: shrink toward each column's widest word, in proportion to its stretch.
         let chrome = CGFloat(columnCount - 1) * 2 * cellHPadding + CGFloat(columnCount + 1) * borderWidth
         let contentAvailable = availableWidth - chrome
         let sumMax = maxWidths.reduce(0, +)
@@ -89,7 +76,7 @@ enum MarkdownTableImage {
         guard totalHeight <= maxHeight else { return nil }
         let size = NSSize(width: ceil(totalWidth), height: ceil(totalHeight))
 
-        // First column flush left, last flush right, as in the prose table.
+        // First column flush left, last flush right.
         func padLeft(_ column: Int) -> CGFloat { column == 0 ? 0 : cellHPadding }
         func padRight(_ column: Int) -> CGFloat { column == columnCount - 1 ? 0 : cellHPadding }
         var columnLeft = [CGFloat](repeating: borderWidth, count: columnCount + 1)
@@ -101,11 +88,8 @@ enum MarkdownTableImage {
             rowTop[row + 1] = rowTop[row] + rowHeights[row] + 2 * cellVPadding + borderWidth
         }
 
-        // A drawing handler rather than a bitmap: it runs at display time, so
-        // the separator colour resolves against the live appearance.
+        // A drawing handler, so the separator colour follows the live appearance.
         return NSImage(size: size, flipped: true) { _ in
-            // Rules between rows only, no box and no column lines: the
-            // typography design's table.
             for row in 1..<rows.count {
                 let y = rowTop[row] - borderWidth / 2
                 let rule = NSBezierPath()
@@ -129,18 +113,14 @@ enum MarkdownTableImage {
         }
     }
 
-    // MARK: Measuring
-
-    /// Width of the cell on one line. `size()` would add up the lines of a
-    /// cell broken by `<br>` instead of taking the widest.
+    /// Not `size()`: that sums the lines of a cell broken by `<br>`.
     private static func naturalWidth(_ cell: NSAttributedString) -> CGFloat {
         ceil(cell.boundingRect(with: NSSize(width: CGFloat.greatestFiniteMagnitude,
                                             height: CGFloat.greatestFiniteMagnitude),
                                options: drawingOptions).width)
     }
 
-    /// Width of the widest whitespace-separated run, measured run by run: a
-    /// too-narrow bounding rect would break inside words and understate it.
+    /// Measured run by run: a narrow bounding rect would break inside words.
     private static func widestUnbreakableSegment(_ cell: NSAttributedString) -> CGFloat {
         let text = cell.string as NSString
         var widest: CGFloat = 0
@@ -177,8 +157,7 @@ enum MarkdownTableImage {
         default: paragraph.alignment = .left
         }
         paragraph.lineBreakMode = .byWordWrapping
-        // A cell of code alone has a shorter line than its neighbours and
-        // would sit above them.
+        // A code-only cell has shorter lines and would sit above its neighbours.
         paragraph.minimumLineHeight = lineHeight
         let copy = NSMutableAttributedString(attributedString: cell)
         copy.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: copy.length))

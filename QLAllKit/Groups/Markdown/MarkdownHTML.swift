@@ -1,15 +1,9 @@
 import AppKit
 internal import libxml2
 
-/// The raw HTML of a Markdown document, cut into tags and the text between
-/// them.
-///
-/// A tokeniser and nothing more, on purpose. CommonMark hands HTML over in
-/// pieces: `<details>` is one block, the Markdown inside it is ordinary
-/// Markdown, and `</details>` arrives as another block three siblings later.
-/// A parser that wants a tree would close the first piece on its own and
-/// have nothing to attach the last one to; `MarkdownAttributedBuilder` keeps
-/// the open tags itself and only needs to be told what each piece says.
+/// A tokeniser, not a tree parser, on purpose: CommonMark hands HTML over in
+/// pieces (`<details>` and `</details>` arrive as separate blocks), so
+/// `MarkdownAttributedBuilder` tracks the open tags itself.
 enum MarkdownHTML {
     struct Tag: Equatable {
         /// Lowercased.
@@ -28,13 +22,10 @@ enum MarkdownHTML {
     private static let maxNameLength = 32
     private static let maxAttributes = 32
     private static let maxTagLength = 8 * 1024
-    /// How many times something that starts like a tag may turn out not to
-    /// be one before the rest is taken as text.
+    /// Tag-like starts that fail to parse before the rest is taken as text.
     private static let maxBrokenTags = 64
 
-    /// Comments, doctypes and processing instructions are dropped, and so is
-    /// everything inside `<script>` and `<style>`. A `<` that does not start
-    /// a tag stays text.
+    /// Drops comments, doctypes, processing instructions and `<script>`/`<style>` contents.
     static func tokens(_ raw: String) -> [Token] {
         let bytes = Array(raw.utf8)
         var tokens: [Token] = []
@@ -67,7 +58,6 @@ enum MarkdownHTML {
                 let start = index
                 skip(to: end, from: start)
                 if case .open(let tag) = token, tag.name == "script" || tag.name == "style" {
-                    // Nothing in there is prose.
                     let close = find("</" + tag.name, in: bytes, from: end)
                     let after = close.flatMap { bytes[$0...].firstIndex(of: UInt8(ascii: ">")) }
                     skip(to: after.map { $0 + 1 } ?? bytes.count, from: end)
@@ -84,11 +74,9 @@ enum MarkdownHTML {
         return tokens
     }
 
-    /// The tag starting at the `<` at `start`, and the index just past its
-    /// `>`. `nil` when what follows is not a complete tag.
+    /// Returns the token and the index just past its `>`.
     private static func tag(in bytes: [UInt8], at start: Int) -> (Token, Int)? {
-        // A tag is short. Without the bound, a page of `<a <a <a …` would be
-        // read to its end once for every `<` in it.
+        // Bounded, or `<a <a <a …` would be scanned to the end once per `<`.
         let limit = min(bytes.count, start + maxTagLength)
         var index = start + 1
         let isClosing = index < limit && bytes[index] == UInt8(ascii: "/")
@@ -178,10 +166,7 @@ enum MarkdownHTML {
         return nil
     }
 
-    // MARK: Text
-
-    /// `&amp;`, `&#8212;`, `&#x2014;` and HTML's named entities as the
-    /// characters they stand for. Anything unrecognised stays as written.
+    /// Unrecognised entities stay as written.
     static func decodingEntities(_ text: String) -> String {
         guard text.contains("&") else { return text }
         var result = ""
@@ -214,7 +199,7 @@ enum MarkdownHTML {
         }
         guard !name.isEmpty, name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { return nil }
         if name == "apos" { return "'" }
-        // libxml2's table of the HTML 4 entities; a lookup in a constant array.
+        // libxml2's HTML 4 entity table.
         let value = String(name).withCString { pointer in
             pointer.withMemoryRebound(to: xmlChar.self, capacity: name.utf8.count + 1) {
                 htmlEntityLookup($0)?.pointee.value
@@ -223,8 +208,7 @@ enum MarkdownHTML {
         return value.flatMap { Unicode.Scalar($0) }
     }
 
-    /// Runs of spaces and line breaks as the single space a browser shows.
-    /// A no-break space is not one of them.
+    /// Collapses like a browser; a no-break space is kept.
     static func collapsingWhitespace(_ text: String) -> String {
         var result = ""
         result.reserveCapacity(text.utf8.count)
@@ -241,8 +225,6 @@ enum MarkdownHTML {
         if inSpace { result.unicodeScalars.append(" ") }
         return result
     }
-
-    // MARK: Attributes
 
     /// `align="center"`, `style="text-align: center"` or the `<center>` tag.
     static func alignment(of tag: Tag) -> NSTextAlignment? {
