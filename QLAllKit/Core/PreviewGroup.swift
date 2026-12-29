@@ -34,6 +34,20 @@ public enum PreviewGroup: String, Sendable, CaseIterable {
         }
     }
 
+    /// SF Symbol for the group, used in the host app.
+    public var symbol: String {
+        switch self {
+        case .nfo:      return "text.page"
+        case .video:    return "film"
+        case .subtitle: return "captions.bubble"
+        case .epub:     return "book"
+        case .markdown: return "doc.richtext"
+        case .code:     return "chevron.left.forwardslash.chevron.right"
+        case .archive:  return "archivebox"
+        case .torrent:  return "arrow.down.circle"
+        }
+    }
+
     /// What to call one file of this kind in a sentence: "Couldn't read this
     /// torrent file."
     public var fileNoun: String {

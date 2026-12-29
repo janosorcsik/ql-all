@@ -2,15 +2,16 @@ import AppKit
 import Foundation
 
 /// Custom backgrounds that TextKit has no attribute for: rounded block bands,
-/// blockquote bars and the chip behind a piece of inline code.
+/// blockquote bars, the chip behind a piece of inline code and rules.
 ///
 /// TextKit's `.backgroundColor` is a *character* attribute: it paints exactly
-/// the glyphs it covers, square and full line height. Three attributes opt out:
+/// the glyphs it covers, square and full line height. These attributes opt out:
 /// - ``NSAttributedString/Key/qlBlockBackground``: a fenced code block, painted
 ///   as one rounded band across the whole text container.
 /// - ``NSAttributedString/Key/qlBlockquoteLevels``: a margin bar per quote level.
 /// - ``NSAttributedString/Key/qlInlineChip``: a rounded chip around the text
 ///   itself, as tall as the letters need rather than as tall as the line.
+/// - ``NSAttributedString/Key/qlRule``: a hairline across the column.
 /// Anything else falls through to the stock behaviour untouched.
 ///
 /// Requires TextKit 1. An `NSTextView` only uses an `NSLayoutManager` when it is
@@ -20,12 +21,8 @@ import Foundation
 public final class BlockBackgroundLayoutManager: NSLayoutManager {
 
     /// Vertical breathing room around a block band, taken from the gap the
-    /// paragraph spacing carved out, in points.
-    private let blockPaddingY: CGFloat = 12
-    private let blockRadius: CGFloat = 6
-
-    /// The indentation step of the Markdown builder, used to place quote bars.
-    private let quoteStep: CGFloat = 26
+    /// paragraph spacing carved out.
+    private let blockPaddingY = Design.Space.s
 
     override public func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         if let storage = textStorage, let container = textContainers.first {
@@ -33,6 +30,7 @@ public final class BlockBackgroundLayoutManager: NSLayoutManager {
             drawBlockBands(storage: storage, container: container, chars: chars, origin: origin)
             drawQuoteBars(storage: storage, container: container, chars: chars, origin: origin)
             drawInlineChips(storage: storage, container: container, chars: chars, origin: origin)
+            drawRules(storage: storage, container: container, chars: chars, origin: origin)
         }
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
     }
@@ -83,7 +81,7 @@ public final class BlockBackgroundLayoutManager: NSLayoutManager {
                               width: width,
                               height: bottom - top - before - after + 2 * blockPaddingY)
             color.setFill()
-            NSBezierPath(roundedRect: band, xRadius: blockRadius, yRadius: blockRadius).fill()
+            NSBezierPath(roundedRect: band, xRadius: Design.Radius.block, yRadius: Design.Radius.block).fill()
         }
     }
 
@@ -104,13 +102,13 @@ public final class BlockBackgroundLayoutManager: NSLayoutManager {
         }
         guard !runs.isEmpty else { return }
 
-        Prose.quoteBorder.setFill()
-        let order = runs.keys.sorted()
+        let width = Design.Space.xxs
         for (level, ranges) in runs {
-            // Quote text sits 20 pt right of the bar, not a full list step.
-            let nesting = CGFloat(order.firstIndex(of: level) ?? 0)
-            let x = origin.x + container.lineFragmentPadding + CGFloat(level) * quoteStep - 6 * nesting
+            // The bar opens the indent step its text sits in.
+            let x = origin.x + container.lineFragmentPadding + CGFloat(level) * Design.indent
             for range in ranges {
+                (storage.attribute(.qlQuoteTint, at: range.location, effectiveRange: nil) as? NSColor
+                    ?? Design.separator).setFill()
                 let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
                 var top = CGFloat.greatestFiniteMagnitude
                 var bottom = -CGFloat.greatestFiniteMagnitude
@@ -133,9 +131,9 @@ public final class BlockBackgroundLayoutManager: NSLayoutManager {
                 let leading = (storage.attribute(.paragraphStyle, at: range.location,
                                                  effectiveRange: nil) as? NSParagraphStyle)?
                     .paragraphSpacingBefore ?? 0
-                let bar = NSRect(x: x, y: origin.y + top + leading, width: 4,
+                let bar = NSRect(x: x, y: origin.y + top + leading, width: width,
                                  height: max(0, bottom - top - leading - trailing))
-                NSBezierPath(roundedRect: bar, xRadius: 1.5, yRadius: 1.5).fill()
+                NSBezierPath(roundedRect: bar, xRadius: width / 2, yRadius: width / 2).fill()
             }
         }
     }
@@ -195,9 +193,29 @@ public final class BlockBackgroundLayoutManager: NSLayoutManager {
                                   y: origin.y + baseline - font.capHeight - padY,
                                   width: right - left + padLeft + padRight,
                                   height: font.capHeight + 2 * padY)
-                let radius = min(5, chip.height / 2)
+                let radius = min(Design.Radius.chip, chip.height / 2)
                 NSBezierPath(roundedRect: chip, xRadius: radius, yRadius: radius).fill()
             }
+        }
+    }
+
+    /// A hairline across the column through the middle of each rule's line,
+    /// from its indent to the right edge.
+    private func drawRules(storage: NSTextStorage, container: NSTextContainer,
+                           chars: NSRange, origin: NSPoint) {
+        storage.enumerateAttribute(.qlRule, in: chars) { value, range, _ in
+            guard value != nil else { return }
+            let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            guard glyphs.length > 0 else { return }
+            let used = lineFragmentUsedRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+            let indent = (storage.attribute(.paragraphStyle, at: range.location,
+                                            effectiveRange: nil) as? NSParagraphStyle)?.headIndent ?? 0
+            let left = origin.x + container.lineFragmentPadding + indent
+            let right = origin.x + container.size.width - container.lineFragmentPadding
+            guard right > left else { return }
+            let line = Design.hairline
+            Design.separator.setFill()
+            NSRect(x: left, y: origin.y + used.midY - line / 2, width: right - left, height: line).fill()
         }
     }
 
@@ -230,36 +248,11 @@ extension NSAttributedString.Key {
 
     /// The `NSColor` of a rounded chip drawn behind a run of inline code.
     public static let qlInlineChip = NSAttributedString.Key("QLAllInlineChip")
+
+    /// The `NSColor` of a quote's bar, for alerts; plain quotes use the separator.
+    public static let qlQuoteTint = NSAttributedString.Key("QLAllQuoteTint")
+
+    /// Marks a line that is drawn as a horizontal rule: `<hr>`, `---`.
+    public static let qlRule = NSAttributedString.Key("QLAllRule")
 }
 
-
-/// The tailwindcss-typography `prose` (gray) palette: the default colours for
-/// light appearance and the `prose-invert` ones for dark.
-public enum Prose {
-    private static func gray(_ hex: UInt32, _ alpha: CGFloat = 1) -> NSColor {
-        NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
-                green: CGFloat((hex >> 8) & 0xFF) / 255,
-                blue: CGFloat(hex & 0xFF) / 255, alpha: alpha)
-    }
-
-    private static func dynamic(light: NSColor, dark: NSColor) -> NSColor {
-        NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
-        }
-    }
-
-    public static let body = dynamic(light: gray(0x374151), dark: gray(0xD1D5DB))
-    public static let headings = dynamic(light: gray(0x111827), dark: gray(0xFFFFFF))
-    public static let quotes = dynamic(light: gray(0x111827), dark: gray(0xF3F4F6))
-    public static let counters = dynamic(light: gray(0x6B7280), dark: gray(0x9CA3AF))
-    public static let bullets = dynamic(light: gray(0xD1D5DB), dark: gray(0x4B5563))
-    public static let hr = dynamic(light: gray(0xE5E7EB), dark: gray(0x374151))
-    public static let quoteBorder = dynamic(light: gray(0xE5E7EB), dark: gray(0x374151))
-    public static let preCode = dynamic(light: gray(0x1F2937), dark: gray(0xD1D5DB))
-    public static let preBackground = dynamic(light: NSColor(white: 0, alpha: 0.06),
-                                              dark: NSColor(white: 0, alpha: 0.5))
-    public static let codeChip = dynamic(light: NSColor(white: 0, alpha: 0.07),
-                                         dark: NSColor(white: 1, alpha: 0.12))
-    public static let thBorder = dynamic(light: gray(0xD1D5DB), dark: gray(0x4B5563))
-    public static let tdBorder = dynamic(light: gray(0xE5E7EB), dark: gray(0x374151))
-}

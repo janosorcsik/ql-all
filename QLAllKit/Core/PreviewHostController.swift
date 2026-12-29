@@ -2,26 +2,9 @@ import AppKit
 import OSLog
 import QuickLookUI
 
-/// Base class for every ql-all **preview** extension.
-///
-/// The whole point of this class is that each `.appex` is a four-line shim:
-///
-/// ```swift
-/// import QLAllKit
-///
-/// final class PreviewViewController: PreviewHostController {
-///     override class var group: PreviewGroup { .nfo }
-///     override func makeRenderer() -> any PreviewRenderer { NFOPreviewRenderer() }
-/// }
-/// ```
-///
-/// All logic lives in `QLAllKit`; the extension bundles exist only to carry an
-/// `Info.plist` full of UTIs.
-///
-/// Note this is the **view-controller** flavour of the Quick Look preview API
-/// (`QLIsDataBasedPreview = false`). The data-based flavour can only return
-/// html / pdf / image / rtf / a drawing block, none of which give us a scrollable
-/// native `NSTextView` or `NSOutlineView`.
+/// Base class for every preview extension, so each `.appex` is a shim that
+/// names its group and renderer. The view-controller flavour of the Quick
+/// Look API, because only it can host scrolling native views.
 @MainActor
 open class PreviewHostController: NSViewController, QLPreviewingController {
 
@@ -37,13 +20,7 @@ open class PreviewHostController: NSViewController, QLPreviewingController {
         fatalError("PreviewHostController subclass must override `makeRenderer()`")
     }
 
-    /// Fallback size used before the renderer has an opinion.
-    open class var defaultSize: CGSize { PreviewContent.documentSize }
-
-    /// A thumbnail renderer for `url`, or `nil` when the group has none.
-    ///
-    /// Finder's Get Info shows a preview in a pane with no room to read. Where
-    /// a group draws a thumbnail, that one picture is the better answer there.
+    /// A thumbnail renderer for `url`, shown instead of the preview in Get Info.
     open func makeInspectorThumbnailRenderer(for url: URL) -> (any ThumbnailRenderer)? { nil }
 
     // MARK: Lifecycle
@@ -52,7 +29,7 @@ open class PreviewHostController: NSViewController, QLPreviewingController {
     private var content: NSView?
 
     open override func loadView() {
-        let root = NSView(frame: CGRect(origin: .zero, size: Self.defaultSize))
+        let root = NSView(frame: CGRect(origin: .zero, size: PreviewContent.documentSize))
         root.autoresizingMask = [.width, .height]
         view = root
     }
@@ -72,9 +49,7 @@ open class PreviewHostController: NSViewController, QLPreviewingController {
             let result = try await renderer.prepare(url: url)
 
             // Preparing is async and the panel can be gone by the time it
-            // finishes. Installing anyway would leave a live view — a playing
-            // video, most visibly — parented into a controller nobody is
-            // showing, with no window transition left to trigger its teardown.
+            // finishes; a view installed anyway would never be torn down.
             guard !Task.isCancelled else {
                 (result.view as? PreviewReplaceable)?.teardownForReplacement()
                 log.debug("discarded \(url.lastPathComponent, privacy: .public): cancelled")
@@ -106,44 +81,19 @@ open class PreviewHostController: NSViewController, QLPreviewingController {
 
     // MARK: Get Info
 
-    /// Finder's Get Info sizes a not-yet-loaded preview to a 128 pt placeholder
-    /// and asks for the natural size once. A 400 pt Get Info window, Finder's
-    /// widest, gives a 368 pt preview.
-    private static let inspectorPlaceholderHeight: CGFloat = 128
-    private static let widestInspectorPreviewWidth: CGFloat = 368
-
     /// Shows the thumbnail instead of the preview when loaded into Get Info.
     /// Returns whether it did; on `false` the normal preview takes over.
     private func installInspectorThumbnail(for url: URL) async -> Bool {
-        let bounds = view.bounds
-        guard bounds.width > 1, bounds.height <= Self.inspectorPlaceholderHeight + 0.5,
+        guard InspectorPane.contains(view.bounds),
               let renderer = makeInspectorThumbnailRenderer(for: url) else { return false }
 
-        let width = max(bounds.width, Self.widestInspectorPreviewWidth)
+        let width = max(view.bounds.width, InspectorPane.widestWidth)
         let scale: CGFloat = 2
         guard let plan = try? await renderer.plan(
             url: url, maximumSize: CGSize(width: width, height: width), scale: scale
-        ), !Task.isCancelled else { return false }
+        ), !Task.isCancelled, let image = plan.image(scale: scale) else { return false }
 
-        let pixels = CGSize(width: plan.contextSize.width * scale, height: plan.contextSize.height * scale)
-        guard let context = CGContext(
-            data: nil, width: Int(pixels.width), height: Int(pixels.height),
-            bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
-                | CGBitmapInfo.byteOrder32Little.rawValue
-        ) else { return false }
-        context.scaleBy(x: scale, y: scale)
-        guard plan.draw(context), let image = context.makeImage() else { return false }
-
-        let imageView = NSImageView(image: NSImage(cgImage: image, size: plan.contextSize))
-        imageView.imageScaling = .scaleProportionallyUpOrDown
-        imageView.imageAlignment = .alignCenter
-        for axis in [NSLayoutConstraint.Orientation.horizontal, .vertical] {
-            imageView.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: axis)
-            imageView.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: axis)
-        }
-        install(imageView)
+        install(NSImageView.filling(image))
         preferredContentSize = plan.contextSize
         log.debug("inspector thumbnail for \(url.lastPathComponent, privacy: .public)")
         return true
@@ -153,23 +103,11 @@ open class PreviewHostController: NSViewController, QLPreviewingController {
 
     /// Pins `child` edge to edge inside the root view, replacing anything before it.
     private func install(_ child: NSView) {
-        // Stop the outgoing view *before* swapping it out. Relying on
-        // `removeFromSuperview()` to trigger `viewDidMoveToWindow(nil)` is not
-        // enough: this same extension process can be reused for the very next
-        // preview before the old view's window ever changes, so a still-playing
-        // video would otherwise keep running behind the new content. See
-        // `PreviewReplaceable`.
+        // A warm process reuses the view before the old one's window changes.
         (content as? PreviewReplaceable)?.teardownForReplacement()
         content?.removeFromSuperview()
         content = child
-        child.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(child)
-        NSLayoutConstraint.activate([
-            child.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            child.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            child.topAnchor.constraint(equalTo: view.topAnchor),
-            child.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-        ])
+        child.pinEdges(to: view)
     }
 }
 

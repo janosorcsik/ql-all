@@ -150,8 +150,8 @@ import Testing
     }
 
     @Test func implausibleTimesFormatSafely() {
-        #expect(SubtitleDocument.timecode(1e300) == "0:00")
-        #expect(SubtitleDocument.timecode(3_725) == "1:02:05")
+        #expect(Human.timecode(1e300) == "--:--")
+        #expect(Human.timecode(3_725) == "1:02:05")
     }
 }
 

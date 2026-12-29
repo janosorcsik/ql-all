@@ -1,17 +1,11 @@
 import Foundation
 import OSLog
 
-/// Logging for every ql-all extension.
-///
-/// Everything goes under the `dev.local.qlall` subsystem so a single predicate
-/// catches the whole suite:
+/// Logging for every extension, under one subsystem:
 ///
 ///     log stream --predicate 'subsystem == "dev.local.qlall"'
 ///
-/// This matters more than usual here: Quick Look extensions run as sandboxed
-/// XPC services, so there is no console, no debugger by default, and a thrown
-/// error is silently swallowed by the system (it just falls back to the next
-/// generator). The log is the only window into what happened.
+/// Extensions are sandboxed XPC services; the log is the only window in.
 public enum QLAllLog {
     public static let subsystem = "dev.local.qlall"
 
@@ -52,25 +46,11 @@ public enum QLAllError: LocalizedError, Sendable {
     /// value names the scheme when the file says which one it is.
     case protected(String?)
 
-    /// A plain sentence for logs and for callers that have nothing better.
-    /// The panel words its own message (see `PreviewProblem`).
+    /// The panel's own wording (see `PreviewProblem`) with the neutral noun
+    /// "file", for logs and callers that don't know the group.
     public var errorDescription: String? {
-        switch self {
-        case let .fileTooLarge(actual, limit):
-            return "This file is \(Human.bytes(actual)); previews stop at \(Human.bytes(limit))."
-        case .notText:
-            return "This doesn't look like a text file."
-        case .empty:
-            return "There's nothing in this file to show."
-        case let .unsupported(what):
-            return "This kind of file isn't supported yet (\(what))."
-        case let .malformed(why):
-            return "The file seems to be damaged (\(Self.tidy(why)))."
-        case let .protected(scheme?):
-            return "This file is protected by \(scheme)."
-        case .protected(nil):
-            return "This file is protected and can't be read without its key."
-        }
+        let problem = PreviewProblem(group: .code, error: self)
+        return "\(problem.title). \(problem.detail)"
     }
 
     /// Parser messages arrive with a library prefix and their own full stop;

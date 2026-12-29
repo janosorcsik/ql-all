@@ -37,9 +37,10 @@ private struct StatusView: View {
                 // green tick for a disabled one would be a lie.
                 ForEach(PreviewGroup.allCases, id: \.self) { group in
                     HStack(spacing: 8) {
-                        Image(systemName: "doc.viewfinder")
+                        Image(systemName: group.symbol)
+                            .imageScale(.medium)
                             .foregroundStyle(.secondary)
-                            .frame(width: 16)
+                            .frame(width: 24)
                         Text(group.displayName)
                     }
                 }

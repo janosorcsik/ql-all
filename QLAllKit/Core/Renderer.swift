@@ -25,6 +25,20 @@ public struct PreviewContent {
     public static let documentSize = CGSize(width: 900, height: 640)
 }
 
+/// Finder's Get Info pane. It sizes a not-yet-loaded preview to a 128 pt
+/// placeholder and asks for the natural size once; its widest window gives a
+/// 368 pt preview. There is no room to read, so groups with a thumbnail show
+/// that instead.
+public enum InspectorPane {
+    public static let placeholderHeight: CGFloat = 128
+    public static let widestWidth: CGFloat = 368
+
+    /// Whether a root view of `bounds` is that placeholder.
+    public static func contains(_ bounds: CGRect) -> Bool {
+        bounds.width > 1 && bounds.height <= placeholderHeight + 0.5
+    }
+}
+
 /// Renders a file into an AppKit view for the Quick Look panel.
 ///
 /// One instance per preview request; the host controller creates it, uses it
@@ -67,18 +81,10 @@ public func buildOffMain<T>(_ build: @Sendable () throws -> sending T) async thr
     return result
 }
 
-/// Conform when a preview view owns something that must stop the instant it
-/// stops being the active preview — playback, a timer, a file handle — rather
-/// than waiting to notice its window went away.
-///
-/// A single extension process is reused across previews (each `.appex` is a
-/// long-lived XPC service, not spawned fresh per file). When Quick Look shows
-/// a *second* file in the same warm process — arrowing to the next item in
-/// Finder's gallery, say — `PreviewHostController` swaps in the new content
-/// view before the old one's window ever changes, so `viewDidMoveToWindow`
-/// never fires for it. Without this hook the old view — a still-playing
-/// video, say — keeps running in the background: something else "grabbed"
-/// the preview slot before the old content noticed it was replaced.
+/// Conform when a preview view owns something that must go the instant it
+/// stops being the active preview (an open popover, a timer) rather than
+/// whenever its window notices. A warm extension process swaps in the next
+/// file's view directly.
 @MainActor
 public protocol PreviewReplaceable: AnyObject {
     /// Stop immediately: this view is being replaced or discarded right now.
@@ -88,10 +94,7 @@ public protocol PreviewReplaceable: AnyObject {
 // MARK: - Thumbnail
 
 /// A fully prepared thumbnail: the canvas size plus a closure that paints it.
-///
-/// Splitting "parse" from "paint" matters because `QLThumbnailReply`'s drawing
-/// block runs on the system's terms with a tight time budget. All file reading
-/// and text layout must already be done by the time the block is invoked.
+/// All reading and layout happens before; `draw` runs on Quick Look's budget.
 public struct ThumbnailPlan: Sendable {
     /// Canvas size in **points**. The context handed to `draw` is already scaled,
     /// so draw in these coordinates and ignore the device scale.
@@ -101,19 +104,41 @@ public struct ThumbnailPlan: Sendable {
     /// and it should fall back to the generic icon.
     public let draw: @Sendable (CGContext) -> Bool
 
-    /// Optional short text drawn by the system in the corner of the tile
-    /// (`QLThumbnailReply.extensionBadge`, macOS 12+). Useful when the artwork
-    /// itself does not say what kind of file it is — a book cover, say.
-    public let badge: String?
-
-    public init(
-        contextSize: CGSize,
-        badge: String? = nil,
-        draw: @escaping @Sendable (CGContext) -> Bool
-    ) {
+    public init(contextSize: CGSize, draw: @escaping @Sendable (CGContext) -> Bool) {
         self.contextSize = contextSize
-        self.badge = badge
         self.draw = draw
+    }
+
+    /// Paints the plan into a bitmap, for showing a thumbnail inside a preview.
+    public func image(scale: CGFloat) -> NSImage? {
+        guard let context = CGContext(
+            data: nil,
+            width: Int(contextSize.width * scale), height: Int(contextSize.height * scale),
+            bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { return nil }
+        context.scaleBy(x: scale, y: scale)
+        guard draw(context), let image = context.makeImage() else { return nil }
+        return NSImage(cgImage: image, size: contextSize)
+    }
+
+    /// A plan that paints `image` edge to edge over an opaque `gray` fill, so
+    /// transparent pictures never composite onto whatever the tile held.
+    public static func picture(_ image: CGImage, size: CGSize, gray: CGFloat) -> ThumbnailPlan {
+        let box = SendableImage(image: image)
+        return ThumbnailPlan(contextSize: size) { context in
+            context.setFillColor(gray: gray, alpha: 1)
+            context.fill(CGRect(origin: .zero, size: size))
+            context.interpolationQuality = .high
+            context.draw(box.image, in: CGRect(origin: .zero, size: size))
+            return true
+        }
+    }
+
+    /// An immutable `CGImage` handed to `draw` and never touched again.
+    private struct SendableImage: @unchecked Sendable {
+        let image: CGImage
     }
 }
 

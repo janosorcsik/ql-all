@@ -92,8 +92,7 @@ public struct PreviewProblem: Equatable, Sendable {
 }
 
 /// What the panel shows when a group that owns its file type cannot show the
-/// file: what is the matter with it, in the panel's own colours, instead of
-/// Quick Look's generic document icon.
+/// file, instead of Quick Look's generic document icon.
 @MainActor
 public final class PreviewProblemView: ThemedBackgroundView {
 
@@ -102,36 +101,34 @@ public final class PreviewProblemView: ThemedBackgroundView {
 
         let problem = PreviewProblem(group: group, error: error)
 
-        let symbol = NSImageView()
-        symbol.image = NSImage(systemSymbolName: problem.symbol, accessibilityDescription: nil)
-            ?? NSImage(systemSymbolName: "doc.questionmark", accessibilityDescription: nil)
-        symbol.symbolConfiguration = .init(pointSize: 40, weight: .light)
-        symbol.contentTintColor = theme.secondary.nsColor
+        let symbol = NSImageView(image: Design.symbol(problem.symbol, size: Design.Space.xl)
+            ?? Design.symbol("doc.questionmark", size: Design.Space.xl) ?? NSImage())
+        symbol.contentTintColor = .secondaryLabelColor
 
         let title = NSTextField(wrappingLabelWithString: problem.title)
-        title.font = Human.font(.title3, weight: .semibold)
-        title.textColor = theme.foreground.nsColor
+        title.font = .systemFont(ofSize: Design.TypeSize.h3, weight: .semibold)
+        title.textColor = .labelColor
         title.alignment = .center
 
         let detail = NSTextField(wrappingLabelWithString: problem.detail)
-        detail.font = Human.font(.body)
-        detail.textColor = theme.secondary.nsColor
+        detail.font = .systemFont(ofSize: Design.TypeSize.ui)
+        detail.textColor = .secondaryLabelColor
         detail.alignment = .center
 
         let stack = NSStackView(views: [symbol, title, detail])
         stack.orientation = .vertical
         stack.alignment = .centerX
-        stack.spacing = 8
-        stack.setCustomSpacing(16, after: symbol)
+        stack.spacing = Design.Space.xs
+        stack.setCustomSpacing(Design.Space.m, after: symbol)
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
 
         NSLayoutConstraint.activate([
             stack.centerXAnchor.constraint(equalTo: centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -12),
-            stack.widthAnchor.constraint(lessThanOrEqualToConstant: 380),
-            stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 32),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -32)
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            stack.widthAnchor.constraint(lessThanOrEqualToConstant: Design.readingWidth / 2),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: Design.Margin.column),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Design.Margin.column)
         ])
     }
 

@@ -52,7 +52,7 @@ open class ThumbnailHostProvider: QLThumbnailProvider {
     private static let executor = BoundedTaskExecutor(
         label: "dev.local.qlall.thumbnail",
         width: concurrentRenders(
-            performanceCores: performanceCoreCount(),
+            performanceCores: ProcessInfo.processInfo.performanceCoreCount,
             memoryBytes: ProcessInfo.processInfo.physicalMemory
         )
     )
@@ -63,15 +63,6 @@ open class ThumbnailHostProvider: QLThumbnailProvider {
     static func concurrentRenders(performanceCores: Int, memoryBytes: UInt64) -> Int {
         let byMemory = Int(clamping: memoryBytes / (2 << 30))
         return max(2, min(8, performanceCores, byMemory))
-    }
-
-    private static func performanceCoreCount() -> Int {
-        var count: Int32 = 0
-        var size = MemoryLayout<Int32>.size
-        if sysctlbyname("hw.perflevel0.logicalcpu", &count, &size, nil, 0) == 0, count > 0 {
-            return Int(count)
-        }
-        return 4
     }
 
     // MARK: QLThumbnailProvider
@@ -101,41 +92,38 @@ open class ThumbnailHostProvider: QLThumbnailProvider {
         nonisolated(unsafe) let complete = handler
 
         Task(executorPreference: Self.executor) {
-        do {
-            let plan = try await renderer.plan(
-                url: url,
-                maximumSize: maximumSize,
-                scale: scale
-            )
-            let reply = QLThumbnailReply(contextSize: plan.contextSize) { context in
-                // The tile's backing bitmap is `contextSize * scale` pixels but the
-                // CTM arrives at identity, so without this every renderer would
-                // paint only the bottom-left quarter at @2x. See the discussion on
-                // `ThumbnailCanvas.normalize`.
-                let applied = ThumbnailCanvas.normalize(context, logicalSize: plan.contextSize)
-                log.debug("""
-                    context \(context.width)x\(context.height) px, \
-                    normalise x\(applied, privacy: .public)
+            do {
+                let plan = try await renderer.plan(
+                    url: url,
+                    maximumSize: maximumSize,
+                    scale: scale
+                )
+                let reply = QLThumbnailReply(contextSize: plan.contextSize) { context in
+                    // The tile's backing bitmap is `contextSize * scale` pixels but the
+                    // CTM arrives at identity, so without this every renderer would
+                    // paint only the bottom-left quarter at @2x. See the discussion on
+                    // `ThumbnailCanvas.normalize`.
+                    let applied = ThumbnailCanvas.normalize(context, logicalSize: plan.contextSize)
+                    log.debug("""
+                        context \(context.width)x\(context.height) px, \
+                        normalise x\(applied, privacy: .public)
+                        """)
+                    return plan.draw(context)
+                }
+                log.info("""
+                    drew \(url.lastPathComponent, privacy: .public) \
+                    at \(Int(plan.contextSize.width))x\(Int(plan.contextSize.height)) \
+                    in \(started.duration(to: .now).milliseconds, privacy: .public) ms
                     """)
-                return plan.draw(context)
+                complete(reply, nil)
+            } catch {
+                // Reporting the error lets the system fall back to the generic icon.
+                log.error("""
+                    failed \(url.lastPathComponent, privacy: .public): \
+                    \(error.localizedDescription, privacy: .public)
+                    """)
+                complete(nil, error)
             }
-            if let badge = plan.badge {
-                reply.extensionBadge = badge
-            }
-            log.info("""
-                drew \(url.lastPathComponent, privacy: .public) \
-                at \(Int(plan.contextSize.width))x\(Int(plan.contextSize.height)) \
-                in \(started.duration(to: .now).milliseconds, privacy: .public) ms
-                """)
-            complete(reply, nil)
-        } catch {
-            // Reporting the error lets the system fall back to the generic icon.
-            log.error("""
-                failed \(url.lastPathComponent, privacy: .public): \
-                \(error.localizedDescription, privacy: .public)
-                """)
-            complete(nil, error)
-        }
         }
     }
 }
@@ -156,5 +144,15 @@ final class BoundedTaskExecutor: TaskExecutor, @unchecked Sendable {
         let job = UnownedJob(job)
         let executor = asUnownedTaskExecutor()
         queue.addOperation { job.runSynchronously(on: executor) }
+    }
+}
+
+extension ProcessInfo {
+    /// Logical CPUs on the performance cluster; 4 when the kernel won't say.
+    public var performanceCoreCount: Int {
+        var count: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        guard sysctlbyname("hw.perflevel0.logicalcpu", &count, &size, nil, 0) == 0, count > 0 else { return 4 }
+        return Int(count)
     }
 }

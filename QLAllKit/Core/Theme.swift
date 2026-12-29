@@ -3,22 +3,10 @@ import CoreGraphics
 import CoreText
 import Foundation
 
-/// Colours and fonts, expressed so that both halves of the pipeline can use them.
-///
-/// Previews draw with AppKit (`NSColor`, `NSFont`); thumbnails draw with CoreText
-/// and CoreGraphics on a background thread and must not touch AppKit's text stack.
-/// So every value is stored device-independently and exposed twice.
-///
-/// Previews follow the system appearance. `nsColor` is a *dynamic* colour that
-/// resolves against whatever appearance is current when it is drawn, so a panel
-/// that flips from light to dark repaints correctly with no re-rendering on our
-/// side. `cgColor` is a fixed value for the thumbnail path, which has no
-/// appearance to follow — Finder's own thumbnails are white paper in dark mode
-/// too.
-///
-/// v1 has no settings UI: sharing preferences between the host app and its
-/// sandboxed extensions requires an App Group, which requires a paid developer
-/// account. Defaults are compiled in.
+/// Colours and the monospaced face, stored device-independently so that
+/// previews (AppKit, dynamic colours) and thumbnails (CoreGraphics, fixed
+/// colours, any thread) draw from the same values. Spacing, radii and type
+/// sizes live in `Design`.
 public struct Theme: Sendable {
 
     // MARK: Colour
@@ -54,17 +42,14 @@ public struct Theme: Sendable {
     /// belongs on this Mac: the accent follows the user's accent setting, the
     /// label greys are the exact ones Finder uses.
     public enum Semantic: Sendable, Equatable {
-        case textBackground, label, secondaryLabel, tertiaryLabel, separator, accent, link
+        case textBackground, label, secondaryLabel, accent
 
         var nsColor: NSColor {
             switch self {
             case .textBackground: return .textBackgroundColor
             case .label: return .labelColor
             case .secondaryLabel: return .secondaryLabelColor
-            case .tertiaryLabel: return .tertiaryLabelColor
-            case .separator: return .separatorColor
             case .accent: return .controlAccentColor
-            case .link: return .linkColor
             }
         }
 
@@ -74,9 +59,7 @@ public struct Theme: Sendable {
             case .textBackground: return RGBA(0x1E1E1E)
             case .label: return RGBA(1, 1, 1, 0.85)
             case .secondaryLabel: return RGBA(1, 1, 1, 0.55)
-            case .tertiaryLabel: return RGBA(1, 1, 1, 0.25)
-            case .separator: return RGBA(1, 1, 1, 0.10)
-            case .accent, .link: return RGBA(0x0A84FF)
+            case .accent: return RGBA(0x0A84FF)
             }
         }
     }
@@ -103,10 +86,6 @@ public struct Theme: Sendable {
         /// The same value in both appearances.
         public init(_ hex: UInt32, alpha: CGFloat = 1) {
             self.init(.fixed(RGBA(hex, alpha: alpha)))
-        }
-
-        public init(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat, _ alpha: CGFloat = 1) {
-            self.init(.fixed(RGBA(red, green, blue, alpha)))
         }
 
         public init(light: UInt32, dark: UInt32) {
@@ -161,21 +140,17 @@ public struct Theme: Sendable {
     public let foreground: Color
     public let secondary: Color
     public let accent: Color
-    /// PostScript name of the monospaced face, e.g. `Menlo-Regular`.
-    public let monospaceName: String
+    /// PostScript name of a bundled monospaced face; `nil` is SF Mono.
+    public let monospaceName: String?
     public let monospaceSize: CGFloat
-    /// Multiplier on the font's natural line height. `1.0` is required for
-    /// block-drawing art so that rows touch with no seam.
-    public let lineHeightMultiple: CGFloat
 
     public init(
         background: Color,
         foreground: Color,
         secondary: Color,
         accent: Color,
-        monospaceName: String = "Menlo-Regular",
-        monospaceSize: CGFloat = 12,
-        lineHeightMultiple: CGFloat = 1.0
+        monospaceName: String? = nil,
+        monospaceSize: CGFloat = Design.TypeSize.code
     ) {
         self.background = background
         self.foreground = foreground
@@ -183,7 +158,6 @@ public struct Theme: Sendable {
         self.accent = accent
         self.monospaceName = monospaceName
         self.monospaceSize = monospaceSize
-        self.lineHeightMultiple = lineHeightMultiple
     }
 
     // MARK: Fonts
@@ -193,14 +167,15 @@ public struct Theme: Sendable {
     public func nsFont(size: CGFloat? = nil) -> NSFont {
         Self.registerBundledFonts()
         let points = size ?? monospaceSize
-        return NSFont(name: monospaceName, size: points)
-            ?? NSFont.monospacedSystemFont(ofSize: points, weight: .regular)
+        return monospaceName.flatMap { NSFont(name: $0, size: points) }
+            ?? Design.mono(points)
     }
 
     /// CoreText font for thumbnail rendering. Thread safe.
     public func ctFont(size: CGFloat? = nil) -> CTFont {
         Self.registerBundledFonts()
         let points = size ?? monospaceSize
+        guard let monospaceName else { return Design.mono(points) as CTFont }
         return CTFontCreateWithName(monospaceName as CFString, points, nil)
     }
 
@@ -220,50 +195,25 @@ public struct Theme: Sendable {
 
     // MARK: Presets
 
-    /// The scene look: black canvas, warm off-white text, and the IBM VGA ROM
-    /// glyphs these files were drawn with. That font is a bitmap design at 16 pt
-    /// (9 × 16 px cells), where block characters fill the cell edge to edge;
-    /// Menlo's blocks leave gaps and the art falls apart. Fixed in both
-    /// appearances on purpose — this is the artwork's own palette.
+    /// The scene look: black canvas, off-white text, and the IBM VGA ROM
+    /// glyphs these files were drawn with, a bitmap design at 16 pt whose
+    /// block characters fill the cell edge to edge. Fixed in both appearances:
+    /// this is the artwork's own palette, and the only place cyan appears.
     public static let asciiArt = Theme(
         background: Color(0x000000),
         foreground: Color(0xD8D8D8),
         secondary: Color(0x808080),
         accent: Color(0x4FC1FF),
         monospaceName: "MorePerfectDOSVGA",
-        monospaceSize: 16,
-        lineHeightMultiple: 1.0
+        monospaceSize: 16
     )
 
-    /// General editor look, for the text-heavy groups. System colours, so the
-    /// panel is white paper in light mode and the familiar near-black in dark,
-    /// and the accent is whatever the user picked in System Settings.
+    /// Everything else: system colours, the user's accent, SF Mono.
     public static let editor = Theme(
         background: .system(.textBackground),
         foreground: .system(.label),
         secondary: .system(.secondaryLabel),
-        accent: .system(.accent),
-        monospaceName: "Menlo-Regular",
-        monospaceSize: 12,
-        lineHeightMultiple: 1.2
-    )
-
-    /// Long-form look: the editor palette with prose leading. Used by the
-    /// Markdown and EPUB groups.
-    ///
-    /// It used to be a warm paper-dark brown, on the theory that a softer
-    /// palette reads better over pages of prose. In practice it just made the
-    /// suite look like two different apps depending on which file you hit
-    /// spacebar on, so the colours are now `editor`'s and only the line height
-    /// differs — that is the part that actually helps long-form reading.
-    public static let reading = Theme(
-        background: .system(.textBackground),
-        foreground: .system(.label),
-        secondary: .system(.secondaryLabel),
-        accent: .system(.accent),
-        monospaceName: "Menlo-Regular",
-        monospaceSize: 12,
-        lineHeightMultiple: 1.35
+        accent: .system(.accent)
     )
 }
 

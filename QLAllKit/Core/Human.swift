@@ -21,10 +21,25 @@ public enum Human {
         return "\(integer(value)) \(word)"
     }
 
-    /// `4.2 MB`, the way Finder states it.
+    /// `4.2 MB`, the way Finder states it; `—` when there is nothing.
     public static func bytes(_ value: some BinaryInteger) -> String {
-        Int64(clamping: value)
+        guard value > 0 else { return "—" }
+        return Int64(clamping: value)
             .formatted(.byteCount(style: .file, allowedUnits: [.bytes, .kb, .mb, .gb, .tb]))
+    }
+
+    /// `29 Dec 2026 at 14:05` in the user's locale.
+    public static func date(_ date: Date) -> String {
+        date.formatted(date: .abbreviated, time: .shortened)
+    }
+
+    /// `1:47:22`, or `4:31` under an hour: the QuickTime convention.
+    public static func timecode(_ seconds: Double) -> String {
+        guard let seconds = seconds.plausibleSeconds else { return "--:--" }
+        let total = Int(seconds.rounded())
+        let (hours, minutes, secs) = (total / 3600, total / 60 % 60, total % 60)
+        return hours > 0 ? String(format: "%d:%02d:%02d", hours, minutes, secs)
+                         : String(format: "%d:%02d", minutes, secs)
     }
 
     /// `UTF-8`, `Windows-1252`, `Japanese (Shift JIS)` — the short form for

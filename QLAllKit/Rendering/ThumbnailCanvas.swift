@@ -35,6 +35,10 @@ public enum ThumbnailCanvas {
     public static let maximumColumns = 200
     public static let maximumRows = 300
 
+    /// Default padding around the art, and the size short art stops growing at.
+    public static let margin: CGFloat = 4
+    public static let largestFontSize: CGFloat = 14
+
     /// The context size that exactly fits `rows` × `columns` of monospaced text.
     ///
     /// Quick Look hands us a *maximum* size, not a target. Deriving the height from
@@ -51,8 +55,8 @@ public enum ThumbnailCanvas {
         rows: Int,
         in maximumSize: CGSize,
         theme: Theme,
-        inset: CGFloat = 4,
-        maximumFontSize: CGFloat = 14,
+        inset: CGFloat = margin,
+        maximumFontSize: CGFloat = largestFontSize,
         showsWholeHeight: Bool = true
     ) -> CGSize {
         let columns = min(max(columns, 1), maximumColumns)
@@ -107,8 +111,8 @@ public enum ThumbnailCanvas {
         lines: [String],
         in size: CGSize,
         theme: Theme,
-        inset: CGFloat = 4,
-        maximumFontSize: CGFloat = 14,
+        inset: CGFloat = margin,
+        maximumFontSize: CGFloat = largestFontSize,
         scale: CGFloat = 1,
         showsWholeHeight: Bool = true
     ) -> MonospaceLayout {
@@ -181,7 +185,7 @@ public enum ThumbnailCanvas {
         _ layout: MonospaceLayout,
         in context: CGContext,
         size: CGSize,
-        inset: CGFloat = 4
+        inset: CGFloat = margin
     ) {
         let blockWidth = layout.advance * CGFloat(layout.columns)
         let blockHeight = layout.lineHeight * CGFloat(layout.lines.count)

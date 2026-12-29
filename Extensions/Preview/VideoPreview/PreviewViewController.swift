@@ -3,17 +3,8 @@ import QLAllKit
 import QLAllVideoKit
 import Quartz
 
-/// Video preview: a contact sheet, not a player.
-///
-/// Space on a video answers "what is this file" — a dozen frames, one per
-/// chapter or evenly spread, plus resolution, codec, duration and audio in the
-/// header. Nothing plays, so nothing has to be paused, muted or torn down when
-/// the panel goes away; the only lifecycle concern is cancelling the decode
-/// queue.
-///
-/// It deliberately does not go through `PreviewHostController`: the tiles fill
-/// in after the view is on screen, which that base class's synchronous
-/// "renderer hands back a finished view" contract has no room for.
+/// Video preview: a contact sheet, not a player. Not a `PreviewHostController`
+/// because the tiles fill in after the view is on screen.
 final class PreviewViewController: NSViewController, QLPreviewingController {
 
     private var sheet: ContactSheetView?
@@ -42,7 +33,7 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
     // MARK: - View
 
     override func loadView() {
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 960, height: 600))
+        let container = NSView(frame: NSRect(origin: .zero, size: PreviewContent.documentSize))
         container.wantsLayer = true
         container.layer?.backgroundColor = NSColor.black.cgColor
         view = container
@@ -61,14 +52,7 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
         guard !Task.isCancelled, currentURL == url else { return }
 
         let sheet = ContactSheetView(url: url, header: header)
-        sheet.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(sheet)
-        NSLayoutConstraint.activate([
-            sheet.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            sheet.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            sheet.topAnchor.constraint(equalTo: view.topAnchor),
-            sheet.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-        ])
+        sheet.pinEdges(to: view)
         self.sheet = sheet
 
         preferredContentSize = preferredSize(for: header)
@@ -101,23 +85,15 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
 
     // MARK: - Size
 
-    /// Finder's Get Info sizes a not-yet-loaded preview to a 128 pt placeholder
-    /// and asks for the natural size once. The sheet's size (strip and header
-    /// included) has another aspect than the still shown there, and the
-    /// difference becomes black bars. A 400 pt Get Info window, Finder's
-    /// widest, gives a 368 pt preview.
-    private static let inlinePlaceholderHeight: CGFloat = 128
-    private static let widestInspectorPreviewWidth: CGFloat = 368
-
+    /// In Get Info, the still's own aspect, so it gets no black bars.
     private func preferredSize(for header: ContactSheetLoader.Header) -> NSSize {
         let bounds = view.bounds
-        guard bounds.width > 1, bounds.height <= Self.inlinePlaceholderHeight + 0.5,
-              header.aspectRatio > 0 else {
+        guard InspectorPane.contains(bounds), header.aspectRatio > 0 else {
             isInspector = false
             return ContactSheetView.preferredSize(for: header)
         }
         isInspector = true
-        let width = max(bounds.width, Self.widestInspectorPreviewWidth)
+        let width = max(bounds.width, InspectorPane.widestWidth)
         return NSSize(width: width, height: max(1, (width / header.aspectRatio).rounded()))
     }
 
@@ -133,7 +109,8 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
         // panel as wide as the size this sheet asked for is not one of them,
         // however narrow that is: a portrait clip with no strip asks for 421 pt
         // and must not be mistaken for a Finder column.
-        let asked = preferredContentSize.width - 8
+        // Less a little slack for the panel's own rounding.
+        let asked = preferredContentSize.width - Design.Space.xs
         let minWidth = asked > 0 ? min(Self.compactWidth, asked) : Self.compactWidth
         return size.width < minWidth || size.height < Self.compactHeight
     }
@@ -163,22 +140,8 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
         guard stillTask == nil, !stillFailed, let url = currentURL else { return }
 
         if stillView == nil {
-            let imageView = NSImageView()
-            imageView.imageScaling = .scaleProportionallyUpOrDown
-            imageView.imageAlignment = .alignCenter
-            // Never let the picture's own size set the panel's minimum size.
-            for axis in [NSLayoutConstraint.Orientation.horizontal, .vertical] {
-                imageView.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: axis)
-                imageView.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: axis)
-            }
-            imageView.translatesAutoresizingMaskIntoConstraints = false
-            view.addSubview(imageView)
-            NSLayoutConstraint.activate([
-                imageView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-                imageView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-                imageView.topAnchor.constraint(equalTo: view.topAnchor),
-                imageView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            ])
+            let imageView = NSImageView.filling(nil)
+            imageView.pinEdges(to: view)
             stillView = imageView
         }
 
@@ -196,26 +159,15 @@ final class PreviewViewController: NSViewController, QLPreviewingController {
         }
     }
 
-    /// Same frame the Finder icon shows, at 1280 pt wide. `@concurrent`:
+    /// Same frame the Finder icon shows, as large as the sheet's stage. `@concurrent`:
     /// without it this would run on the caller's executor — the main actor —
     /// and the FFmpeg seek-and-decode would freeze the panel.
     @concurrent
     private nonisolated static func renderStill(url: URL) async -> NSImage? {
         let scale: CGFloat = 2
-        guard let plan = try? await VideoThumbnailRenderer().plan(
-            url: url, maximumSize: CGSize(width: 1280, height: 720), scale: scale
-        ) else { return nil }
-        let px = CGSize(width: plan.contextSize.width * scale, height: plan.contextSize.height * scale)
-        guard let context = CGContext(
-            data: nil, width: Int(px.width), height: Int(px.height),
-            bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
-                | CGBitmapInfo.byteOrder32Little.rawValue
-        ) else { return nil }
-        context.scaleBy(x: scale, y: scale)
-        guard plan.draw(context), let cg = context.makeImage() else { return nil }
-        return NSImage(cgImage: cg, size: plan.contextSize)
+        return try? await VideoThumbnailRenderer().plan(
+            url: url, maximumSize: ContactSheetView.largestStage, scale: scale
+        ).image(scale: scale)
     }
 
     // MARK: - Teardown
