@@ -2,28 +2,21 @@ import AppKit
 import OSLog
 import QuickLookUI
 
-/// Base class for every preview extension, so each `.appex` is a shim that
-/// names its group and renderer. The view-controller flavour of the Quick
-/// Look API, because only it can host scrolling native views.
+/// Base class for every preview extension. The view-controller flavour of the
+/// Quick Look API, because only it can host scrolling native views.
 @MainActor
 open class PreviewHostController: NSViewController, QLPreviewingController {
 
-    // MARK: Subclass contract
-
-    /// Which group this extension serves. Used for logging only.
     open class var group: PreviewGroup {
         fatalError("PreviewHostController subclass must override `group`")
     }
 
-    /// Creates the renderer for this request. One renderer per file.
     open func makeRenderer() -> any PreviewRenderer {
         fatalError("PreviewHostController subclass must override `makeRenderer()`")
     }
 
-    /// A thumbnail renderer for `url`, shown instead of the preview in Get Info.
+    /// Shown instead of the preview in Get Info.
     open func makeInspectorThumbnailRenderer(for url: URL) -> (any ThumbnailRenderer)? { nil }
-
-    // MARK: Lifecycle
 
     private var log: Logger { QLAllLog.preview(Self.group) }
     private var content: NSView?
@@ -34,10 +27,7 @@ open class PreviewHostController: NSViewController, QLPreviewingController {
         view = root
     }
 
-    // MARK: QLPreviewingController
-
-    /// Quick Look's entry point. Errors thrown here are not shown to the user —
-    /// the system simply moves on to the next generator, so log before rethrowing.
+    /// Thrown errors are never shown; Quick Look just moves on, so log first.
     open func preparePreviewOfFile(at url: URL) async throws {
         let started = ContinuousClock.now
         log.debug("preparing \(url.lastPathComponent, privacy: .public)")
@@ -48,8 +38,7 @@ open class PreviewHostController: NSViewController, QLPreviewingController {
         do {
             let result = try await renderer.prepare(url: url)
 
-            // Preparing is async and the panel can be gone by the time it
-            // finishes; a view installed anyway would never be torn down.
+            // The panel may be gone; a view installed now would never be torn down.
             guard !Task.isCancelled else {
                 (result.view as? PreviewReplaceable)?.teardownForReplacement()
                 log.debug("discarded \(url.lastPathComponent, privacy: .public): cancelled")
@@ -69,20 +58,14 @@ open class PreviewHostController: NSViewController, QLPreviewingController {
                 failed \(url.lastPathComponent, privacy: .public): \
                 \(error.localizedDescription, privacy: .public)
                 """)
-            // Where the system's fallback is only the generic icon, a sentence
-            // about what went wrong is the better preview.
             guard Self.group.explainsFailures, !Task.isCancelled else { throw error }
-            // Same room, different message: a file that fails should not open
-            // a smaller window than one that succeeds.
+            // Same size as a success, so the window doesn't shrink.
             install(PreviewProblemView(group: Self.group, error: error))
             preferredContentSize = PreviewContent.documentSize
         }
     }
 
-    // MARK: Get Info
-
-    /// Shows the thumbnail instead of the preview when loaded into Get Info.
-    /// Returns whether it did; on `false` the normal preview takes over.
+    /// On `false` the normal preview takes over.
     private func installInspectorThumbnail(for url: URL) async -> Bool {
         guard InspectorPane.contains(view.bounds),
               let renderer = makeInspectorThumbnailRenderer(for: url) else { return false }
@@ -99,9 +82,6 @@ open class PreviewHostController: NSViewController, QLPreviewingController {
         return true
     }
 
-    // MARK: Helpers
-
-    /// Pins `child` edge to edge inside the root view, replacing anything before it.
     private func install(_ child: NSView) {
         // A warm process reuses the view before the old one's window changes.
         (content as? PreviewReplaceable)?.teardownForReplacement()
@@ -111,10 +91,7 @@ open class PreviewHostController: NSViewController, QLPreviewingController {
     }
 }
 
-// MARK: -
-
 extension Duration {
-    /// Milliseconds, rounded, for log messages.
     var milliseconds: Int {
         let (seconds, attoseconds) = components
         return Int(seconds) * 1000 + Int(attoseconds / 1_000_000_000_000_000)

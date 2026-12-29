@@ -1,16 +1,11 @@
 import AppKit
 import Foundation
 
-/// Formatting for text a person reads: grouped digits, correct plurals, file
-/// sizes, and type sizes that follow the system rather than literal points.
-///
-/// Every header line in the suite goes through here, so the panels agree with
-/// each other and with Finder about how `12,345 files` or `4.2 MB` look.
+/// Shared formatting so every panel matches Finder's `12,345 files`, `4.2 MB`.
 public enum Human {
 
     // MARK: Numbers
 
-    /// `12,345` in the user's locale.
     public static func integer(_ value: Int) -> String {
         value.formatted(.number.grouping(.automatic))
     }
@@ -21,14 +16,13 @@ public enum Human {
         return "\(integer(value)) \(word)"
     }
 
-    /// `4.2 MB`, the way Finder states it; `—` when there is nothing.
+    /// `—` for zero.
     public static func bytes(_ value: some BinaryInteger) -> String {
         guard value > 0 else { return "—" }
         return Int64(clamping: value)
             .formatted(.byteCount(style: .file, allowedUnits: [.bytes, .kb, .mb, .gb, .tb]))
     }
 
-    /// `29 Dec 2026 at 14:05` in the user's locale.
     public static func date(_ date: Date) -> String {
         date.formatted(date: .abbreviated, time: .shortened)
     }
@@ -42,9 +36,6 @@ public enum Human {
                          : String(format: "%d:%02d", minutes, secs)
     }
 
-    /// `UTF-8`, `Windows-1252`, `Japanese (Shift JIS)` — the short form for
-    /// the Unicode encodings everybody knows, the system's own name for the
-    /// rest.
     public static func encodingName(_ encoding: String.Encoding) -> String {
         switch encoding {
         case .utf8: return "UTF-8"
@@ -60,32 +51,26 @@ public enum Human {
         }
     }
 
-    /// Joins header fields with the suite's separator.
     public static func fields(_ parts: [String]) -> String {
         parts.filter { !$0.isEmpty }.joined(separator: "  ·  ")
     }
 
     // MARK: Type
 
-    /// System text style at the system's size, with an optional weight. Using
-    /// the text styles rather than literal point sizes is most of what makes a
-    /// panel read as native: the sizes track the user's settings and match
-    /// Finder's own hierarchy.
+    /// Text styles rather than literal sizes, so panels track system settings.
     @MainActor
     public static func font(_ style: NSFont.TextStyle, weight: NSFont.Weight = .regular) -> NSFont {
         let base = NSFont.preferredFont(forTextStyle: style)
         return weight == .regular ? base : .systemFont(ofSize: base.pointSize, weight: weight)
     }
 
-    /// Monospaced digits at a text style's size, for columns of numbers,
-    /// sizes and timecodes that must line up without looking like code.
+    /// For number columns that must line up without looking like code.
     @MainActor
     public static func digits(_ style: NSFont.TextStyle, weight: NSFont.Weight = .regular) -> NSFont {
         .monospacedDigitSystemFont(ofSize: NSFont.preferredFont(forTextStyle: style).pointSize,
                                    weight: weight)
     }
 
-    /// Monospaced at a text style's size, for hashes, paths and code.
     @MainActor
     public static func mono(_ style: NSFont.TextStyle, weight: NSFont.Weight = .regular) -> NSFont {
         .monospacedSystemFont(ofSize: NSFont.preferredFont(forTextStyle: style).pointSize,

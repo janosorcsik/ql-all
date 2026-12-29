@@ -1,8 +1,5 @@
 import AppKit
 
-/// The one look every list in the suite shares: Finder's plain rows with
-/// alternating stripes, a row height on the spacing grid, and a scroll view
-/// that hides its scrollers until they are needed.
 extension NSTableView {
     @MainActor
     func applyListStyle(background: Theme.Color) {
@@ -14,7 +11,6 @@ extension NSTableView {
         backgroundColor = background.nsColor
     }
 
-    /// A scroll view holding this list, pinned to `container`.
     @MainActor
     @discardableResult
     func embed(in container: NSView, scroll: NSScrollView = NSScrollView(),
@@ -30,8 +26,6 @@ extension NSTableView {
 }
 
 extension NSTableView {
-    /// A single-line, truncating label for `column`, reused from rows that
-    /// scrolled away when there is one.
     @MainActor
     func listCell(_ column: NSTableColumn, _ text: String, font: NSFont, color: NSColor = .labelColor,
                   alignment: NSTextAlignment = .left) -> NSTextField {

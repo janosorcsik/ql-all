@@ -1,8 +1,7 @@
 import AppKit
 
-/// What went wrong, worded for the person looking at the panel: what the file
-/// is (too large, empty, locked, damaged) rather than that reading it failed,
-/// since most of these files were read without any trouble.
+/// Worded as what the file is (too large, empty, locked, damaged), not that
+/// reading it failed.
 public struct PreviewProblem: Equatable, Sendable {
     /// SF Symbol name.
     public let symbol: String
@@ -74,8 +73,7 @@ public struct PreviewProblem: Equatable, Sendable {
         }
     }
 
-    /// libarchive's one message for "this is not an archive at all" says
-    /// nothing to someone who double-checked the file's extension.
+    /// Rewords libarchive's opaque "not an archive" message.
     private static func explanation(of reason: String, group: PreviewGroup) -> String {
         if reason.localizedCaseInsensitiveContains("unrecognized archive format") {
             return group == .epub
@@ -91,8 +89,6 @@ public struct PreviewProblem: Equatable, Sendable {
     }
 }
 
-/// What the panel shows when a group that owns its file type cannot show the
-/// file, instead of Quick Look's generic document icon.
 @MainActor
 public final class PreviewProblemView: ThemedBackgroundView {
 

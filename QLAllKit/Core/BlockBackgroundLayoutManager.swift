@@ -1,27 +1,14 @@
 import AppKit
 import Foundation
 
-/// Custom backgrounds that TextKit has no attribute for: rounded block bands,
-/// blockquote bars, the chip behind a piece of inline code and rules.
+/// Draws backgrounds TextKit has no attribute for (`.backgroundColor` only
+/// paints glyph-tight, full-line-height rectangles): code block bands, quote
+/// bars, inline code chips and rules.
 ///
-/// TextKit's `.backgroundColor` is a *character* attribute: it paints exactly
-/// the glyphs it covers, square and full line height. These attributes opt out:
-/// - ``NSAttributedString/Key/qlBlockBackground``: a fenced code block, painted
-///   as one rounded band across the whole text container.
-/// - ``NSAttributedString/Key/qlBlockquoteLevels``: a margin bar per quote level.
-/// - ``NSAttributedString/Key/qlInlineChip``: a rounded chip around the text
-///   itself, as tall as the letters need rather than as tall as the line.
-/// - ``NSAttributedString/Key/qlRule``: a hairline across the column.
-/// Anything else falls through to the stock behaviour untouched.
-///
-/// Requires TextKit 1. An `NSTextView` only uses an `NSLayoutManager` when it is
-/// built around one explicitly (`NSTextView(frame:textContainer:)`); the plain
-/// `NSTextView()` initialiser opts into TextKit 2, where this class is never
-/// consulted.
+/// TextKit 1 only: build the view with `NSTextView(frame:textContainer:)`;
+/// plain `NSTextView()` opts into TextKit 2 and never consults this class.
 public final class BlockBackgroundLayoutManager: NSLayoutManager {
 
-    /// Vertical breathing room around a block band, taken from the gap the
-    /// paragraph spacing carved out.
     private let blockPaddingY = Design.Space.s
 
     override public func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
@@ -35,11 +22,8 @@ public final class BlockBackgroundLayoutManager: NSLayoutManager {
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
     }
 
-    /// One rounded band per block, from line-fragment geometry rather than glyph
-    /// rectangles: a fragment that holds nothing but a newline has no glyph rect
-    /// at all. Fragment rects include the paragraph spacing before and after the
-    /// line, so those are cut off the first and last line and replaced by an
-    /// even padding.
+    /// Uses line fragments, not glyph rects (a newline-only fragment has none).
+    /// Fragments include paragraph spacing, which is swapped for even padding.
     private func drawBlockBands(storage: NSTextStorage, container: NSTextContainer,
                                 chars: NSRange, origin: NSPoint) {
         let padding = container.lineFragmentPadding
@@ -85,8 +69,7 @@ public final class BlockBackgroundLayoutManager: NSLayoutManager {
         }
     }
 
-    /// A vertical bar in the margin for every quote level of a run. A bar runs
-    /// through the paragraph gaps inside one quote, so it reads as one line.
+    /// A bar runs through paragraph gaps inside one quote, so it reads as one line.
     private func drawQuoteBars(storage: NSTextStorage, container: NSTextContainer,
                                chars: NSRange, origin: NSPoint) {
         var runs: [Int: [NSRange]] = [:]
@@ -104,7 +87,6 @@ public final class BlockBackgroundLayoutManager: NSLayoutManager {
 
         let width = Design.Space.xxs
         for (level, ranges) in runs {
-            // The bar opens the indent step its text sits in.
             let x = origin.x + container.lineFragmentPadding + CGFloat(level) * Design.indent
             for range in ranges {
                 (storage.attribute(.qlQuoteTint, at: range.location, effectiveRange: nil) as? NSColor
@@ -138,14 +120,12 @@ public final class BlockBackgroundLayoutManager: NSLayoutManager {
         }
     }
 
-    /// How far a chip reaches past its text on the left and on the right.
+    /// Horizontal overhang past the text on each side.
     public static func chipPadding(for font: NSFont) -> CGFloat {
         (font.pointSize * 0.28).rounded()
     }
 
-    /// One rounded rectangle per line a chip run touches. Its height comes
-    /// from the font, centred on the capital letters, so a chip stays the
-    /// same whatever the line spacing around it.
+    /// Height comes from the font's cap height, so chips ignore line spacing.
     private func drawInlineChips(storage: NSTextStorage, container: NSTextContainer,
                                  chars: NSRange, origin: NSPoint) {
         var drawn = Set<Int>()
@@ -172,8 +152,7 @@ public final class BlockBackgroundLayoutManager: NSLayoutManager {
             enumerateLineFragments(forGlyphRange: glyphs) { fragment, _, _, lineGlyphs, _ in
                 let piece = NSIntersectionRange(lineGlyphs, glyphs)
                 guard piece.length > 0 else { return }
-                // Glyph positions rather than a bounding rect, which also takes in
-                // the room made before the run.
+                // Glyph positions: a bounding rect would include the kern before the run.
                 let startsRun = piece.location == glyphs.location
                 let endsRun = NSMaxRange(piece) == NSMaxRange(glyphs)
                 let left = fragment.minX + self.location(forGlyphAt: piece.location).x
@@ -186,7 +165,6 @@ public final class BlockBackgroundLayoutManager: NSLayoutManager {
                 if endsRun { right -= trailing }
                 guard right > left else { return }
                 let baseline = fragment.minY + self.location(forGlyphAt: piece.location).y
-                // A run broken over two lines is padded at its two ends only.
                 let padLeft = startsRun ? padX : 0
                 let padRight = endsRun ? padX : 0
                 let chip = NSRect(x: origin.x + left - padLeft,
@@ -199,8 +177,6 @@ public final class BlockBackgroundLayoutManager: NSLayoutManager {
         }
     }
 
-    /// A hairline across the column through the middle of each rule's line,
-    /// from its indent to the right edge.
     private func drawRules(storage: NSTextStorage, container: NSTextContainer,
                            chars: NSRange, origin: NSPoint) {
         storage.enumerateAttribute(.qlRule, in: chars) { value, range, _ in
@@ -223,8 +199,7 @@ public final class BlockBackgroundLayoutManager: NSLayoutManager {
                                                  count rectCount: Int,
                                                  forCharacterRange charRange: NSRange,
                                                  color: NSColor) {
-        // Block runs were painted above; painting them again glyph-tight would
-        // double the alpha of a translucent tint exactly under the text.
+        // Already painted as a band; again would double a translucent tint under the text.
         if let storage = textStorage,
            charRange.location < storage.length,
            storage.attribute(.qlBlockBackground, at: charRange.location, effectiveRange: nil) != nil {
@@ -236,23 +211,18 @@ public final class BlockBackgroundLayoutManager: NSLayoutManager {
 }
 
 extension NSAttributedString.Key {
-    /// Marks a run whose `.backgroundColor` should be painted edge to edge.
-    ///
-    /// Carried as a separate key rather than a distinct colour so that block and
-    /// inline code can keep sharing one tint.
+    /// Paints the run's `.backgroundColor` as a full-width rounded band.
     public static let qlBlockBackground = NSAttributedString.Key("QLAllBlockBackground")
 
-    /// `[Int]` of the quote nesting levels (indent of each enclosing quote)
-    /// a run sits in; the layout manager draws one margin bar per level.
+    /// `[Int]`: the quote nesting levels a run sits in, one bar each.
     public static let qlBlockquoteLevels = NSAttributedString.Key("QLAllBlockquoteLevels")
 
-    /// The `NSColor` of a rounded chip drawn behind a run of inline code.
+    /// `NSColor` of the chip behind inline code.
     public static let qlInlineChip = NSAttributedString.Key("QLAllInlineChip")
 
-    /// The `NSColor` of a quote's bar, for alerts; plain quotes use the separator.
+    /// `NSColor` of an alert's quote bar; plain quotes use the separator.
     public static let qlQuoteTint = NSAttributedString.Key("QLAllQuoteTint")
 
-    /// Marks a line that is drawn as a horizontal rule: `<hr>`, `---`.
     public static let qlRule = NSAttributedString.Key("QLAllRule")
 }
 

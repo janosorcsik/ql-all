@@ -3,52 +3,24 @@ import Foundation
 import OSLog
 import QuickLookThumbnailing
 
-/// Base class for every ql-all **thumbnail** extension.
+/// Base class for every ql-all thumbnail extension; each `.appex` subclass
+/// only overrides `group` and `makeRenderer()`.
 ///
-/// Each `.appex` is again a shim:
-///
-/// ```swift
-/// import QLAllKit
-///
-/// final class ThumbnailProvider: ThumbnailHostProvider {
-///     override class var group: PreviewGroup { .nfo }
-///     override func makeRenderer() -> any ThumbnailRenderer { NFOThumbnailRenderer() }
-/// }
-/// ```
-///
-/// ## Why this exists at all
-///
-/// Thumbnails are the feature the existing plugins do not have. Only three
-/// groups ship one — NFO, Video and MOBI — because for the rest an icon-sized
-/// rendering says nothing, or Apple already draws it (EPUB covers).
-///
-/// ## Hard constraint
-///
-/// Never claim `public.data` in a thumbnail extension's `QLSupportedContentTypes`.
-/// It would win against the system generators for app bundles, images and PDFs and
-/// replace half of Finder's icons with ours.
+/// Never claim `public.data` in a thumbnail extension's `QLSupportedContentTypes`:
+/// it would beat the system generators and replace half of Finder's icons.
 open class ThumbnailHostProvider: QLThumbnailProvider {
 
-    // MARK: Subclass contract
-
-    /// Which group this extension serves. Used for logging only.
+    /// Used for logging only.
     open class var group: PreviewGroup {
         fatalError("ThumbnailHostProvider subclass must override `group`")
     }
 
-    /// Creates the renderer for this request.
     open func makeRenderer() -> any ThumbnailRenderer {
         fatalError("ThumbnailHostProvider subclass must override `makeRenderer()`")
     }
 
-    /// Where every request's parse and decode runs.
-    ///
-    /// Renderers do synchronous work — FFmpeg seek-and-decode, MOBI
-    /// decompression — inside their `async` plan. On the default executor that
-    /// blocks Swift's cooperative pool, which has one thread per core, and a
-    /// Finder window full of videos can take every one of them. A bounded
-    /// queue of its own keeps the pool free and caps how many tiles decode
-    /// at once.
+    /// Renderers block inside their `async` plan (FFmpeg, MOBI decompression);
+    /// a bounded queue keeps Swift's cooperative pool free.
     private static let executor = BoundedTaskExecutor(
         label: "dev.local.qlall.thumbnail",
         width: concurrentRenders(
@@ -57,15 +29,11 @@ open class ThumbnailHostProvider: QLThumbnailProvider {
         )
     )
 
-    /// How many tiles may decode at once: one per performance core, at most
-    /// eight, and no more than one per 2 GB of memory, since a 4K frame and
-    /// its decoder take real memory per tile. Never fewer than two.
+    /// One per performance core, at most eight, at most one per 2 GB of memory, at least two.
     static func concurrentRenders(performanceCores: Int, memoryBytes: UInt64) -> Int {
         let byMemory = Int(clamping: memoryBytes / (2 << 30))
         return max(2, min(8, performanceCores, byMemory))
     }
-
-    // MARK: QLThumbnailProvider
 
     open override func provideThumbnail(
         for request: QLFileThumbnailRequest,
@@ -81,14 +49,10 @@ open class ThumbnailHostProvider: QLThumbnailProvider {
             @\(request.scale)x
             """)
 
-        // `provideThumbnail` may return before `handler` fires — the documented
-        // contract explicitly allows the reply to arrive asynchronously.
         let renderer = makeRenderer()
         let maximumSize = request.maximumSize
         let scale = request.scale
-        // The ObjC completion handler is not `@Sendable`, but QuickLookThumbnailing
-        // documents that it may be called after `provideThumbnail` returns and from
-        // another queue. Calling it exactly once, from one task, is safe.
+        // Not `@Sendable`, but documented as callable later from another queue.
         nonisolated(unsafe) let complete = handler
 
         Task(executorPreference: Self.executor) {
@@ -99,10 +63,7 @@ open class ThumbnailHostProvider: QLThumbnailProvider {
                     scale: scale
                 )
                 let reply = QLThumbnailReply(contextSize: plan.contextSize) { context in
-                    // The tile's backing bitmap is `contextSize * scale` pixels but the
-                    // CTM arrives at identity, so without this every renderer would
-                    // paint only the bottom-left quarter at @2x. See the discussion on
-                    // `ThumbnailCanvas.normalize`.
+                    // The CTM arrives at identity; see `ThumbnailCanvas.normalize`.
                     let applied = ThumbnailCanvas.normalize(context, logicalSize: plan.contextSize)
                     log.debug("""
                         context \(context.width)x\(context.height) px, \
@@ -128,8 +89,7 @@ open class ThumbnailHostProvider: QLThumbnailProvider {
     }
 }
 
-/// A task executor backed by an `OperationQueue` of fixed width, for work
-/// that blocks its thread.
+/// A fixed-width task executor for work that blocks its thread.
 final class BoundedTaskExecutor: TaskExecutor, @unchecked Sendable {
     private let queue: OperationQueue
 

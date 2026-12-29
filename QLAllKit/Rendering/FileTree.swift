@@ -1,8 +1,7 @@
 import AppKit
 import UniformTypeIdentifiers
 
-/// One row of a file listing. Directories carry `children`; files are leaves.
-/// Shared by archives and torrents, so each fills only the fields it knows.
+/// Shared by archives and torrents; each fills only the fields it knows.
 public final class FileNode: @unchecked Sendable {
     public let name: String
     public let isDirectory: Bool
@@ -12,7 +11,6 @@ public final class FileNode: @unchecked Sendable {
     public let symlinkTarget: String?
     public let pieceCount: Int
     public fileprivate(set) var children: [FileNode] = []
-    /// Bytes underneath this node, the node itself included.
     public fileprivate(set) var totalSize: Int64
 
     fileprivate init(name: String, isDirectory: Bool, entry: FileTree.Entry? = nil) {
@@ -49,12 +47,8 @@ public enum FileTree {
         }
     }
 
-    /// Turns a flat path list into a tree.
-    ///
-    /// Intermediate directories are synthesised: plenty of archives list
-    /// `src/main.c` without ever listing `src/`. Stops before the tree would
-    /// grow past `rowLimit` rows, synthesised folders included, and reports
-    /// how many entries made it in.
+    /// Synthesises missing intermediate directories (archives often omit
+    /// `src/`). Stops before exceeding `rowLimit` rows; `shown` counts entries.
     public static func build(_ entries: [Entry], rowLimit: Int) -> (roots: [FileNode], shown: Int) {
         let root = FileNode(name: "", isDirectory: true)
         var index: [String: FileNode] = ["": root]
@@ -118,7 +112,6 @@ public enum FileTree {
         return sum
     }
 
-    /// Directories first, then by name the way Finder sorts.
     private static func sort(_ node: FileNode) {
         node.children.sort { lhs, rhs in
             if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
@@ -128,9 +121,6 @@ public enum FileTree {
     }
 }
 
-/// A Finder-style outline of a `FileTree`: name with the system icon, then
-/// right-aligned numbers. The name column takes the spare width so the
-/// numbers stay next to each other at the trailing edge.
 @MainActor
 public final class FileTreeView: ThemedBackgroundView {
     public struct Column {
@@ -192,9 +182,7 @@ public final class FileTreeView: ThemedBackgroundView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// Expands the roots, and keeps going while a folder is an only child:
-    /// nearly every release tarball is one folder deep before anything
-    /// interesting appears.
+    /// Also expands only-child folders: most tarballs wrap everything in one.
     private func expandTopLevel() {
         for root in roots {
             var node = root

@@ -1,15 +1,10 @@
 import AppKit
 
-/// Remembers how wide the user dragged a sidebar, across previews.
-///
-/// Each `.appex` is its own process with its own container, so its
-/// `UserDefaults` is private to it — which is exactly right here: the EPUB
-/// sidebar and the video strip are different panes with different natural
-/// widths. No App Group is needed because nothing is shared across processes.
+/// Sidebar widths across previews. Each `.appex` has its own `UserDefaults`,
+/// which is fine: no App Group needed.
 @MainActor
 public enum PaneMemory {
 
-    /// The remembered width for `key`, clamped into `range`, or `fallback`.
     public static func width(for key: String, in range: ClosedRange<CGFloat>,
                              fallback: CGFloat) -> CGFloat {
         let stored = UserDefaults.standard.double(forKey: "pane.\(key).width")
@@ -21,9 +16,7 @@ public enum PaneMemory {
         UserDefaults.standard.set(Double(width), forKey: "pane.\(key).width")
     }
 
-    /// Places the divider at the remembered width. Call once the split has
-    /// real size; writing the width back when the user drags the divider is
-    /// the caller's job (`remember`, from its split-view delegate).
+    /// Call once the split has real size; the caller saves drags via `remember`.
     public static func restore(_ split: NSSplitView, key: String,
                                range: ClosedRange<CGFloat>, fallback: CGFloat) {
         let width = self.width(for: key, in: range, fallback: fallback)

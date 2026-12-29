@@ -1,12 +1,9 @@
 import AppKit
 
-/// The one read-only text surface every text-shaped preview scrolls: code,
-/// Markdown, NFO art, books. One setup, so the margins, scrolling and link
-/// behaviour cannot drift apart between groups.
+/// Shared read-only text surface for every text-shaped preview.
 ///
-/// Built on an explicit TextKit 1 stack: `NSTextView()` opts into TextKit 2,
-/// which never consults a custom layout manager (Markdown's block bands) and
-/// falls back to TextKit 1 mid-layout the first time anyone asks for one.
+/// Explicit TextKit 1 stack: `NSTextView()` opts into TextKit 2, which never
+/// consults a custom layout manager and falls back mid-layout when asked for one.
 @MainActor
 public final class ReaderTextView: NSTextView {
 
@@ -30,8 +27,7 @@ public final class ReaderTextView: NSTextView {
     /// Wrapped in its scroll view; add this, not the text view.
     public var scrollView: NSScrollView { enclosingScrollView ?? ownScrollView! }
 
-    /// The scroll view owns the text view, not the other way round. Held only
-    /// until it has a superview, or the pair keep each other alive forever.
+    /// Held only until in a window, or the pair would retain each other forever.
     private var ownScrollView: NSScrollView?
 
     public override func viewDidMoveToWindow() {
@@ -44,7 +40,6 @@ public final class ReaderTextView: NSTextView {
 
     public init(measure: Measure, background: Theme.Color, inset: NSSize? = nil) {
         self.measure = measure
-        // Draws code bands, quote bars, chips and rules; plain text falls through.
         let layoutManager = BlockBackgroundLayoutManager()
         let wraps = measure != .unwrapped
         let container = NSTextContainer(size: NSSize(
@@ -52,7 +47,6 @@ public final class ReaderTextView: NSTextView {
             height: CGFloat.greatestFiniteMagnitude))
         container.widthTracksTextView = wraps
         container.lineFragmentPadding = 0
-        // Lay out what is looked at, not the whole document behind the first page.
         layoutManager.allowsNonContiguousLayout = true
         layoutManager.addTextContainer(container)
         storage.addLayoutManager(layoutManager)
@@ -77,9 +71,8 @@ public final class ReaderTextView: NSTextView {
             .cursor: NSCursor.pointingHand,
         ]
 
-        // Without all of these the view stays the size of its clip view and
-        // the pane refuses to scroll. No `translatesAutoresizingMaskIntoConstraints`:
-        // a document view sizes itself.
+        // All required for the pane to scroll. A document view sizes itself, so
+        // no `translatesAutoresizingMaskIntoConstraints`.
         minSize = .zero
         maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         isVerticallyResizable = true
@@ -94,8 +87,7 @@ public final class ReaderTextView: NSTextView {
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = true
         scrollView.backgroundColor = background.nsColor
-        // Into the flipped clip view before any text goes in, or the view
-        // grows downwards from a fixed top and opens on the last page.
+        // Before any text goes in, or the view opens on the last page.
         scrollView.documentView = self
     }
 
@@ -145,8 +137,7 @@ public final class ReaderTextView: NSTextView {
 
 public enum MonospaceText {
 
-    /// Plain lines as one monospaced run with an exact, integral line height,
-    /// so block glyphs tile without seams.
+    /// Exact integral line height so block glyphs tile without seams.
     @MainActor
     public static func attributed(lines: [String], theme: Theme) -> NSAttributedString {
         let font = theme.nsFont()

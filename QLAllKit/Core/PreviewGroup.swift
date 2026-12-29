@@ -1,15 +1,9 @@
 import Foundation
 
-/// The eight independently disableable Quick Look groups.
+/// One extension per group so each can be toggled in System Settings.
 ///
-/// Every group has a preview extension; NFO, Video and the MOBI side of
-/// `epub` also have a thumbnail extension. Separate extensions let the user
-/// toggle each one in System Settings.
-///
-/// Transmission ships a competing `org.bittorrent.torrent` preview extension
-/// (`org.m0k.transmission.QuickLookExtension`). `make enable` (run by
-/// `make install`) and `install.sh` disable it with `pluginkit -e ignore`, so
-/// ours wins deterministically.
+/// Transmission's competing torrent preview extension is disabled by
+/// `make enable` / `install.sh` (`pluginkit -e ignore`) so ours wins.
 public enum PreviewGroup: String, Sendable, CaseIterable {
     case nfo
     case video
@@ -20,7 +14,6 @@ public enum PreviewGroup: String, Sendable, CaseIterable {
     case archive
     case torrent
 
-    /// Human readable name, used in the host app UI and in log messages.
     public var displayName: String {
         switch self {
         case .nfo:      return "NFO"
@@ -34,7 +27,6 @@ public enum PreviewGroup: String, Sendable, CaseIterable {
         }
     }
 
-    /// SF Symbol for the group, used in the host app.
     public var symbol: String {
         switch self {
         case .nfo:      return "text.page"
@@ -48,8 +40,7 @@ public enum PreviewGroup: String, Sendable, CaseIterable {
         }
     }
 
-    /// What to call one file of this kind in a sentence: "Couldn't read this
-    /// torrent file."
+    /// As in "Couldn't read this torrent file."
     public var fileNoun: String {
         switch self {
         case .nfo:      return "NFO file"
@@ -63,14 +54,8 @@ public enum PreviewGroup: String, Sendable, CaseIterable {
         }
     }
 
-    /// Whether a failed parse should be *explained* in the panel rather than
-    /// thrown back to Quick Look.
-    ///
-    /// Throwing lets the system try its next generator, which is the right
-    /// call when that generator is useful: a malformed `.srt` or `.md` still
-    /// reads fine as plain text, an `.mp4` we cannot decode may still play.
-    /// For the types here the fallback is the generic document icon, and a
-    /// sentence saying what went wrong is more use than that.
+    /// Explain failures in the panel instead of throwing, for types whose
+    /// system fallback is only the generic icon.
     public var explainsFailures: Bool {
         switch self {
         case .torrent, .epub, .archive: return true

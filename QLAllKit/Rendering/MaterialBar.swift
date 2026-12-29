@@ -1,11 +1,6 @@
 import AppKit
 
-/// The one header (or footer) every preview has: translucent material the
-/// content scrolls beneath, a title when the file has a name worth showing,
-/// a summary line always, and detail lines for facts worth copying.
-///
-/// `NSVisualEffectView` brings the scroll-edge look, vibrant labels, and a
-/// solid fill when the user has asked for reduced transparency.
+/// Translucent header or footer the content scrolls beneath.
 @MainActor
 public final class MaterialBar: NSVisualEffectView {
 
@@ -15,18 +10,15 @@ public final class MaterialBar: NSVisualEffectView {
     private let stack = NSStackView()
     private var stackTrailing: NSLayoutConstraint!
 
-    /// Known after `install`: the measured height, which is also the inset
-    /// pushed into the scroll views so the first row starts below the bar.
+    /// Set by `install`; also the inset pushed into the scroll views.
     public private(set) var barHeight: CGFloat = 0
 
-    /// `dark` pins the bar to the dark appearance, for content whose own
-    /// canvas is black in every appearance (NFO art, video). Nothing else.
+    /// `dark` is for content whose canvas is black in every appearance.
     public init(edge: Edge = .top, dark: Bool = false) {
         self.edge = edge
         super.init(frame: .zero)
         material = .headerView
-        // Blurs the content scrolling underneath; behind-window blending is
-        // unreliable in a remote view service anyway.
+        // Behind-window blending is unreliable in a remote view service.
         blendingMode = .withinWindow
         if dark { appearance = NSAppearance(named: .darkAqua) }
         translatesAutoresizingMaskIntoConstraints = false
@@ -49,7 +41,6 @@ public final class MaterialBar: NSVisualEffectView {
     @available(*, unavailable)
     public required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// The usual case: one summary line over one scroll view.
     public static func header(_ summary: String) -> MaterialBar {
         let bar = MaterialBar()
         bar.addSummary(summary)
@@ -58,19 +49,18 @@ public final class MaterialBar: NSVisualEffectView {
 
     // MARK: Lines
 
-    /// The file's own name for itself: a book's title, a torrent's name.
     @discardableResult
     public func addTitle(_ text: String) -> NSTextField {
         add(text, font: Human.font(.headline, weight: .semibold), color: .labelColor)
     }
 
-    /// The one-line description every group has: `Swift  ·  12,345 lines`.
+    /// e.g. `Swift  ·  12,345 lines`.
     @discardableResult
     public func addSummary(_ text: String) -> NSTextField {
         add(text, font: Human.digits(.subheadline), color: .labelColor)
     }
 
-    /// A further fact. `selectable` for things people copy — hashes, links.
+    /// `selectable` for things people copy, like hashes and links.
     @discardableResult
     public func addDetail(_ text: String, monospaced: Bool = false, selectable: Bool = false,
                           truncation: NSLineBreakMode = .byTruncatingTail) -> NSTextField {
@@ -105,8 +95,7 @@ public final class MaterialBar: NSVisualEffectView {
         return field
     }
 
-    /// A view at the trailing edge (a cover), vertically centred. The lines
-    /// give up the width it takes.
+    /// Trailing-edge view such as a cover.
     public func addAccessory(_ view: NSView) {
         view.translatesAutoresizingMaskIntoConstraints = false
         addSubview(view)
@@ -119,8 +108,7 @@ public final class MaterialBar: NSVisualEffectView {
         ])
     }
 
-    /// What kind of container this is, in the accessory's place, for files
-    /// that have no cover of their own.
+    /// Accessory for files without a cover.
     public func addSymbol(_ name: String) {
         guard let image = Design.symbol(name, size: Design.Space.l) else { return }
         let view = NSImageView(image: image)
@@ -130,15 +118,9 @@ public final class MaterialBar: NSVisualEffectView {
 
     // MARK: Layout
 
-    /// Pins the bar along its edge of `container` and `content` edge to edge
-    /// beneath it, then insets every scroll view given so the rows begin
-    /// beyond the bar and only pass under it when scrolled.
-    ///
-    /// `content` is the view that fills the container — the scroll view
-    /// itself in the simple case, a split view holding two of them for a
-    /// book. Insets accumulate, so a header and a footer can share a scroll
-    /// view. Content already in `container` was placed by its caller (a
-    /// second bar) and is left alone.
+    /// Insets the scroll views so rows start beyond the bar. Insets accumulate,
+    /// so a header and footer can share a scroll view; `content` already in
+    /// `container` is left where its caller put it.
     public func install(over scrollViews: [NSScrollView], content: NSView, in container: NSView) {
         if content.superview !== container { content.pinEdges(to: container) }
         container.addSubview(self)
@@ -153,8 +135,7 @@ public final class MaterialBar: NSVisualEffectView {
         }
         NSLayoutConstraint.activate(constraints)
 
-        // Measure once the lines are in. The bar's height is fixed from here
-        // on, which is what lets the inset be set before the first layout.
+        // Fixed height, so the inset can be set before the first layout.
         layoutSubtreeIfNeeded()
         barHeight = ceil(fittingSize.height)
         heightAnchor.constraint(equalToConstant: barHeight).isActive = true
@@ -169,8 +150,7 @@ public final class MaterialBar: NSVisualEffectView {
             scroll.contentInsets = insets
             scroll.scrollerInsets = insets
             if edge == .top {
-                // A fresh clip view sits at the document's origin, which is
-                // now under the bar; start it scrolled up by the inset.
+                // A fresh clip view sits at the origin, now under the bar.
                 scroll.contentView.scroll(to: NSPoint(x: 0, y: -insets.top))
                 scroll.reflectScrolledClipView(scroll.contentView)
             }

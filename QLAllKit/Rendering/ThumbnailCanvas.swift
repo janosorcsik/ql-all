@@ -4,52 +4,34 @@ import Foundation
 
 /// CoreText drawing helpers for thumbnail generation.
 ///
-/// Everything here is deliberately AppKit-free and `Sendable`. Thumbnail
-/// extensions run in a short-lived, sandboxed XPC process with a tight time
-/// budget, off the main thread — `NSFont`, `NSAttributedString` and any AppKit
-/// layout path are off limits. CoreText is thread-safe and fast enough to render
-/// a full screen of monospaced text in well under a millisecond.
+/// AppKit-free on purpose: thumbnail extensions render off the main thread,
+/// where `NSFont` and AppKit layout are off limits.
 public enum ThumbnailCanvas {
 
-    /// A block of monospaced lines measured for a fixed-width grid.
     public struct MonospaceLayout: Sendable {
-        /// The lines to draw, already trimmed to `columns`.
+        /// Already trimmed to `columns`.
         public let lines: [String]
-        /// The widest line in characters — the grid width the art was authored
-        /// for, up to `maximumColumns`.
         public let columns: Int
         /// Width of one character cell on the canvas.
         public let advance: CGFloat
-        /// Height of one character cell (baseline to baseline) on the canvas.
+        /// Baseline-to-baseline height on the canvas.
         public let lineHeight: CGFloat
-        /// The grid drawn at the theme's native size, ready to be scaled into
-        /// the tile. `nil` when the bitmap could not be made.
+        /// The grid drawn at the theme's native size, ready to be scaled into the tile.
         public let raster: CGImage?
     }
 
-    /// Widest and tallest grid a thumbnail keeps. Art is authored for 80
-    /// columns and the widest ANSI canvases for 160; past that a cell is under
-    /// two pixels on any tile. Both numbers come from the file, and the raster
-    /// is one glyph cell per character, so without the cap a single long line
-    /// in a few kilobytes of text asks for gigabytes of bitmap.
+    /// Both dimensions come from the file and the raster is one cell per
+    /// character, so without a cap one long line asks for gigabytes of bitmap.
     public static let maximumColumns = 200
     public static let maximumRows = 300
 
-    /// Default padding around the art, and the size short art stops growing at.
     public static let margin: CGFloat = 4
     public static let largestFontSize: CGFloat = 14
 
     /// The context size that exactly fits `rows` × `columns` of monospaced text.
     ///
-    /// Quick Look hands us a *maximum* size, not a target. Deriving the height from
-    /// the real grid — rather than guessing an aspect ratio up front — is what stops
-    /// short art from leaving a dead band at the bottom of the thumbnail, and stops
-    /// tall art from being letterboxed.
-    ///
-    /// The width is always taken in full: ASCII art is authored for a fixed column
-    /// count, so filling the width is what keeps it legible. The height then follows
-    /// and is capped at the maximum, which crops the art rather than shrinking it
-    /// further — below roughly 5 pt, box-drawing glyphs stop resolving at all.
+    /// Quick Look gives a maximum size, not a target; deriving the height from
+    /// the real grid avoids dead bands under short art and letterboxing tall art.
     public static func fittingSize(
         columns: Int,
         rows: Int,
@@ -72,8 +54,7 @@ public enum ThumbnailCanvas {
         var lineHeight = metrics.lineHeightRatio * fontSize
         var needed = CGFloat(rows) * lineHeight + inset * 2
 
-        // Poster-sized art (a whole 80 x 250 NFO is common) is shown whole, not
-        // as its top: shrink to the height and let the tile get narrower.
+        // Tall art is shown whole: shrink to the height and let the tile narrow.
         var canvasWidth = width
         if showsWholeHeight, needed > maximumSize.height {
             let fitted = max((maximumSize.height - inset * 2) / (metrics.lineHeightRatio * CGFloat(rows)), 0.1)
@@ -85,28 +66,14 @@ public enum ThumbnailCanvas {
             }
         }
 
-        // Never collapse to a sliver: a handful of lines still deserves a thumbnail
-        // with enough presence to read as an icon.
+        // Never collapse to a sliver.
         let floor = maximumSize.height * 0.30
         let height = min(max(needed, floor), maximumSize.height)
         return CGSize(width: max(canvasWidth, 16).rounded(), height: height.rounded())
     }
 
-    /// Fits a block of monospaced text into `size`.
-    ///
-    /// ASCII art is authored for a fixed column count (classically 80). Scaling to
-    /// the *width* is what keeps the art recognisable; the height then follows, and
-    /// we simply take as many lines as fit. Cropping is preferable to shrinking
-    /// further, because at small point sizes box-drawing glyphs turn to mush.
-    ///
-    /// - Parameters:
-    ///   - lines: Source lines, longest-first is not required.
-    ///   - size: The context size in points (already device-scaled by the caller).
-    ///   - theme: Supplies the font family.
-    ///   - inset: Padding on each side, in points.
-    ///   - maximumFontSize: Upper clamp so short art does not become comically large.
-    ///   - scale: Pixels per point of the tile, so the art can be brought to its
-    ///     final pixel size here rather than while drawing.
+    /// Fits a block of monospaced text into `size`, scaling to the width.
+    /// `scale` is pixels per point, so the raster is downscaled here, not while drawing.
     public static func layoutMonospace(
         lines: [String],
         in size: CGSize,
@@ -123,10 +90,8 @@ public enum ThumbnailCanvas {
 
         let metrics = Metrics(theme: theme)
 
-        // Point size at which `columns` characters exactly fill the usable width.
         var fontSize = usableWidth / (metrics.advanceRatio * CGFloat(columns))
         fontSize = min(fontSize, maximumFontSize)
-        // Tall art is shrunk to show it whole rather than cropped to its top.
         let rowCount = CGFloat(min(max(lines.count, 1), maximumRows))
         if showsWholeHeight {
             fontSize = min(fontSize, usableHeight / (metrics.lineHeightRatio * rowCount))
@@ -138,9 +103,7 @@ public enum ThumbnailCanvas {
         let lineHeight = metrics.lineHeightRatio * fontSize
 
         let fittingLines = min(max(Int(usableHeight / max(lineHeight, 0.01)), 1), maximumRows)
-        // Wider lines are cropped, the same way taller art is.
         let visible = lines.prefix(fittingLines).map { String($0.prefix(columns)) }
-        // Rasterised here, with the layout, so that drawing only paints.
         let native = renderNative(lines: visible, columns: columns, theme: theme)
         let pixelWidth = Int((advance * CGFloat(columns) * scale).rounded())
         let pixelHeight = Int((lineHeight * CGFloat(visible.count) * scale).rounded())
@@ -153,13 +116,8 @@ public enum ThumbnailCanvas {
         )
     }
 
-    /// `image` reduced to `width` × `height` pixels, averaged in linear light.
-    /// `nil` when that would not shrink it.
-    ///
-    /// Shade glyphs (░▒▓) are dither patterns of full-brightness pixels. Scaled
-    /// in an 8-bit sRGB context the pattern is averaged on gamma-encoded values:
-    /// a half-lit dither of 0xD8 comes out as 108 where the eye sees 158, so the
-    /// icon was visibly darker than the preview it opens into.
+    /// Downscales in linear light; `nil` when that would not shrink it.
+    /// Averaging shade-glyph dithers (░▒▓) in gamma-encoded sRGB darkens them.
     private static func downscaled(_ image: CGImage, width: Int, height: Int) -> CGImage? {
         guard width > 0, height > 0, width < image.width,
               let linear = CGColorSpace(name: CGColorSpace.linearSRGB),
@@ -173,14 +131,8 @@ public enum ThumbnailCanvas {
         return context.makeImage()
     }
 
-    /// Draws a monospaced layout into `context`.
-    ///
-    /// The art was rendered once at the theme's native size (where a cell is a
-    /// whole number of pixels, e.g. 8×16 for the VGA face) and scaled down to
-    /// the target rectangle's pixel size by the layout. Drawing glyphs directly at a fractional
-    /// thumbnail size put cell edges between pixels, and antialiasing left a
-    /// faint grid of seams between block glyphs; downscaling a seamless bitmap
-    /// averages pixels instead, so block and box-drawing art stays solid.
+    /// Draws the pre-rendered raster. Glyphs drawn at fractional sizes leave
+    /// antialiasing seams between block characters; a downscaled bitmap does not.
     public static func drawMonospace(
         _ layout: MonospaceLayout,
         in context: CGContext,
@@ -189,7 +141,6 @@ public enum ThumbnailCanvas {
     ) {
         let blockWidth = layout.advance * CGFloat(layout.columns)
         let blockHeight = layout.lineHeight * CGFloat(layout.lines.count)
-        // Centre the block horizontally when the art is narrower than the canvas.
         let target = CGRect(x: max(inset, (size.width - blockWidth) / 2),
                             y: size.height - inset - blockHeight,
                             width: blockWidth, height: blockHeight)
@@ -201,10 +152,8 @@ public enum ThumbnailCanvas {
         context.draw(image, in: target)
     }
 
-    /// The lines drawn at `theme.monospaceSize`, one pixel per point, glyph by
-    /// glyph on an exact grid. Positioning each character explicitly rather than
-    /// letting CoreText shape a run guarantees a perfect cell grid, so box-drawing
-    /// and block glyphs tile seamlessly.
+    /// Glyphs are positioned on an exact grid rather than shaped as a run, so
+    /// box-drawing and block glyphs tile seamlessly.
     private static func renderNative(lines: [String], columns: Int, theme: Theme) -> CGImage? {
         let metrics = Metrics(theme: theme)
         let fontSize = theme.monospaceSize
@@ -234,7 +183,6 @@ public enum ThumbnailCanvas {
         context.textMatrix = .identity
 
         for (index, line) in lines.enumerated() where !line.isEmpty {
-            // CoreGraphics origin is bottom-left; line 0 goes at the top.
             let baselineY = size.height - CGFloat(index) * lineHeight - ascent
             draw(line: line, font: font, at: CGPoint(x: 0, y: baselineY),
                  advance: advance, in: context)
@@ -242,7 +190,6 @@ public enum ThumbnailCanvas {
         return context.makeImage()
     }
 
-    /// Fills the whole context with the theme background.
     public static func fillBackground(_ context: CGContext, size: CGSize, theme: Theme) {
         context.setFillColor(theme.background.cgColor)
         context.fill(CGRect(origin: .zero, size: size))
@@ -250,17 +197,10 @@ public enum ThumbnailCanvas {
 
     /// Makes `logicalSize` cover the context's full pixel extent.
     ///
-    /// `QLThumbnailReply(contextSize:)` is documented as taking points, with the
-    /// backing bitmap being `contextSize * request.scale` pixels and the CTM scaled
-    /// to match. In practice on macOS 26 the bitmap *is* scaled but the CTM is left
-    /// at identity, so drawing in points fills only the bottom-left `1/scale` of
-    /// each axis — at `@2x` exactly a quarter of the tile, anchored bottom-left
-    /// because CoreGraphics' origin is bottom-left.
-    ///
-    /// Rather than hard-coding either behaviour, derive the correction from the
-    /// context itself: compare the device pixels per logical unit we need against
-    /// the scale the CTM already applies. That is a no-op if Apple ever ships the
-    /// documented behaviour, and it also gives us the full resolution of the tile.
+    /// On macOS 26 `QLThumbnailReply(contextSize:)` scales the bitmap but leaves
+    /// the CTM at identity, so drawing in points fills only the bottom-left
+    /// quarter at @2x. The correction is derived from the context, so it is a
+    /// no-op if Apple ships the documented behaviour.
     ///
     /// - Returns: The factor that was applied (1 when nothing was needed).
     @discardableResult
@@ -283,10 +223,6 @@ public enum ThumbnailCanvas {
     // MARK: - Private
 
     /// Font metrics normalised to a 1 pt em, so they can be scaled linearly.
-    ///
-    /// A monospaced face's advance is exactly proportional to point size, so one
-    /// measurement at a large reference size is both cheaper and more accurate than
-    /// re-measuring per candidate size.
     private struct Metrics {
         let advanceRatio: CGFloat
         let lineHeightRatio: CGFloat
@@ -300,7 +236,6 @@ public enum ThumbnailCanvas {
         }
     }
 
-    /// Draws one line placing every character on a fixed pitch.
     private static func draw(
         line: String,
         font: CTFont,
@@ -317,8 +252,7 @@ public enum ThumbnailCanvas {
         for character in line {
             defer { column += 1 }
             if character == " " { continue }
-            // A character may need more than one UTF-16 unit; box-drawing does not,
-            // but be safe and skip anything the font cannot represent.
+            // Skip anything the font cannot represent.
             let utf16 = Array(String(character).utf16)
             var buffer = [CGGlyph](repeating: 0, count: utf16.count)
             let ok = CTFontGetGlyphsForCharacters(font, utf16, &buffer, utf16.count)
@@ -331,10 +265,7 @@ public enum ThumbnailCanvas {
         CTFontDrawGlyphs(font, glyphs, positions, glyphs.count, context)
     }
 
-    /// The advance width of a representative character.
-    ///
-    /// `CTFontGetAdvancesForGlyphs` on "M" is reliable for monospaced faces and
-    /// avoids depending on a font-wide metric that some fonts report loosely.
+    /// Measures "M": some fonts report the font-wide metric loosely.
     private static func monospaceAdvance(of font: CTFont) -> CGFloat {
         var glyph = CGGlyph(0)
         var character: UniChar = 0x4D  // "M"

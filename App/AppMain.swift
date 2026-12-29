@@ -1,13 +1,8 @@
 import QLAllKit
 import SwiftUI
 
-/// The host application exists for three reasons, none of which is being an app:
-///
-/// 1. It is the bundle LaunchServices reads `UTExportedTypeDeclarations` from.
-/// 2. It carries the Quick Look extensions in `Contents/PlugIns`.
-/// 3. Launching it once registers those extensions with `pluginkit`.
-///
-/// So the UI is deliberately a status board, not a document app.
+/// Exists to carry the UTI declarations and the extensions; launching it once
+/// registers them with `pluginkit`.
 @main
 struct QLAllApp: App {
     var body: some Scene {
@@ -32,9 +27,7 @@ private struct StatusView: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 8) {
-                // A list of what is bundled, not a status: a sandboxed app
-                // cannot ask pluginkit which extensions are enabled, and a
-                // green tick for a disabled one would be a lie.
+                // Not a status: a sandboxed app cannot ask pluginkit what is enabled.
                 ForEach(PreviewGroup.allCases, id: \.self) { group in
                     HStack(spacing: 8) {
                         Image(systemName: group.symbol)
