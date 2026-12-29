@@ -5,29 +5,28 @@ import AppKit
 public final class NFOPreviewRenderer: PreviewRenderer {
 
     private let theme = Theme.asciiArt
+    /// What a Quick Look panel will actually take.
+    private static let smallest = CGSize(width: 480, height: 320)
+    private static let largest = CGSize(width: 1400, height: 1000)
 
     public init() {}
 
     public func prepare(url: URL) async throws -> PreviewContent {
         let document = try await parseOffMain { try NFODocument(url: url) }
 
-        let attributed = MonospaceText.attributed(lines: document.lines, theme: theme)
-        // No wrapping: ASCII art has hard columns, and a wrapped line destroys it.
-        let scroll = MonospaceTextView(attributedText: attributed, theme: theme, wraps: false)
+        let text = ReaderTextView(measure: .unwrapped, background: theme.background)
+        text.scrollView.scrollerKnobStyle = .light
+        text.smoothsFonts = false
+        text.setText(MonospaceText.attributed(lines: document.lines, theme: theme))
 
-        // The same bar every other group has. The canvas is black in every
-        // appearance — it is the artwork's own palette — so the bar is pinned
-        // to the dark appearance too, rather than turning into a light strip
-        // over black art when the Mac is in light mode.
         let view = ThemedBackgroundView(background: theme.background)
-        let bar = MaterialBar(theme: theme)
-        bar.appearance = NSAppearance(named: .darkAqua)
+        let bar = MaterialBar(dark: true)
         bar.addSummary(Self.summary(for: document))
         if let sauce = document.sauce, let credit = Self.credit(for: sauce) { bar.addDetail(credit) }
-        bar.install(over: scroll, in: view)
+        bar.install(over: text.scrollView, in: view)
 
         var size = Self.size(for: document, theme: theme)
-        size.height = min(size.height + bar.barHeight, 1000)
+        size.height = min(size.height + bar.barHeight, Self.largest.height)
         return PreviewContent(view: view, preferredSize: size)
     }
 
@@ -50,7 +49,7 @@ public final class NFOPreviewRenderer: PreviewRenderer {
         var line = parts.joined(separator: " ")
         if let date = sauce.date, date.count == 8 {
             let iso = "\(date.prefix(4))-\(date.dropFirst(4).prefix(2))-\(date.dropFirst(6).prefix(2))"
-            line = line.isEmpty ? iso : "\(line)  ·  \(iso)"
+            line = Human.fields([line, iso])
         }
         return line.isEmpty ? nil : line
     }
@@ -58,15 +57,11 @@ public final class NFOPreviewRenderer: PreviewRenderer {
     /// Sizes the panel so the art fits without horizontal scrolling when possible.
     private static func size(for document: NFODocument, theme: Theme) -> CGSize {
         let font = theme.nsFont()
-        let advance = font.maximumAdvancement.width
-        let lineHeight = (font.ascender - font.descender + font.leading).rounded(.up)
-        let inset: CGFloat = 24  // textContainerInset on both sides
+        let margins = Design.Margin.page * 2
+        let width = CGFloat(max(document.columns, 40)) * font.maximumAdvancement.width + margins
+        let height = CGFloat(document.lines.count) * Design.lineHeight(of: font) + margins
 
-        let width = CGFloat(max(document.columns, 40)) * advance + inset + 16
-        let height = CGFloat(document.lines.count) * lineHeight + inset
-
-        // Clamp to something a Quick Look panel will actually accept.
-        return CGSize(width: min(max(width, 480), 1400),
-                      height: min(max(height, 320), 1000))
+        return CGSize(width: min(max(width, smallest.width), largest.width),
+                      height: min(max(height, smallest.height), largest.height))
     }
 }

@@ -1,96 +1,55 @@
-//
-//  TabularPreviewRenderer.swift
-//  QLAllKit
-//
-//  Renders a `TabularDocument` as a table with one column per field.
-//
-//  Reuses the layout shape of `SubtitlePreviewRenderer` (summary line above a
-//  view-based `NSTableView`) for the same reason it works there: a table only
-//  builds the rows currently on screen, so a 50,000-row CSV costs the same as
-//  a ten-row one.
-//
-
 import AppKit
 
-/// Header line plus the scrolling table. Instantiated directly by
-/// `CodePreviewRenderer` — CSV/TSV routing lives there, not in its own
-/// extension.
+/// A CSV or TSV file as a table, one column per field. Numbers align right
+/// on monospaced digits so their places line up.
 @MainActor
 final class TabularTableView: ThemedBackgroundView {
     private let document: TabularDocument
-    private let theme: Theme
     private let table = NSTableView()
+    private let digits = Human.digits(.body)
+    private let body = Human.font(.body)
 
     init(document: TabularDocument, theme: Theme) {
         self.document = document
-        self.theme = theme
         super.init(background: theme.background)
 
-        MaterialBar.header(document.summary, theme: theme).install(over: makeTable(), in: self)
+        table.applyListStyle(background: theme.background)
+        table.gridStyleMask = [.solidVerticalGridLineMask]
+        table.allowsMultipleSelection = true
+        table.dataSource = self
+        table.delegate = self
+        // A header only when the file has one: placeholder names in a header
+        // bar would read as data.
+        table.headerView = document.hasHeader ? NSTableHeaderView() : nil
+
+        for (index, name) in document.columns.enumerated() {
+            let column = NSTableColumn(identifier: .init("\(index)"))
+            column.title = name
+            column.width = Self.width(for: index, name: name, document: document)
+            column.minWidth = Design.Space.xxl
+            column.resizingMask = .userResizingMask
+            table.addTableColumn(column)
+        }
+        table.tableColumns.last?.resizingMask = [.userResizingMask, .autoresizingMask]
+
+        let scroll = table.embed(in: self, background: theme.background, horizontal: true)
+        MaterialBar.header(document.summary).install(over: scroll, in: self)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    private func makeTable() -> NSScrollView {
-        table.dataSource = self
-        table.delegate = self
-        table.style = .plain
-        table.rowSizeStyle = .custom
-        table.usesAlternatingRowBackgroundColors = true
-        table.gridStyleMask = [.solidVerticalGridLineMask]
-        table.backgroundColor = theme.background.nsColor
-        table.selectionHighlightStyle = .regular
-        table.allowsMultipleSelection = true
-        table.intercellSpacing = NSSize(width: 12, height: 4)
-
-        // A real header row only when the file actually has one — showing
-        // the "1, 2, 3…" placeholders in a header bar would look like data
-        // the reader is supposed to trust.
-        table.headerView = document.hasHeader ? NSTableHeaderView() : nil
-
-        for (index, name) in document.columns.enumerated() {
-            let column = NSTableColumn(identifier: .init("col-\(index)"))
-            column.title = name
-            column.width = Self.width(for: index, name: name, document: document)
-            column.minWidth = 60
-            column.resizingMask = .userResizingMask
-            table.addTableColumn(column)
-        }
-        if let last = table.tableColumns.last {
-            last.resizingMask = [.userResizingMask, .autoresizingMask]
-        }
-
-        let scroll = NSScrollView()
-        scroll.documentView = table
-        scroll.hasVerticalScroller = true
-        scroll.hasHorizontalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.drawsBackground = true
-        scroll.backgroundColor = theme.background.nsColor
-        return scroll
-    }
-
-    /// A rough content-driven width so a short "yes/no" column does not eat
-    /// the same real estate as a free-text description column.
+    /// Roughly as wide as the longest of the first rows, so a yes/no column
+    /// does not take the room of a description.
     private static func width(for index: Int, name: String, document: TabularDocument) -> CGFloat {
-        let sampleCount = min(document.rows.count, 50)
         var longest = name.count
-        for row in document.rows.prefix(sampleCount) where index < row.cells.count {
+        for row in document.rows.prefix(50) where index < row.cells.count {
             longest = max(longest, row.cells[index].count)
         }
-        let width = CGFloat(longest) * 7.5 + 24
-        return min(max(width, 70), 320)
-    }
-
-    private func cell(_ text: String, alignment: NSTextAlignment) -> NSView {
-        let field = NSTextField(labelWithString: text)
-        field.font = Human.font(.body)
-        field.textColor = theme.foreground.nsColor
-        field.alignment = alignment
-        field.lineBreakMode = .byTruncatingTail
-        field.cell?.usesSingleLineMode = true
-        return field
+        // About one 8pt advance per character, plus the cell's own margins;
+        // never wider than half a reading column.
+        return min(max(CGFloat(longest) * Design.Space.xs + Design.Space.l, Design.Space.xxl),
+                   Design.readingWidth / 2)
     }
 }
 
@@ -100,17 +59,14 @@ extension TabularTableView: NSTableViewDataSource {
 
 extension TabularTableView: NSTableViewDelegate {
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard let tableColumn, row < document.rows.count else { return nil }
-        let raw = tableColumn.identifier.rawValue
-        guard raw.hasPrefix("col-"), let index = Int(raw.dropFirst(4)) else { return nil }
-
+        guard let tableColumn, row < document.rows.count,
+              let index = Int(tableColumn.identifier.rawValue) else { return nil }
         let cells = document.rows[row].cells
         guard index < cells.count else { return nil }
         let text = cells[index]
-        let looksNumeric = !text.isEmpty
-            && Double(text.trimmingCharacters(in: .whitespaces)) != nil
-        return cell(text, alignment: looksNumeric ? .right : .left)
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        // Double() also takes "nan", "inf" and hex; a number here is digits.
+        let numeric = Double(trimmed)?.isFinite == true && trimmed.allSatisfy { "0123456789.,-+eE".contains($0) }
+        return table.listCell(tableColumn, text, font: numeric ? digits : body, alignment: numeric ? .right : .left)
     }
-
-    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat { 22 }
 }

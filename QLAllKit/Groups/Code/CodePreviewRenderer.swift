@@ -1,23 +1,7 @@
-//
-//  CodePreviewRenderer.swift
-//  QLAllKit
-//
-//  Renders source into a monospaced NSTextView with a line-number gutter.
-//
-//  There is deliberately no thumbnail counterpart. Shrunk to a Finder icon a
-//  page of code is a grey smear that says nothing the filename did not already
-//  say, so the Code group is preview-only.
-//
-
 import AppKit
 import Foundation
 
-/// Token colours. Kept separate from `Theme` because only this group needs
-/// them, and a nine-field palette on the shared theme would be dead weight
-/// everywhere else.
-///
-/// Every colour is a light/dark pair resolved at draw time, so a panel that
-/// changes appearance re-colours itself without re-attributing the text.
+/// Token colours: light/dark pairs resolved at draw time.
 struct CodePalette {
     let keyword: NSColor
     let type: NSColor
@@ -41,16 +25,15 @@ struct CodePalette {
 
     /// Log timestamps: teal, distinct from every severity colour so the time
     /// column and the trouble column never blur together.
-    static let timestamp = pair(light: 0x0B7285, dark: 0x59CCC7)
+    static let timestamp = NSColor.systemTeal
 
-    /// Log severities. Bright enough to find by scanning, not so bright the
-    /// page becomes a christmas tree.
-    static let fatal = pair(light: 0xC0392B, dark: 0xFF4D59)
-    static let error = pair(light: 0xD32F2F, dark: 0xFF6B6B)
-    static let warning = pair(light: 0xB26A00, dark: 0xFAC959)
-    static let info = pair(light: 0x1565C0, dark: 0x73BFFC)
-    static let debug = pair(light: 0x6E6E73, dark: 0x999EA6)
-    static let trace = pair(light: 0x8E8E93, dark: 0x7A8087)
+    /// Log severities, in the colours the system uses for the same meanings.
+    static let fatal = NSColor.systemRed
+    static let error = NSColor.systemRed
+    static let warning = NSColor.systemOrange
+    static let info = NSColor.systemBlue
+    static let debug = NSColor.secondaryLabelColor
+    static let trace = NSColor.tertiaryLabelColor
 
     private static func pair(light: UInt32, dark: UInt32) -> NSColor {
         Theme.Color(light: light, dark: dark).nsColor
@@ -67,7 +50,7 @@ struct CodePalette {
         }
     }
 
-    func color(for kind: TokenKind) -> NSColor? {
+    func color(for kind: TokenKind) -> NSColor {
         switch kind {
         case .keyword: return keyword
         case .type: return type
@@ -76,7 +59,6 @@ struct CodePalette {
         case .comment: return comment
         case .preprocessor: return preprocessor
         case .special: return special
-        case .plain, .punctuation, .identifier: return nil
         }
     }
 }
@@ -147,16 +129,31 @@ public final class CodePreviewRenderer: PreviewRenderer {
 
 @MainActor
 final class CodeReaderView: ThemedBackgroundView {
-    private let theme: Theme
-    private let textView = NSTextView()
-    private let scroll = NSScrollView()
 
     init(document: CodeDocument, highlight: CodeHighlight, theme: Theme) {
-        self.theme = theme
         super.init(background: theme.background)
 
-        configureTextView(document: document, highlight: highlight)
-        MaterialBar.header(Self.headerText(for: document), theme: theme).install(over: scroll, in: self)
+        let signposter = QLAllLog.signposter(.code)
+        let attributes = signposter.beginInterval("attributes")
+        let attributed = CodeAttributedBuilder.build(document, highlight: highlight, theme: theme)
+        signposter.endInterval("attributes", attributes)
+
+        // Code does not wrap: a wrapped line breaks the match between rows and
+        // line numbers. Prose and minified one-liners do.
+        let wraps = document.isPlainProse || document.wrapsLongLines
+        let text = ReaderTextView(measure: wraps ? .page : .unwrapped,
+                                  background: theme.background,
+                                  inset: NSSize(width: Design.Margin.chrome, height: Design.Margin.chrome))
+        let install = signposter.beginInterval("text view")
+        text.setText(attributed)
+        signposter.endInterval("text view", install)
+
+        let scroll = text.scrollView
+        scroll.verticalRulerView = LineNumberGutter(scrollView: scroll, theme: theme)
+        scroll.hasVerticalRuler = true
+        scroll.rulersVisible = true
+
+        MaterialBar.header(Self.headerText(for: document)).install(over: scroll, in: self)
     }
 
     @available(*, unavailable)
@@ -168,82 +165,11 @@ final class CodeReaderView: ThemedBackgroundView {
             parts.append(Human.encodingName(document.encoding))
         }
         if document.isTruncated {
-            // Say which end was kept, because for a log it is the tail and for
-            // source it is the head, and that changes how the reader reads it.
+            // A log keeps its tail, source its head; say which.
             let window = Human.bytes(CodeDocument.windowBytes)
             parts.append(document.isLogMode ? "showing the last \(window)" : "showing the first \(window)")
         }
         return Human.fields(parts)
-    }
-
-    private func configureTextView(document: CodeDocument, highlight: CodeHighlight) {
-        let signposter = QLAllLog.signposter(.code)
-        let attributes = signposter.beginInterval("attributes")
-        let attributed = CodeAttributedBuilder.build(document, highlight: highlight, theme: theme)
-        signposter.endInterval("attributes", attributes)
-
-        // Do NOT set translatesAutoresizingMaskIntoConstraints = false here. An
-        // NSScrollView's document view sizes itself: NSTextView calls
-        // setFrameSize on itself as the layout manager produces lines, and
-        // NSClipView never synthesises constraints for it. With the flag off the
-        // Auto Layout engine owns the frame, finds no constraint mentioning the
-        // text view, and fights the self-sizing on every pass.
-        // `autoresizingMask = []` below is the correct pairing for a
-        // non-wrapping document view.
-        textView.isEditable = false
-        textView.isSelectable = true
-        // isRichText must stay true: setting it to false makes NSTextView strip
-        // every attribute from the storage, which erased all syntax colouring.
-        textView.drawsBackground = true
-        textView.backgroundColor = theme.background.nsColor
-        textView.textContainerInset = NSSize(width: 12, height: 12)
-        textView.isAutomaticLinkDetectionEnabled = false
-        textView.isAutomaticQuoteSubstitutionEnabled = false
-        textView.usesFindBar = false
-
-        // Code does not wrap: a wrapped line breaks the correspondence between
-        // screen rows and line numbers, and misaligns everything that was laid
-        // out with spaces. Horizontal scrolling is the lesser evil. Prose —
-        // a README with no extension, a `.txt` of paragraphs — is the
-        // opposite case: nobody wants to scroll sideways through a sentence.
-        // Nor through a minified bundle, which TextKit would also redraw
-        // whole, one line half a megabyte long, on every scroll step.
-        let wraps = document.isPlainProse || document.wrapsLongLines
-        textView.isHorizontallyResizable = !wraps
-        textView.isVerticallyResizable = true
-        textView.minSize = NSSize(width: 0, height: 0)
-        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude,
-                                  height: CGFloat.greatestFiniteMagnitude)
-        textView.autoresizingMask = wraps ? [.width] : []
-        textView.textContainer?.widthTracksTextView = wraps
-        textView.textContainer?.lineFragmentPadding = 0
-        textView.textContainer?.containerSize = NSSize(
-            width: wraps ? 0 : CGFloat.greatestFiniteMagnitude,
-            height: CGFloat.greatestFiniteMagnitude
-        )
-        textView.layoutManager?.allowsNonContiguousLayout = true
-
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.hasVerticalScroller = true
-        scroll.hasHorizontalScroller = !wraps
-        scroll.autohidesScrollers = true
-        scroll.drawsBackground = true
-        scroll.backgroundColor = theme.background.nsColor
-        // Before the text: outside the flipped clip view the text view grows
-        // downwards and the preview would open on the last page.
-        scroll.documentView = textView
-
-        let install = signposter.beginInterval("text view")
-        textView.textStorage?.setAttributedString(attributed)
-        signposter.endInterval("text view", install)
-
-        // The gutter is an NSRulerView so that AppKit keeps it in sync with
-        // scrolling for free; drawing line numbers into the text view itself
-        // would mean re-laying them out on every scroll event.
-        let gutter = LineNumberGutter(scrollView: scroll, theme: theme)
-        scroll.verticalRulerView = gutter
-        scroll.hasVerticalRuler = true
-        scroll.rulersVisible = true
     }
 }
 
@@ -278,17 +204,15 @@ final class LineNumberGutter: NSRulerView {
 
     init(scrollView: NSScrollView, theme: Theme) {
         self.theme = theme
-        self.font = NSFont.monospacedSystemFont(ofSize: 13,
-                                                weight: .regular)
+        self.font = Design.mono(Design.TypeSize.ui)
         super.init(scrollView: scrollView, orientation: .verticalRuler)
         clientView = scrollView.documentView
-        // Wide enough for the last line number: a fixed 48 pt clipped six
-        // digits. The text is installed before the gutter is created.
-        var thickness: CGFloat = 48
+        // Wide enough for the last line number; the text is already installed.
+        var thickness = Design.Space.xxl
         if let text = (clientView as? NSTextView)?.textStorage?.mutableString {
             ensureLineIndex(text)
             let widest = String(repeating: "8", count: String(lineStarts.count).count) as NSString
-            thickness = max(thickness, (widest.size(withAttributes: [.font: font]).width + 20).rounded(.up))
+            thickness = max(thickness, (widest.size(withAttributes: [.font: font]).width + Design.Space.m + Design.Space.xs).rounded(.up))
         }
         ruleThickness = thickness
     }
@@ -345,7 +269,7 @@ final class LineNumberGutter: NSRulerView {
 
         let attributes: [NSAttributedString.Key: Any] = [
             .font: font,
-            .foregroundColor: theme.secondary.withAlpha(0.55).nsColor
+            .foregroundColor: NSColor.tertiaryLabelColor
         ]
 
         // Walk only the glyphs actually on screen. On a 20k line file this is
@@ -372,7 +296,7 @@ final class LineNumberGutter: NSRulerView {
             let label = "\(lineNumber)" as NSString
             let size = label.size(withAttributes: attributes)
             let y = relativePoint.y + inset + fragment.minY + (fragment.height - size.height) / 2
-            label.draw(at: NSPoint(x: ruleThickness - size.width - 8, y: y),
+            label.draw(at: NSPoint(x: ruleThickness - size.width - Design.Space.xs, y: y),
                        withAttributes: attributes)
 
             lineNumber += 1

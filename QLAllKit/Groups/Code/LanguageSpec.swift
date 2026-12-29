@@ -24,15 +24,12 @@ import Foundation
 
 /// One token class. The renderer maps these onto colours.
 public enum TokenKind: Sendable {
-    case plain
     case keyword
     case type
     case string
     case number
     case comment
     case preprocessor
-    case punctuation
-    case identifier
     /// Language-specific accent: SQL placeholders, log levels, HTTP verbs.
     case special
 }

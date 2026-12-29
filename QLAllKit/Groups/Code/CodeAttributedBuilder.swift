@@ -1,15 +1,3 @@
-//
-//  CodeAttributedBuilder.swift
-//  QLAllKit
-//
-//  Turns a CodeDocument into an attributed string: paint the whole body in the
-//  default colour once, then overlay the token spans. Two passes over the text
-//  storage, no per-character work.
-//
-//  Tokenising is split out into `CodeHighlight` so the renderer can run it off
-//  the main thread alongside the file read; only the AppKit half stays here.
-//
-
 import AppKit
 import Foundation
 
@@ -35,13 +23,12 @@ public enum CodeAttributedBuilder {
     static func build(_ document: CodeDocument, highlight: CodeHighlight,
                       theme: Theme) -> NSAttributedString {
         // Same size, leading and ink as a fenced block in the Markdown preview.
-        let font = theme.nsFont(size: 14)
+        let font = theme.nsFont()
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineHeightMultiple = 1.45
+        paragraph.lineHeightMultiple = Design.codeLeading
         paragraph.lineBreakMode = document.isPlainProse ? .byWordWrapping
             : document.wrapsLongLines ? .byCharWrapping : .byClipping
-        // Tabs every four characters. Without explicit stops AppKit uses its
-        // 28-point default, which puts tab-indented code at the wrong depth.
+        // Tabs every four characters, not AppKit's 28-point default.
         let advance = font.maximumAdvancement.width
         paragraph.defaultTabInterval = advance * 4
         paragraph.tabStops = []
@@ -50,7 +37,7 @@ public enum CodeAttributedBuilder {
             string: document.text,
             attributes: [
                 .font: font,
-                .foregroundColor: Prose.preCode,
+                .foregroundColor: theme.foreground.nsColor,
                 .paragraphStyle: paragraph,
                 .ligature: 0
             ]
@@ -70,7 +57,7 @@ public enum CodeAttributedBuilder {
                               palette: CodePalette) {
         let length = string.length
         for token in tokens {
-            guard let color = palette.color(for: token.kind) else { continue }
+            let color = palette.color(for: token.kind)
             let range = NSRange(location: token.location, length: token.length)
             guard NSMaxRange(range) <= length else { continue }
             string.addAttribute(.foregroundColor, value: color, range: range)
@@ -82,7 +69,7 @@ public enum CodeAttributedBuilder {
         let length = string.length
         guard let base = string.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
         else { return }
-        let bold = NSFontManager.shared.convert(base, toHaveTrait: .boldFontMask)
+        let bold = Design.mono(base.pointSize, weight: .semibold)
 
         for span in spans {
             let range = NSRange(location: span.location, length: span.length)

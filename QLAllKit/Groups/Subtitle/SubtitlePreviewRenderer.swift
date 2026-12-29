@@ -1,132 +1,82 @@
 import AppKit
 
-/// Renders a subtitle file as a three-column table: cue number, time range,
-/// text.
-///
-/// A subtitle file is a table, so it gets a table. Showing the raw SRT source
-/// - the only thing the OS text previewer can do - wastes two thirds of the
-/// window on `-->` arrows and blank separator lines. `NSTableView` is also
-/// cheap here: it is view-based and only builds rows that are on screen, so a
-/// 3000-cue file for a three hour film costs the same as a short one.
+/// A subtitle file as the table it is: cue number, time range, text. The raw
+/// source would spend most of the window on `-->` arrows and blank lines.
 @MainActor
 public final class SubtitlePreviewRenderer: PreviewRenderer {
-    private let theme = Theme.editor
-
     public init() {}
 
     public func prepare(url: URL) async throws -> PreviewContent {
         let document = try await parseOffMain { try SubtitleDocument(url: url) }
-        let view = SubtitleTableView(document: document, theme: theme)
+        let view = SubtitleTableView(document: document, background: Theme.editor.background)
         return PreviewContent(view: view, preferredSize: PreviewContent.documentSize)
     }
 }
 
-/// Header line plus the scrolling table.
 @MainActor
 final class SubtitleTableView: ThemedBackgroundView {
     private let document: SubtitleDocument
-    private let theme: Theme
     private let table = NSTableView()
+    private let digits = Human.digits(.body)
+    private let body = Human.font(.body)
 
-    init(document: SubtitleDocument, theme: Theme) {
+    init(document: SubtitleDocument, background: Theme.Color) {
         self.document = document
-        self.theme = theme
-        super.init(background: theme.background)
+        super.init(background: background)
 
-        MaterialBar.header(document.summary, theme: theme).install(over: makeTable(), in: self)
+        table.applyListStyle(background: background)
+        table.headerView = nil
+        table.allowsMultipleSelection = true
+        table.dataSource = self
+        table.delegate = self
+        table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        // Cue numbers, then `00:00:00,000 → 00:00:00,000`, then the text.
+        for (name, width) in [("index", 48.0), ("time", 200.0), ("text", 440.0)] {
+            let column = NSTableColumn(identifier: .init(name))
+            column.width = width
+            column.minWidth = name == "text" ? 160 : width
+            table.addTableColumn(column)
+        }
+
+        MaterialBar.header(document.summary).install(over: table.embed(in: self, background: background), in: self)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    private func makeTable() -> NSScrollView {
-        table.dataSource = self
-        table.delegate = self
-        table.style = .plain
-        table.rowSizeStyle = .custom
-        table.rowHeight = 22
-        table.usesAlternatingRowBackgroundColors = true
-        table.gridStyleMask = []
-        table.headerView = nil            // three self-evident columns
-        table.backgroundColor = theme.background.nsColor
-        table.selectionHighlightStyle = .regular
-        table.allowsMultipleSelection = true
-        table.intercellSpacing = NSSize(width: 12, height: 4)
-
-        let number = NSTableColumn(identifier: .init("index"))
-        number.width = 44
-        number.minWidth = 36
-        number.maxWidth = 60
-
-        let time = NSTableColumn(identifier: .init("time"))
-        // Wide enough for `00:00:00,000 → 00:00:00,000` at 11pt monospaced.
-        time.width = 190
-        time.minWidth = 150
-        time.maxWidth = 240
-
-        let text = NSTableColumn(identifier: .init("text"))
-        text.width = 440
-        text.minWidth = 160
-        text.resizingMask = .autoresizingMask
-
-        table.addTableColumn(number)
-        table.addTableColumn(time)
-        table.addTableColumn(text)
-        table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
-
-        let scroll = NSScrollView()
-        scroll.documentView = table
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.drawsBackground = true
-        scroll.backgroundColor = theme.background.nsColor
-        return scroll
-    }
-
-    private func cell(_ string: String, monospaced: Bool, color: NSColor, alignment: NSTextAlignment) -> NSTextField {
-        let field = NSTextField(labelWithString: string)
-        // Numbers and timecodes line up on monospaced digits without turning
-        // the column into code.
-        field.font = monospaced ? Human.digits(.body) : Human.font(.body)
-        field.textColor = color
-        field.alignment = alignment
-        field.lineBreakMode = .byTruncatingTail
-        field.cell?.usesSingleLineMode = true
-        return field
-    }
-
     /// The cue's text, with the italic, bold and underline the file asks for.
-    private func textCell(_ entry: SubtitleDocument.Entry) -> NSView {
+    private func textCell(_ entry: SubtitleDocument.Entry, in column: NSTableColumn) -> NSView {
         let prefix = entry.speaker.map { "\($0): " } ?? ""
-        let color = theme.foreground.nsColor
-        let field = cell(prefix + entry.text, monospaced: false, color: color, alignment: .left)
+        let field = table.listCell(column, prefix + entry.text, font: body)
         guard !entry.styles.isEmpty else { return field }
 
-        let base = Human.font(.body)
         // An attributed label takes its truncation from the string, not the cell.
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail
-        let body = NSMutableAttributedString(
+        let text = NSMutableAttributedString(
             string: prefix + entry.text,
-            attributes: [.font: base, .foregroundColor: color, .paragraphStyle: paragraph]
+            attributes: [.font: body, .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph]
         )
         let shift = prefix.utf16.count
         for style in entry.styles {
             let range = NSRange(location: shift + style.range.lowerBound, length: style.range.count)
-            guard NSMaxRange(range) <= body.length else { continue }
+            guard NSMaxRange(range) <= text.length else { continue }
 
-            let traits: NSFontDescriptor.SymbolicTraits = [
-                style.traits.contains(.italic) ? .italic : [], style.traits.contains(.bold) ? .bold : [],
-            ]
-            if !traits.isEmpty {
-                let descriptor = base.fontDescriptor.withSymbolicTraits(traits)
-                body.addAttribute(.font, value: NSFont(descriptor: descriptor, size: base.pointSize) ?? base, range: range)
+            if style.traits.contains(.bold) || style.traits.contains(.italic) {
+                // Semibold, not Bold: the one emphasis weight.
+                var font = style.traits.contains(.bold)
+                    ? NSFont.systemFont(ofSize: body.pointSize, weight: .semibold) : body
+                if style.traits.contains(.italic) {
+                    font = NSFont(descriptor: font.fontDescriptor.withSymbolicTraits(.italic),
+                                  size: body.pointSize) ?? font
+                }
+                text.addAttribute(.font, value: font, range: range)
             }
             if style.traits.contains(.underline) {
-                body.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: range)
+                text.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: range)
             }
         }
-        field.attributedStringValue = body
+        field.attributedStringValue = text
         return field
     }
 }
@@ -142,13 +92,12 @@ extension SubtitleTableView: NSTableViewDelegate {
 
         switch tableColumn.identifier.rawValue {
         case "index":
-            return cell("\(entry.index)", monospaced: true,
-                        color: theme.secondary.nsColor, alignment: .right)
+            return table.listCell(tableColumn, Human.integer(entry.index), font: digits,
+                                  color: .tertiaryLabelColor, alignment: .right)
         case "time":
-            return cell(entry.rangeText, monospaced: true,
-                        color: theme.accent.nsColor, alignment: .left)
+            return table.listCell(tableColumn, entry.rangeText, font: digits, color: .secondaryLabelColor)
         default:
-            return textCell(entry)
+            return textCell(entry, in: tableColumn)
         }
     }
 }

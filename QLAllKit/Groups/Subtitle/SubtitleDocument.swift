@@ -133,21 +133,12 @@ public struct SubtitleDocument: Sendable {
 // MARK: - Formatting
 
 public extension SubtitleDocument {
-    /// `1:47:22` / `4:31`, matching the transport bar in the video group.
-    static func timecode(_ seconds: Double) -> String {
-        guard let seconds = seconds.plausibleSeconds else { return "0:00" }
-        let total = Int(seconds.rounded())
-        let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60)
-        return h > 0
-            ? String(format: "%d:%02d:%02d", h, m, s)
-            : String(format: "%d:%02d", m, s)
-    }
 
     /// `SubRip · 842 cues · 1:47:22`
     var summary: String {
         let cues = Human.count(entries.count, "cue")
         var fields = [format, isTruncated ? "showing the first \(cues)" : cues]
-        if duration > 0 { fields.append(Self.timecode(duration)) }
+        if duration > 0 { fields.append(Human.timecode(duration)) }
         return Human.fields(fields)
     }
 
