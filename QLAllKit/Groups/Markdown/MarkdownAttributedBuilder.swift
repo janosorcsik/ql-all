@@ -107,11 +107,11 @@ public enum MarkdownAttributedBuilder {
         let fileRoot: String?
 
         /// Body text size. Headings and code derive from it.
-        let bodySize: CGFloat = 16
+        let bodySize = Design.TypeSize.reading
         /// The one gap between blocks. Spacing adds up (after + before), so every
         /// block sets only `paragraphSpacing` to this and leaves `Before` at 0;
         /// the exceptions are headings (extra room above) and code bands.
-        var blockGap: CGFloat { 20 }
+        var blockGap: CGFloat { Design.Space.m }
 
         /// CSS `h2 + *`, `hr + *`: no top margin right after those blocks.
         private var suppressTop = false
@@ -261,22 +261,23 @@ public enum MarkdownAttributedBuilder {
 
         /// `level` is 1...6.
         private func headingStyle(_ level: Int) -> InlineStyle {
-            let sizes: [CGFloat] = [36, 24, 20, 16, 16, 16]
-            let weight: NSFont.Weight = level == 1 ? .heavy : (level == 2 ? .bold : (level <= 4 ? .semibold : .regular))
-            return InlineStyle(size: sizes[level - 1], weight: weight, color: Prose.headings)
+            let sizes = [Design.TypeSize.h1, Design.TypeSize.h2, Design.TypeSize.h3]
+            return InlineStyle(size: sizes[min(level, 3) - 1], weight: .semibold,
+                               color: level <= 4 ? NSColor.labelColor : NSColor.secondaryLabelColor)
         }
 
         private func appendHeading(_ text: NSMutableAttributedString, level: Int,
                                    to output: NSMutableAttributedString, indent: Int) {
-            let tops: [CGFloat] = [0, 48, 32, 24, 0, 0]
-            let bottoms: [CGFloat] = [32, 24, 12, 8, 0, 0]
-            let heights: [CGFloat] = [0.93, 1.12, 1.34, 1.26, 1.47, 1.47]
+            // Room above grows with the level's rank.
+            let space = Design.Space.self
+            let tops = [0, space.xxl, space.xl, space.l, space.l, space.l]
+            let bottoms = [space.m, space.s, space.xs, space.xs, space.xs, space.xs]
 
             let paragraph = baseParagraph(indent: indent)
             paragraph.paragraphSpacingBefore = collapsedBefore(tops[level - 1], output)
             paragraph.paragraphSpacing = bottoms[level - 1]
-            paragraph.lineHeightMultiple = heights[level - 1]
-            if level >= 2 && level <= 4 { pendingSuppress = true }
+            paragraph.lineHeightMultiple = Design.compactLeading
+            if level >= 2 { pendingSuppress = true }
             text.addAttribute(.paragraphStyle, value: paragraph,
                               range: NSRange(location: 0, length: text.length))
             output.append(text)
@@ -306,8 +307,8 @@ public enum MarkdownAttributedBuilder {
             if hasAttachment {
                 paragraph.lineHeightMultiple = 1
                 if spacing == blockGap {
-                    paragraph.paragraphSpacingBefore = collapsedBefore(32, output)
-                    paragraph.paragraphSpacing = 32
+                    paragraph.paragraphSpacingBefore = collapsedBefore(Design.Space.xl, output)
+                    paragraph.paragraphSpacing = Design.Space.xl
                 }
             }
             text.addAttribute(.paragraphStyle, value: paragraph,
@@ -349,13 +350,14 @@ public enum MarkdownAttributedBuilder {
             if let language, !language.isEmpty {
                 let tag = NSMutableAttributedString(string: language.lowercased() + "\n")
                 let tagParagraph = baseParagraph(indent: indent, aligned: false)
-                tagParagraph.paragraphSpacingBefore = Self.bandPadding + collapsedBefore(24, output)
-                tagParagraph.firstLineHeadIndent += 16
-                tagParagraph.headIndent += 16
+                tagParagraph.paragraphSpacingBefore = Self.bandPadding + collapsedBefore(Design.Space.l, output)
+                tagParagraph.firstLineHeadIndent += Design.Space.m
+                tagParagraph.headIndent += Design.Space.m
+                tagParagraph.paragraphSpacing = Design.Space.xxs
                 tag.addAttributes([
-                    .font: NSFont.monospacedSystemFont(ofSize: 10, weight: .medium),
+                    .font: Design.mono(Design.TypeSize.ui),
                     .foregroundColor: theme.secondary.nsColor,
-                    .backgroundColor: Prose.preBackground,
+                    .backgroundColor: Design.fill,
                     .qlBlockBackground: blockID,
                     .paragraphStyle: tagParagraph,
                 ], range: NSRange(location: 0, length: tag.length))
@@ -364,18 +366,18 @@ public enum MarkdownAttributedBuilder {
 
             let block = NSMutableAttributedString(string: codeText + "\n")
             let paragraph = baseParagraph(indent: indent, aligned: false)
-            paragraph.firstLineHeadIndent += 16
-            paragraph.headIndent += 16
+            paragraph.firstLineHeadIndent += Design.Space.m
+            paragraph.headIndent += Design.Space.m
             // No paragraphSpacing here: every newline inside the block ends a
             // paragraph, so spacing would open a gap under every single line
             // (the block looked double-spaced). The gap below the block goes
             // on the last paragraph only, further down.
-            paragraph.lineHeightMultiple = 1.45
+            paragraph.lineHeightMultiple = Design.codeLeading
             paragraph.lineBreakMode = .byCharWrapping
             block.addAttributes([
-                .font: monospace(size: 14),
-                .foregroundColor: Prose.preCode,
-                .backgroundColor: Prose.preBackground,
+                .font: monospace(size: Design.TypeSize.code),
+                .foregroundColor: NSColor.labelColor,
+                .backgroundColor: Design.fill,
                 // Paints edge to edge instead of hugging the glyphs, so the head
                 // indent and the tail of every short line are tinted too. See
                 // `BlockBackgroundLayoutManager`.
@@ -387,10 +389,10 @@ public enum MarkdownAttributedBuilder {
             let lastLine = ns.lineRange(for: NSRange(location: max(0, ns.length - 1), length: 0))
             if !hasTag {
                 edit(block, at: 0, range: ns.lineRange(for: NSRange(location: 0, length: 0))) {
-                    $0.paragraphSpacingBefore = Self.bandPadding + collapsedBefore(24, output)
+                    $0.paragraphSpacingBefore = Self.bandPadding + collapsedBefore(Design.Space.l, output)
                 }
             }
-            edit(block, at: lastLine.location, range: lastLine) { $0.paragraphSpacing = 24 + Self.bandPadding }
+            edit(block, at: lastLine.location, range: lastLine) { $0.paragraphSpacing = Design.Space.l + Self.bandPadding }
             applyHangingIndent(to: block, base: paragraph.firstLineHeadIndent,
                                colours: tokenColours(codeText, language: language, limit: block.length))
             output.append(block)
@@ -407,7 +409,7 @@ public enum MarkdownAttributedBuilder {
         /// never more than the unstyled rest behind the edit.
         private func applyHangingIndent(to block: NSMutableAttributedString, base: CGFloat,
                                         colours: [(range: NSRange, colour: NSColor)]) {
-            let font = monospace(size: bodySize - 2)
+            let font = monospace(size: Design.TypeSize.code)
             let charWidth = font.maximumAdvancement.width
             let ns = block.string as NSString
             var location = 0
@@ -422,7 +424,7 @@ public enum MarkdownAttributedBuilder {
                     index += 1
                 }
                 if spaces > 0 {
-                    let hang = min(CGFloat(spaces) * charWidth, Self.tableWidth / 2)
+                    let hang = min(CGFloat(spaces) * charWidth, Design.readingWidth / 2)
                     edit(block, at: line.location, range: line) { $0.headIndent = base + hang }
                 }
                 while next < colours.count, colours[next].range.location < NSMaxRange(line) {
@@ -448,8 +450,8 @@ public enum MarkdownAttributedBuilder {
                   let spec = Languages.spec(forLanguageName: language) else { return [] }
 
             let palette = CodePalette.adaptive
-            return SyntaxHighlighter.tokenize(code, spec: spec).compactMap { token in
-                guard let colour = palette.color(for: token.kind) else { return nil }
+            return SyntaxHighlighter.tokenize(code, spec: spec).compactMap { token -> (range: NSRange, colour: NSColor)? in
+                let colour = palette.color(for: token.kind)
                 let range = NSRange(location: token.location, length: token.length)
                 return NSMaxRange(range) <= limit ? (range, colour) : nil
             }
@@ -459,63 +461,66 @@ public enum MarkdownAttributedBuilder {
             // GitHub alert syntax: `> [!NOTE]` and friends. Recognising it costs
             // nothing and these show up constantly in READMEs.
             var children = Array(quote.children)
-            var label: String?
+            var alert: Alert?
             if let first = children.first as? Paragraph,
-               let alert = Self.alert(first) {
-                label = alert.title
-                if let rest = alert.rest {
+               let found = Self.alert(first) {
+                alert = found.kind
+                if let rest = found.rest {
                     children[0] = rest
                 } else {
                     children.removeFirst()
                 }
             }
 
-            if let label {
-                let tag = NSMutableAttributedString(string: label + "\n")
+            let marginTop = collapsedBefore(Design.Space.l, output)
+            let start = output.length
+            if let alert {
+                let font = NSFont.systemFont(ofSize: bodySize, weight: .semibold)
+                let tag = NSMutableAttributedString()
+                let symbol = NSImage(systemSymbolName: alert.symbol, accessibilityDescription: nil)?
+                    .withSymbolConfiguration(.init(pointSize: bodySize, weight: .semibold, scale: .medium)
+                        .applying(.init(hierarchicalColor: alert.color)))
+                if let symbol {
+                    let attachment = NSTextAttachment()
+                    attachment.image = symbol
+                    attachment.bounds = CGRect(x: 0, y: (font.capHeight - symbol.size.height) / 2,
+                                               width: symbol.size.width, height: symbol.size.height)
+                    tag.append(NSAttributedString(attachment: attachment))
+                    tag.append(NSAttributedString(string: " "))
+                }
+                tag.append(NSAttributedString(string: alert.title + "\n"))
                 let paragraph = baseParagraph(indent: indent + 1)
+                paragraph.paragraphSpacing = Design.Space.xs
                 tag.addAttributes([
-                    .font: NSFont.systemFont(ofSize: bodySize - 1, weight: .semibold),
-                    .foregroundColor: Prose.headings,
+                    .font: font,
+                    .foregroundColor: alert.color,
                     .paragraphStyle: paragraph,
                 ], range: NSRange(location: 0, length: tag.length))
                 output.append(tag)
             }
-
-            let marginTop = collapsedBefore(25.6, output)
-            let start = output.length
             for child in children { appendBlock(child, to: output, indent: indent + 1) }
             guard output.length > start else { return }
 
-            // Text sits 20 pt from the bar (4 pt bar + 16 pt padding), a
-            // little closer than the list step.
-            output.enumerateAttribute(.paragraphStyle,
-                                      in: NSRange(location: start, length: output.length - start)) { value, sub, _ in
-                edit(output, at: sub.location, range: sub) { style in
-                    style.firstLineHeadIndent -= 6
-                    style.headIndent -= 6
-                    style.tabStops = style.tabStops.map {
-                        NSTextTab(textAlignment: $0.alignment, location: $0.location - 6)
-                    }
-                }
-            }
             func adjust(at index: Int, _ change: (NSMutableParagraphStyle) -> Void) {
                 let line = (output.string as NSString).lineRange(for: NSRange(location: index, length: 0))
                 edit(output, at: index, range: line, change)
             }
             output.enumerateAttribute(.foregroundColor,
                                       in: NSRange(location: start, length: output.length - start)) { value, sub, _ in
-                if let color = value as? NSColor, color == Prose.body {
-                    output.addAttribute(.foregroundColor, value: Prose.quotes, range: sub)
+                // Code keeps its own ink inside a quote.
+                if alert == nil, let color = value as? NSColor, color == NSColor.labelColor,
+                   output.attribute(.qlBlockBackground, at: sub.location, effectiveRange: nil) == nil {
+                    output.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: sub)
                 }
             }
             adjust(at: start) { $0.paragraphSpacingBefore = max($0.paragraphSpacingBefore, marginTop) }
-            adjust(at: output.length - 1) { $0.paragraphSpacing = max($0.paragraphSpacing, 25.6) }
+            adjust(at: output.length - 1) { $0.paragraphSpacing = max($0.paragraphSpacing, Design.Space.l) }
 
             // Curly quotes around the first and last paragraph, as prose does.
             // Only around something: paragraphs can render to nothing (an
             // empty link, a stray tag), and then there may be no character
             // before the final newline to take the closing quote's style from.
-            if children.first is Paragraph, children.last is Paragraph, output.length - start >= 2 {
+            if alert == nil, children.first is Paragraph, children.last is Paragraph, output.length - start >= 2 {
                 func plain(_ at: Int) -> [NSAttributedString.Key: Any] {
                     var attrs = output.attributes(at: at, effectiveRange: nil)
                     attrs[.backgroundColor] = nil
@@ -536,9 +541,10 @@ public enum MarkdownAttributedBuilder {
                 let levels = (value as? [Int] ?? []) + [indent]
                 output.addAttribute(.qlBlockquoteLevels, value: levels, range: subrange)
             }
+            if let alert { output.addAttribute(.qlQuoteTint, value: alert.color, range: whole) }
 
             output.enumerateAttribute(.font, in: whole) { value, subrange, _ in
-                guard let font = value as? NSFont,
+                guard alert == nil, let font = value as? NSFont,
                       !font.fontDescriptor.symbolicTraits.contains(.monoSpace) else { return }
                 output.addAttribute(.font, value: font.adding(.italic), range: subrange)
             }
@@ -569,14 +575,14 @@ public enum MarkdownAttributedBuilder {
                 let head = NSMutableAttributedString(string: marker, attributes: [
                     .font: NSFont.systemFont(ofSize: bodySize),
                     .foregroundColor: ordered || item.checkbox != nil
-                        ? Prose.counters : Prose.bullets,
+                        ? NSColor.secondaryLabelColor : NSColor.tertiaryLabelColor,
                 ])
                 if let first = children.first as? Paragraph {
                     head.append(inline(of: first, style: .body(bodySize)))
                     children.removeFirst()
                 }
                 appendParagraph(head, to: output, indent: indent,
-                                spacing: children.isEmpty ? 8 : 12, hanging: 26)
+                                spacing: children.isEmpty ? Design.Space.xs : Design.Space.s, hanging: Design.indent)
 
                 for rest in children { appendBlock(rest, to: output, indent: indent + 1) }
                 // A tag left open in one item does not reach into the next.
@@ -591,25 +597,47 @@ public enum MarkdownAttributedBuilder {
             guard output.length > 0 else { return }
             let last = lastParagraph(of: output)
             edit(output, at: last.location, range: last) {
-                $0.paragraphSpacing = max($0.paragraphSpacing, isNested ? 12 : blockGap)
+                $0.paragraphSpacing = max($0.paragraphSpacing, isNested ? Design.Space.s : blockGap)
             }
         }
 
         /// Tables are drawn as an image (`MarkdownTableImage`) when they fit;
-        /// the monospaced grid below is the fallback for the rest.
+        /// the rest are shown as their source, which is a table already.
         private func append(table: Markdown.Table, to output: NSMutableAttributedString, indent: Int) {
             guard let attachment = tableAttachment(for: table, indent: indent) else {
-                appendTextGrid(table: table, to: output, indent: indent)
+                append(codeText: Self.source(of: table), language: nil, to: output, indent: indent)
                 return
             }
             append(tableImage: attachment, to: output, indent: indent)
         }
 
+        /// The table as pipe-separated rows, bounded: `format()` pads every
+        /// cell to its column's widest, so one long cell times many rows
+        /// runs to hundreds of megabytes.
+        private static func source(of table: Markdown.Table) -> String {
+            let cellLimit = 80
+            func row(_ cells: some Sequence<Markdown.Table.Cell>) -> String {
+                let texts = cells.prefix(maxTableColumns).map { cell -> String in
+                    let text = cell.plainText.replacingOccurrences(of: "|", with: "\\|")
+                    return text.count > cellLimit ? String(text.prefix(cellLimit)) + "…" : text
+                }
+                return "| " + texts.joined(separator: " | ") + " |"
+            }
+            let head = Array(table.head.cells)
+            var lines = [row(head), "|" + String(repeating: " --- |", count: min(head.count, maxTableColumns))]
+            let rows = Array(table.body.rows)
+            lines += rows.prefix(maxTableRows).map { row($0.cells) }
+            if rows.count > maxTableRows {
+                lines.append("… \(Human.count(rows.count - maxTableRows, "more row")) not shown")
+            }
+            return lines.joined(separator: "\n")
+        }
+
         private func append(tableImage attachment: NSTextAttachment,
                             to output: NSMutableAttributedString, indent: Int) {
             appendImageParagraph(attachment, to: output, indent: indent) {
-                $0.paragraphSpacingBefore = collapsedBefore(32, output)
-                $0.paragraphSpacing = 32
+                $0.paragraphSpacingBefore = collapsedBefore(Design.Space.xl, output)
+                $0.paragraphSpacing = Design.Space.xl
                 // The multiple scales the whole line, image included, and opened
                 // a gap above the table as tall as a third of the table itself.
                 $0.lineHeightMultiple = 1
@@ -638,11 +666,11 @@ public enum MarkdownAttributedBuilder {
         }
 
         private var tableHeaderStyle: InlineStyle {
-            InlineStyle(size: bodySize - 1, weight: .semibold, color: Prose.headings)
+            InlineStyle(size: Design.TypeSize.code, weight: .semibold, color: NSColor.labelColor)
         }
 
         private var tableBodyStyle: InlineStyle {
-            InlineStyle(size: bodySize - 1, weight: .regular, color: Prose.body)
+            InlineStyle(size: Design.TypeSize.code, weight: .regular, color: NSColor.labelColor)
         }
 
         /// `nil` for tables too long, too many columns wide, or too wide to
@@ -675,15 +703,11 @@ public enum MarkdownAttributedBuilder {
             var alignments = Array(alignments.prefix(columns))
             alignments += Array(repeating: nil, count: columns - alignments.count)
 
-            let font = NSFont.systemFont(ofSize: bodySize - 1)
-            let style = MarkdownTableImage.Style(
-                border: Prose.tdBorder,
-                headerBorder: Prose.thBorder,
-                lineHeight: ceil(font.ascender - font.descender + font.leading)
-            )
+            let font = NSFont.systemFont(ofSize: Design.TypeSize.code)
             guard let image = MarkdownTableImage.render(
                 rows: rows, alignments: alignments,
-                availableWidth: Self.tableWidth - CGFloat(indent) * 22, style: style
+                availableWidth: Design.readingWidth - CGFloat(indent) * Design.indent,
+                lineHeight: Design.lineHeight(of: font)
             ) else { return nil }
 
             let attachment = NSTextAttachment()
@@ -715,224 +739,25 @@ public enum MarkdownAttributedBuilder {
             return text
         }
 
-        /// Tables as a monospaced, column-aligned block.
-        ///
-        /// TextKit has no table layout: `NSTextTable` exists but only works
-        /// through the RTF importer and lays out badly in a plain text view.
-        /// A fixed-pitch grid can hard-wrap anything, so it takes the tables
-        /// the image cannot draw.
-        ///
-        /// The grid is laid out to a character budget derived from the preview's
-        /// actual width. Sizing every column to its widest cell and letting the
-        /// line run off the edge is what a README's four-column feature matrix
-        /// does immediately, and with `byClipping` set the overflow is not even
-        /// scrollable — it is simply gone. So columns are squeezed widest-first
-        /// until the row fits, and the cells that were squeezed wrap onto extra
-        /// physical lines inside their column.
-        private func appendTextGrid(table: Markdown.Table, to output: NSMutableAttributedString, indent: Int) {
-            var rows: [[String]] = []
-            // `cells` is a lazy sequence, so the maps need materialising.
-            // Bounded in both directions: the grid is plain text, and a
-            // generated table with thousands of rows or columns would
-            // become hundreds of megabytes of padding.
-            rows.append(Array(table.head.cells.prefix(Self.maxTableColumns)).map(Self.cellText))
-            for row in table.body.rows.prefix(Self.maxTableRows) {
-                rows.append(Array(row.cells.prefix(Self.maxTableColumns)).map(Self.cellText))
-            }
-            let columns = rows.map(\.count).max() ?? 0
-            guard columns > 0 else { return }
-
-            let cellFont = monospace(size: bodySize - 2)
-            var widths = [Int](repeating: 1, count: columns)
-            for row in rows {
-                for (index, cell) in row.enumerated() where index < columns {
-                    widths[index] = max(widths[index], cell.count)
-                }
-            }
-            Self.shrink(&widths, toFit: Self.columnBudget(font: cellFont, columns: columns))
-            let alignments = table.columnAlignments
-
-            func pad(_ cell: String, _ column: Int) -> String {
-                let width = widths[column]
-                let alignment = column < alignments.count ? alignments[column] : nil
-                let slack = max(0, width - cell.count)
-                switch alignment {
-                case .right:
-                    return String(repeating: " ", count: slack) + cell
-                case .center:
-                    let left = slack / 2
-                    return String(repeating: " ", count: left) + cell
-                        + String(repeating: " ", count: slack - left)
-                default:
-                    return cell + String(repeating: " ", count: slack)
-                }
-            }
-
-            /// One logical row as however many physical lines its tallest
-            /// wrapped cell needs.
-            func lines(of row: [String]) -> [String] {
-                let wrapped = (0..<columns).map {
-                    Self.wrap($0 < row.count ? row[$0] : "", width: widths[$0])
-                }
-                let height = wrapped.map(\.count).max() ?? 1
-                return (0..<height).map { line in
-                    (0..<columns).map {
-                        pad(line < wrapped[$0].count ? wrapped[$0][line] : "", $0)
-                    }.joined(separator: Self.tableSeparator)
-                }
-            }
-
-            let headerLines = lines(of: rows[0])
-            var body = headerLines
-            body.append(widths.map { String(repeating: "─", count: $0) }
-                .joined(separator: Self.tableRule))
-            for row in rows.dropFirst() { body.append(contentsOf: lines(of: row)) }
-            let hidden = table.body.childCount - Self.maxTableRows
-            if hidden > 0 { body.append("… \(Human.integer(hidden)) more rows not shown") }
-
-            let block = NSMutableAttributedString(string: body.joined(separator: "\n") + "\n")
-            let paragraph = baseParagraph(indent: indent, aligned: false)
-            paragraph.paragraphSpacing = blockGap
-            paragraph.lineBreakMode = .byClipping
-            block.addAttributes([
-                .font: cellFont,
-                .foregroundColor: theme.foreground.nsColor,
-                .paragraphStyle: paragraph,
-            ], range: NSRange(location: 0, length: block.length))
-
-            // Header row in bold, so the grid has a readable top edge. Measured
-            // in UTF-16 units because that is what an `NSRange` counts.
-            let headerLength = (headerLines.joined(separator: "\n") as NSString).length
-            block.addAttribute(.font, value: monospaceBold(size: bodySize - 2),
-                               range: NSRange(location: 0, length: headerLength))
-            output.append(block)
-        }
-
-        /// A table cell flattened to one line of plain text.
-        ///
-        /// Cells legitimately contain `<br>` and soft breaks; left in, a newline
-        /// inside a cell would shear the whole grid apart.
-        ///
-        /// Capped at `maxCellCharacters`: a cell holding a base64 data URI
-        /// would otherwise wrap into thousands of grid lines.
-        private static func cellText(_ cell: Markdown.Table.Cell) -> String {
-            let text = cell.plainText
-                .replacingOccurrences(of: "\r", with: " ")
-                .replacingOccurrences(of: "\n", with: " ")
-                .replacingOccurrences(of: "\t", with: " ")
-                .trimmingCharacters(in: .whitespaces)
-            guard text.count > maxCellCharacters else { return text }
-            return String(text.prefix(maxCellCharacters)) + "…"
-        }
-
         private static let maxTableRows = 2_000
         private static let maxImageTableRows = 300
         private static let maxTableColumns = 24
         private static let maxCellCharacters = 500
 
-        private static let tableSeparator = "  │  "
-        private static let tableRule = "──┼──"
-
-        /// Widest the grid may be, in points: the preview's 820 pt minus its
-        /// 28 pt insets, with slack for a rounded-up glyph advance.
-        /// Matches `BlockBackgroundLayoutManager.blockPaddingY`.
-        private static let bandPadding: CGFloat = 12
-
-        private static let tableWidth: CGFloat = 750
-
-        /// How many characters of *cell content* fit on one line, once the
-        /// separators between the columns are paid for.
-        private static func columnBudget(font: NSFont, columns: Int) -> Int {
-            // Measured rather than assumed: the theme's monospaced face is
-            // configurable and Menlo's advance is not a round number.
-            let advance = ("0" as NSString).size(withAttributes: [.font: font]).width
-            let total = Int((tableWidth / max(advance, 1)).rounded(.down))
-            let separators = tableSeparator.count * max(0, columns - 1)
-            return max(columns * 3, total - separators)
-        }
-
-        /// Squeezes the widest column repeatedly until the row fits.
-        ///
-        /// Proportional scaling would be one line, but it shaves the narrow
-        /// columns too — a `Yes`/`No` column has nothing to give. Taking from
-        /// whichever column is currently widest leaves the short ones intact and
-        /// wraps only the prose that made the table too wide in the first place.
-        ///
-        /// Done as one cap rather than one character at a time: find the
-        /// largest width `c` such that capping every column at `c` fits, then
-        /// hand the leftover characters to the columns that were capped. Same
-        /// result as the loop it replaced, without its width × columns cost.
-        private static func shrink(_ widths: inout [Int], toFit budget: Int) {
-            guard widths.reduce(0, +) > budget, let widest = widths.max() else { return }
-            let floorWidth = max(3, min(8, budget / max(widths.count, 1)))
-            func total(_ cap: Int) -> Int { widths.reduce(0) { $0 + min($1, cap) } }
-            var low = floorWidth, high = widest
-            while low < high {
-                let mid = (low + high + 1) / 2
-                if total(mid) <= budget { low = mid } else { high = mid - 1 }
-            }
-            let cap = low
-            var spare = budget - total(cap)
-            for index in widths.indices {
-                let capped = min(widths[index], cap)
-                if widths[index] > cap, spare > 0 {
-                    widths[index] = capped + 1
-                    spare -= 1
-                } else {
-                    widths[index] = capped
-                }
-            }
-        }
-
-        /// Greedy word wrap, hard-breaking any single word wider than the column.
-        private static func wrap(_ text: String, width: Int) -> [String] {
-            guard width > 0 else { return [""] }
-            guard text.count > width else { return [text] }
-
-            var lines: [String] = []
-            var current = ""
-
-            var currentCount = 0
-
-            // Walks characters once. Re-slicing a String with `dropFirst`
-            // per line made one long unbroken word quadratic.
-            func place(_ word: [Character]) {
-                var start = 0
-                while word.count - start > width {
-                    lines.append(String(word[start..<(start + width)]))
-                    start += width
-                }
-                current = String(word[start...])
-                currentCount = word.count - start
-            }
-
-            for word in text.split(separator: " ", omittingEmptySubsequences: true) {
-                let word = Array(word)
-                if current.isEmpty {
-                    place(word)
-                } else if currentCount + 1 + word.count <= width {
-                    current += " " + String(word)
-                    currentCount += 1 + word.count
-                } else {
-                    lines.append(current)
-                    place(word)
-                }
-            }
-            if !current.isEmpty || lines.isEmpty { lines.append(current) }
-            return lines
-        }
+        /// Matches the layout manager's band padding.
+        private static let bandPadding = Design.Space.s
 
         private func appendRule(to output: NSMutableAttributedString, indent: Int) {
             let rule = NSMutableAttributedString(string: " \n")
             let paragraph = baseParagraph(indent: indent)
-            paragraph.paragraphSpacingBefore = collapsedBefore(48, output)
-            paragraph.paragraphSpacing = 48
+            paragraph.paragraphSpacingBefore = collapsedBefore(Design.Space.l, output)
+            paragraph.paragraphSpacing = Design.Space.l
+            paragraph.lineHeightMultiple = 1
             pendingSuppress = true
             rule.addAttributes([
-                .font: NSFont.systemFont(ofSize: 3),
+                .font: NSFont.systemFont(ofSize: Design.TypeSize.ui),
                 .paragraphStyle: paragraph,
-                .underlineStyle: NSUnderlineStyle.single.rawValue,
-                .underlineColor: Prose.hr,
+                .qlRule: true,
             ], range: NSRange(location: 0, length: rule.length))
             output.append(rule)
         }
@@ -984,13 +809,13 @@ public enum MarkdownAttributedBuilder {
             case is LineBreak:
                 return NSAttributedString(string: "\u{2028}", attributes: attributes(for: style))
             case let code as InlineCode:
-                var inner = style.emphasized()
+                var inner = style
                 inner.isMono = true
                 return NSAttributedString(string: code.code, attributes: attributes(for: inner))
             case let emphasis as Emphasis:
                 return inline(of: emphasis, style: style.italic())
             case let strong as Strong:
-                return inline(of: strong, style: style.bolder().emphasized())
+                return inline(of: strong, style: style.bolder())
             case let strike as Strikethrough:
                 let output = inline(of: strike, style: style)
                 output.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue,
@@ -998,8 +823,7 @@ public enum MarkdownAttributedBuilder {
                 return output
             case let link as Link:
                 var linked = style
-                linked.weight = .medium
-                linked.color = Prose.headings
+                linked.color = NSColor.linkColor
                 let output = inline(of: link, style: linked)
                 output.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue,
                                     range: NSRange(location: 0, length: output.length))
@@ -1016,7 +840,7 @@ public enum MarkdownAttributedBuilder {
                 return self.image(source: image.source, label: image.plainText, style: style)
             case let symbol as SymbolLink:
                 var attributes = attributes(for: style)
-                attributes[.font] = monospace(size: style.size - 1)
+                attributes[.font] = monospace(size: style.size * Design.TypeSize.code / Design.TypeSize.reading)
                 return NSAttributedString(string: symbol.destination ?? "", attributes: attributes)
             default:
                 return inline(of: markup, style: style)
@@ -1026,7 +850,7 @@ public enum MarkdownAttributedBuilder {
         private func attributes(for style: InlineStyle) -> [NSAttributedString.Key: Any] {
             var font: NSFont
             if style.isMono {
-                let size = style.size * 0.875
+                let size = style.size * Design.TypeSize.code / Design.TypeSize.reading
                 font = style.weight.rawValue >= NSFont.Weight.semibold.rawValue
                     ? monospaceBold(size: size) : monospace(size: size)
             } else {
@@ -1039,9 +863,9 @@ public enum MarkdownAttributedBuilder {
             if style.isUnderlined { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
             if style.isStruck { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
             if style.isMono {
-                attributes[.qlInlineChip] = Prose.codeChip
+                attributes[.qlInlineChip] = Design.fill
             } else if style.isMarked {
-                attributes[.backgroundColor] = NSColor.systemYellow.withAlphaComponent(0.35)
+                attributes[.backgroundColor] = NSColor.findHighlightColor
             }
             if style.baseline != 0 { attributes[.baselineOffset] = style.baseline }
             if let link = style.link {
@@ -1191,7 +1015,7 @@ public enum MarkdownAttributedBuilder {
                 }
                 switch top?.kind {
                 case .heading(let level): return headingStyle(level)
-                case .summary, .term: return InlineStyle(size: bodySize, weight: .semibold, color: Prose.headings)
+                case .summary, .term: return InlineStyle(size: bodySize, weight: .semibold, color: NSColor.labelColor)
                 default: return .body(bodySize)
                 }
             }
@@ -1229,10 +1053,10 @@ public enum MarkdownAttributedBuilder {
                     if let list, htmlScopes[list].kind == .list(ordered: true) {
                         marker = "\(htmlScopes[list].counter).\t"
                         htmlScopes[list].counter &+= 1
-                        colour = Prose.counters
+                        colour = NSColor.secondaryLabelColor
                     } else {
                         marker = listNesting % 2 == 1 ? "•\t" : "◦\t"
-                        colour = Prose.bullets
+                        colour = NSColor.tertiaryLabelColor
                     }
                     htmlScopes[item].needsMarker = false
                     for position in htmlScopes.indices
@@ -1247,7 +1071,7 @@ public enum MarkdownAttributedBuilder {
                     // The list itself counts as a level; its bullets hang
                     // out into it, as a Markdown list's do.
                     appendParagraph(head, to: output, indent: list == nil ? level : level - 1,
-                                    spacing: 8, hanging: 26)
+                                    spacing: Design.Space.xs, hanging: Design.indent)
                     return
                 }
                 switch top?.kind {
@@ -1256,11 +1080,12 @@ public enum MarkdownAttributedBuilder {
                 case .summary:
                     text.insert(NSAttributedString(string: "▾ ", attributes: attributes(for: baseStyle())), at: 0)
                     let isInDetails = htmlScopes.contains { $0.depth == depth && $0.kind == .details }
-                    appendParagraph(text, to: output, indent: isInDetails ? level - 1 : level, spacing: 12)
+                    appendParagraph(text, to: output, indent: isInDetails ? level - 1 : level, spacing: Design.Space.s)
                 case .term:
-                    appendParagraph(text, to: output, indent: level, spacing: 4)
+                    appendParagraph(text, to: output, indent: level, spacing: Design.Space.xxs)
                 default:
-                    appendParagraph(text, to: output, indent: level, spacing: inList() ? 8 : blockGap)
+                    appendParagraph(text, to: output, indent: level,
+                                    spacing: inList() ? Design.Space.xs : blockGap)
                 }
             }
 
@@ -1383,7 +1208,7 @@ public enum MarkdownAttributedBuilder {
                             begin()
                             appendParagraph(NSMutableAttributedString(attributedString: cell.text),
                                             to: output, indent: level,
-                                            spacing: position == cells.count - 1 ? blockGap : 4)
+                                            spacing: position == cells.count - 1 ? blockGap : Design.Space.xxs)
                         }
                     }
                 }
@@ -1602,7 +1427,7 @@ public enum MarkdownAttributedBuilder {
             case "input":
                 guard tag.attributes["type"]?.lowercased() == "checkbox" else { return NSAttributedString() }
                 var attributes = attributes(for: style)
-                attributes[.foregroundColor] = Prose.counters
+                attributes[.foregroundColor] = NSColor.secondaryLabelColor
                 return NSAttributedString(string: tag.attributes["checked"] != nil ? "☑︎ " : "☐ ",
                                           attributes: attributes)
             case "wbr", "source", "track", "link", "meta", "col", "area", "param":
@@ -1618,7 +1443,7 @@ public enum MarkdownAttributedBuilder {
             var inner = style
             switch tag.name {
             case "b", "strong":
-                inner = style.bolder().emphasized()
+                inner = style.bolder()
             case "i", "em", "cite", "var", "dfn":
                 inner.isItalic = true
             case "u", "ins":
@@ -1626,7 +1451,7 @@ public enum MarkdownAttributedBuilder {
             case "s", "del", "strike":
                 inner.isStruck = true
             case "code", "tt", "samp":
-                inner = style.emphasized()
+                inner = style
                 inner.isMono = true
             case "kbd":
                 inner.isMono = true
@@ -1645,8 +1470,7 @@ public enum MarkdownAttributedBuilder {
             case "a":
                 // `<a name="top">` marks a place and links nowhere.
                 guard let destination = tag.attributes["href"] else { break }
-                inner.weight = .medium
-                inner.color = Prose.headings
+                inner.color = NSColor.linkColor
                 inner.isUnderlined = true
                 inner.link = linkTarget(destination)
             case "span", "font", "abbr", "time", "q", "label", "bdi", "bdo", "nobr", "acronym", "data", "ruby":
@@ -1684,23 +1508,17 @@ public enum MarkdownAttributedBuilder {
         /// element it sits in: code, and the grid of a table.
         private func baseParagraph(indent: Int, aligned: Bool = true) -> NSMutableParagraphStyle {
             let paragraph = NSMutableParagraphStyle()
-            paragraph.lineHeightMultiple = 1.47
-            let inset = CGFloat(indent) * 26
+            paragraph.lineHeightMultiple = Design.readingLeading
+            let inset = CGFloat(indent) * Design.indent
             paragraph.firstLineHeadIndent = inset
             paragraph.headIndent = inset
             if aligned, let alignment = htmlAlignment { paragraph.alignment = alignment }
             return paragraph
         }
 
-        private func monospace(size: CGFloat) -> NSFont {
-            NSFont(name: theme.monospaceName, size: size)
-                ?? .monospacedSystemFont(ofSize: size, weight: .regular)
-        }
+        private func monospace(size: CGFloat) -> NSFont { Design.mono(size) }
 
-        private func monospaceBold(size: CGFloat) -> NSFont {
-            NSFont(name: theme.monospaceName, size: size)?.adding(.bold)
-                ?? .monospacedSystemFont(ofSize: size, weight: .bold)
-        }
+        private func monospaceBold(size: CGFloat) -> NSFont { Design.mono(size, weight: .semibold) }
 
         private func resolve(_ destination: String) -> URL? {
             // A bare `#anchor` is an in-document jump. There is nowhere to jump
@@ -1748,14 +1566,38 @@ public enum MarkdownAttributedBuilder {
 
         /// A GitHub alert's title and what is left of its paragraph without the
         /// `[!NOTE]` marker; `rest` is `nil` when the marker was all there was.
-        private static func alert(_ paragraph: Paragraph) -> (title: String, rest: Paragraph?)? {
-            let markers = [("[!NOTE]", "Note"), ("[!TIP]", "Tip"), ("[!IMPORTANT]", "Important"),
-                           ("[!WARNING]", "Warning"), ("[!CAUTION]", "Caution")]
+        /// GitHub's five alert kinds, each with the symbol and colour GitHub uses.
+        enum Alert: String, CaseIterable {
+            case note, tip, important, warning, caution
+
+            var title: String { rawValue.capitalized }
+            var marker: String { "[!\(rawValue.uppercased())]" }
+            var symbol: String {
+                switch self {
+                case .note: "info.circle"
+                case .tip: "lightbulb"
+                case .important: "exclamationmark.bubble"
+                case .warning: "exclamationmark.triangle"
+                case .caution: "exclamationmark.octagon"
+                }
+            }
+            var color: NSColor {
+                switch self {
+                case .note: .systemBlue
+                case .tip: .systemGreen
+                case .important: .systemPurple
+                case .warning: .systemOrange
+                case .caution: .systemRed
+                }
+            }
+        }
+
+        private static func alert(_ paragraph: Paragraph) -> (kind: Alert, rest: Paragraph?)? {
             guard let text = paragraph.child(at: 0) as? Markdown.Text else { return nil }
             let trimmed = text.string.trimmingCharacters(in: .whitespaces)
-            guard let (marker, title) = markers.first(where: { trimmed.uppercased().hasPrefix($0.0) })
+            guard let kind = Alert.allCases.first(where: { trimmed.uppercased().hasPrefix($0.marker) })
             else { return nil }
-            let remainder = String(trimmed.dropFirst(marker.count))
+            let remainder = String(trimmed.dropFirst(kind.marker.count))
                 .trimmingCharacters(in: .whitespacesAndNewlines)
 
             var children = Array(paragraph.children)
@@ -1765,7 +1607,7 @@ public enum MarkdownAttributedBuilder {
                 children[0] = Markdown.Text(remainder)
             }
             let survivors = children.compactMap { $0 as? InlineMarkup }
-            return (title, survivors.isEmpty ? nil : Paragraph(survivors))
+            return (kind, survivors.isEmpty ? nil : Paragraph(survivors))
         }
 
         // MARK: Images
@@ -1943,9 +1785,8 @@ public enum MarkdownAttributedBuilder {
             return context.makeImage()
         }
 
-        /// Widest a diagram may be: the preview's 820 pt minus its 28 pt insets,
-        /// with a little slack so a rounded-up glyph advance cannot clip it.
-        private static let maximumWidth: CGFloat = 750
+        /// Widest an image or diagram is shown: the reading column.
+        private static let maximumWidth = Design.readingWidth
         /// Tallest a local image is shown. A long page capture still fits;
         /// what it bounds is the bitmap one image may decode to.
         private static let maximumImageHeight: CGFloat = 10_000
@@ -1980,7 +1821,7 @@ public enum MarkdownAttributedBuilder {
             tertiaryTextColor: resolve(theme.secondary),
             canvas: resolve(theme.background),
             accent: resolve(theme.accent),
-            hairline: resolve(theme.secondary.withAlpha(0.35)),
+            hairline: appearance.resolving(Design.separator),
             prefersDark: appearance.isDark
         )
     }
@@ -2003,7 +1844,7 @@ public enum MarkdownAttributedBuilder {
         var link: URL?
 
         static func body(_ size: CGFloat) -> InlineStyle {
-            InlineStyle(size: size, weight: .regular, color: Prose.body)
+            InlineStyle(size: size, weight: .regular, color: NSColor.labelColor)
         }
 
         func italic() -> InlineStyle {
@@ -2012,16 +1853,9 @@ public enum MarkdownAttributedBuilder {
             return copy
         }
 
-        /// Plain body text turns heading-coloured; anything coloured already stays.
-        func emphasized() -> InlineStyle {
-            var copy = self
-            if color == Prose.body { copy.color = Prose.headings }
-            return copy
-        }
-
         func bolder() -> InlineStyle {
             var copy = self
-            copy.weight = weight == .regular ? .semibold : .bold
+            copy.weight = .semibold
             return copy
         }
     }

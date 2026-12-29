@@ -60,7 +60,7 @@ private func pngClaiming(side: UInt32) -> Data {
 
 private func markdown(_ source: String, named name: String = "doc.md",
                       in fixture: Fixture) throws -> NSAttributedString {
-    try MarkdownReaderView.content(of: try fixture.file(name, source), theme: .reading, diagrams: nil).text
+    try MarkdownReaderView.content(of: try fixture.file(name, source), theme: .editor, diagrams: nil).text
 }
 
 private func xhtml(_ body: String) -> Data {
@@ -172,7 +172,7 @@ private func xhtml(_ body: String) -> Data {
 
     private func shown(_ reference: String, in project: (fixture: Fixture, document: URL)) throws -> Bool {
         try "x ![alt](\(reference))\n".write(to: project.document, atomically: true, encoding: .utf8)
-        let text = try MarkdownReaderView.content(of: project.document, theme: .reading, diagrams: nil).text
+        let text = try MarkdownReaderView.content(of: project.document, theme: .editor, diagrams: nil).text
         return attachmentCount(in: text) == 1
     }
 
@@ -253,7 +253,7 @@ private func xhtml(_ body: String) -> Data {
             [prefs](x-apple.systempreferences:com.apple.preference.security) [js](javascript:alert(1))
             [missing](nope.md) [anchor](#top)
             """.write(to: project.document, atomically: true, encoding: .utf8)
-        let text = try MarkdownReaderView.content(of: project.document, theme: .reading, diagrams: nil).text
+        let text = try MarkdownReaderView.content(of: project.document, theme: .editor, diagrams: nil).text
         let targets = linkTargets(in: text)
         #expect(Set(targets.keys) == ["web", "mail", "md", "folder", "picture"])
         #expect(targets["web"]?.absoluteString == "https://example.com")
@@ -301,16 +301,16 @@ private func xhtml(_ body: String) -> Data {
 
     @Test func headingKeepsItsTopMarginAfterAParagraph() throws {
         let styles = try styles("para\n\n## Heading\n\nnext\n\n### Third\n")
-        #expect(styles["Heading"]?.paragraphSpacingBefore == 28)
+        #expect(styles["Heading"]?.paragraphSpacingBefore == 32)
         // Straight after a heading the margin is suppressed, as in the CSS.
         #expect(styles["next"]?.paragraphSpacingBefore == 0)
-        #expect(styles["Third"]?.paragraphSpacingBefore == 12)
+        #expect(styles["Third"]?.paragraphSpacingBefore == 16)
     }
 
     @Test func listIsClosedWithTheParagraphGap() throws {
         let styles = try styles("- one\n- two\n\nafter\n")
         #expect(styles["•\tone"]?.paragraphSpacing == 8)
-        #expect(styles["•\ttwo"]?.paragraphSpacing == 20)
+        #expect(styles["•\ttwo"]?.paragraphSpacing == 16)
     }
 
     @Test func codeBlockEndingAListKeepsItsOwnGap() throws {
@@ -328,7 +328,7 @@ private func xhtml(_ body: String) -> Data {
         #expect(colour(of: "func") == CodePalette.adaptive.keyword)
         #expect(colour(of: "\"s\"") == CodePalette.adaptive.string)
         #expect(colour(of: "// note") == CodePalette.adaptive.comment)
-        #expect(colour(of: "a()") == Prose.preCode)
+        #expect(colour(of: "a()") == NSColor.labelColor)
         let first = text.attribute(.paragraphStyle, at: string.range(of: "func").location, effectiveRange: nil) as? NSParagraphStyle
         let indented = text.attribute(.paragraphStyle, at: string.range(of: "let").location, effectiveRange: nil) as? NSParagraphStyle
         #expect(try #require(indented).headIndent > (try #require(first)).headIndent)
@@ -343,11 +343,11 @@ private func xhtml(_ body: String) -> Data {
         #expect(text.length > 900_000)
     }
 
-    @Test func gridTableSaysHowManyRowsItLeftOut() throws {
+    @Test func tableTooLongForAPictureIsShownAsCode() throws {
         let fixture = try Fixture()
-        // More rows than the picture takes, and more than the grid shows.
         let text = try markdown("| a | b |\n|---|---|\n" + String(repeating: "| 1 | 2 |\n", count: 2_050), in: fixture)
-        #expect(text.string.hasSuffix("… 50 more rows not shown"))
+        #expect(!text.string.contains("\u{FFFC}"))
+        #expect((text.attribute(.font, at: text.length - 2, effectiveRange: nil) as? NSFont)?.isFixedPitch == true)
     }
 }
 
@@ -486,21 +486,21 @@ private func xhtml(_ body: String) -> Data {
     @Test func headingTagIsAHeading() throws {
         let all = try paragraphs("<h1 align=\"center\">Big <em>name</em></h1>\n\ntext\n")
         #expect(all.map(\.text) == ["Big name", "text"])
-        #expect(all.first?.font?.pointSize == 36)
+        #expect(all.first?.font?.pointSize == 28)
         #expect(all.first?.style.alignment == .center)
-        #expect(all.last?.font?.pointSize == 16)
+        #expect(all.last?.font?.pointSize == 17)
     }
 
     @Test func detailsAreOpenAndIndented() throws {
         let all = try paragraphs("before\n\n<details>\n<summary>More <b>info</b></summary>\n\nhidden *text*\n\n- item\n\n</details>\n\nafter\n")
         #expect(all.map(\.text) == ["before", "▾ More info", "hidden text", "•\titem", "after"])
-        #expect(all.map(\.style.firstLineHeadIndent) == [0, 0, 26, 26, 0])
+        #expect(all.map(\.style.firstLineHeadIndent) == [0, 0, 24, 24, 0])
     }
 
     @Test func detailsOnOneLine() throws {
         let all = try paragraphs("<details><summary>Title</summary>inside</details>\n\nafter\n")
         #expect(all.map(\.text) == ["▾ Title", "inside", "after"])
-        #expect(all.map(\.style.firstLineHeadIndent) == [0, 26, 0])
+        #expect(all.map(\.style.firstLineHeadIndent) == [0, 24, 0])
     }
 
     @Test func listsGetMarkers() throws {
@@ -582,7 +582,7 @@ private func xhtml(_ body: String) -> Data {
             <!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">
             <html xmlns="http://www.w3.org/1999/xhtml"><body><p id="p1">caf&eacute;&nbsp;au&mdash;lait &amp; more</p></body></html>
             """
-        let rendered = XHTMLAttributedBuilder.build(Data(chapter.utf8), theme: .reading)
+        let rendered = XHTMLAttributedBuilder.build(Data(chapter.utf8), theme: .editor)
         #expect(rendered.text.string.contains("café au—lait & more"))
         #expect(rendered.anchors["p1"] != nil)
     }
@@ -592,32 +592,32 @@ private func xhtml(_ body: String) -> Data {
             <html xmlns="http://www.w3.org/1999/xhtml"><head><title>Blank</title>\
             <style>body { margin: 0 }</style></head><body><div/></body></html>
             """
-        #expect(XHTMLAttributedBuilder.build(Data(page.utf8), theme: .reading).text.length == 0)
+        #expect(XHTMLAttributedBuilder.build(Data(page.utf8), theme: .editor).text.length == 0)
     }
 
     @Test func definitionListsAndCaptionsBreakLines() {
         let rendered = XHTMLAttributedBuilder.build(
             xhtml("<p>Intro</p><dl><dt>Term</dt><dd>Meaning</dd></dl><figure><figcaption>Caption</figcaption></figure>after"),
-            theme: .reading)
+            theme: .editor)
         #expect(rendered.text.string == "Intro\n\nTerm\nMeaning\n\nCaption\n\nafter")
     }
 
     @Test func colspanDoesNotMultiplyTheOutput() {
         let cells = String(repeating: "<td colspan=\"50\"/>", count: 5_000)
         let rows = String(repeating: "<tr><td colspan=\"50\">a</td><td colspan=\"50\">b</td></tr>", count: 500)
-        #expect(XHTMLAttributedBuilder.build(xhtml("<table><tr>\(cells)</tr></table>"), theme: .reading).text.length == 0)
-        #expect(XHTMLAttributedBuilder.build(xhtml("<table>\(rows)</table>"), theme: .reading).text.length < 5_000)
+        #expect(XHTMLAttributedBuilder.build(xhtml("<table><tr>\(cells)</tr></table>"), theme: .editor).text.length == 0)
+        #expect(XHTMLAttributedBuilder.build(xhtml("<table>\(rows)</table>"), theme: .editor).text.length < 5_000)
     }
 
     @Test func aVeryWideRowKeepsItsWords() {
         let row = (0..<200).map { "<td>c\($0)</td>" }.joined()
-        let text = XHTMLAttributedBuilder.build(xhtml("<table><tr>\(row)</tr></table>"), theme: .reading).text.string
+        let text = XHTMLAttributedBuilder.build(xhtml("<table><tr>\(row)</tr></table>"), theme: .editor).text.string
         #expect((0..<200).allSatisfy { text.contains("c\($0)") })
     }
 
     @Test func tablePicturesAreCappedPerChapter() {
         let tables = String(repeating: "<table><tr><td>a</td><td>b</td></tr></table>", count: 300)
-        let rendered = XHTMLAttributedBuilder.build(xhtml(tables), theme: .reading)
+        let rendered = XHTMLAttributedBuilder.build(xhtml(tables), theme: .editor)
         #expect(attachmentCount(in: rendered.text) == 100)
     }
 
@@ -627,18 +627,18 @@ private func xhtml(_ body: String) -> Data {
         // text used to walk every open element.
         let close = open.split(separator: "<").reversed().map { "</" + $0 }.joined()
         let body = String(repeating: open, count: 20_000) + "INNER" + String(repeating: close, count: 20_000)
-        #expect(XHTMLAttributedBuilder.build(xhtml(body), theme: .reading).text.string.contains("INNER"))
+        #expect(XHTMLAttributedBuilder.build(xhtml(body), theme: .editor).text.string.contains("INNER"))
         // The same, unclosed, through the HTML parser, which stops at its
         // own depth limit: what matters is that it comes back.
         let broken = Data(("<html><body>" + String(repeating: open, count: 20_000) + "INNER&nbsp;").utf8)
-        _ = XHTMLAttributedBuilder.build(broken, theme: .reading)
+        _ = XHTMLAttributedBuilder.build(broken, theme: .editor)
     }
 
     @Test func imageOverThePixelCapIsNotDecoded() {
         let huge = pngClaiming(side: 30_000)
         #expect(EPUBImages.decode(huge, isVector: false, fitting: CGSize(width: 640, height: 800)) == nil)
         let rendered = XHTMLAttributedBuilder.build(
-            xhtml("<img src=\"a.png\" alt=\"Figure\"/><img src=\"b.png\"/>"), theme: .reading,
+            xhtml("<img src=\"a.png\" alt=\"Figure\"/><img src=\"b.png\"/>"), theme: .editor,
             context: .init(chapterPath: "c.xhtml", images: ["a.png": huge, "b.png": png()]))
         #expect(attachmentCount(in: rendered.text) == 1)
         #expect(rendered.text.string.contains("[Figure]"))
@@ -649,7 +649,7 @@ private func xhtml(_ body: String) -> Data {
     @Test func svgIsStillShownWhateverItIsCalled() {
         let svg = Data("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\"/></svg>".utf8)
         let rendered = XHTMLAttributedBuilder.build(
-            xhtml("<img src=\"a.svg\"/><img src=\"b.xml\"/><img src=\"c.png\"/>"), theme: .reading,
+            xhtml("<img src=\"a.svg\"/><img src=\"b.xml\"/><img src=\"c.png\"/>"), theme: .editor,
             context: .init(chapterPath: "c.xhtml", images: ["a.svg": svg, "b.xml": svg, "c.png": Data("junk".utf8)]))
         #expect(attachmentCount(in: rendered.text) == 2)
     }
@@ -716,7 +716,7 @@ private func xhtml(_ body: String) -> Data {
     @Test func openingBuildsTheFirstPageOffTheMainActor() throws {
         let (fixture, url) = try book(encrypting: nil)
         _ = fixture
-        let opening = EPUBReaderView.opening(of: try EPUBDocument(url: url), theme: .reading, textScale: 1)
+        let opening = EPUBReaderView.opening(of: try EPUBDocument(url: url), theme: .editor, textScale: 1)
         #expect(opening.path == "OEBPS/c1.xhtml")
         #expect(opening.rendered?.text.string.contains("Hi") == true)
     }

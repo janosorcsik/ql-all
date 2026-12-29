@@ -4,10 +4,7 @@ import Markdown
 /// Draws a GFM table as a picture: proportional type, inline formatting kept
 /// inside the cells and rules between the rows.
 ///
-/// TextKit has no table layout, and a monospaced character grid (the fallback
-/// in `MarkdownAttributedBuilder`) misaligns as soon as a cell holds an emoji
-/// or a wide glyph, because it counts characters rather than measuring them.
-/// Drawing the cells into an image measures them in points instead.
+/// TextKit has no table layout; drawing the cells measures them in points.
 ///
 /// The price is that the table is one attachment: it cannot be selected,
 /// copied or found with ⌘F, and links inside it are not clickable.
@@ -16,35 +13,27 @@ import Markdown
 /// `MarkdownStyler+Tables.swift` (https://github.com/nodes-app/swift-markdown-engine),
 /// Copyright Luca Chen, Apache License 2.0.
 enum MarkdownTableImage {
-    struct Style {
-        var border: NSColor
-        /// The rule under the header row.
-        var headerBorder: NSColor
-        /// Height of a row whose cells are all empty.
-        var lineHeight: CGFloat
-    }
-
-    private static let cellHPadding: CGFloat = 8
-    private static let cellVPadding: CGFloat = 8
+    private static let cellHPadding = Design.Space.s
+    private static let cellVPadding = Design.Space.s
+    /// Room each rule takes; the rule itself is a hairline.
     private static let borderWidth: CGFloat = 1
     private static let minColumnContentWidth: CGFloat = 16
 
     /// Tallest table drawn as an image, in points. Past this the backing
-    /// bitmap becomes hundreds of megabytes; the caller falls back to text.
+    /// bitmap becomes hundreds of megabytes; the caller shows the table as code.
     private static let maxHeight: CGFloat = 12_000
 
     private static let drawingOptions: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
 
     /// `nil` when the table cannot be drawn within `availableWidth` without
-    /// breaking words apart, or would be implausibly tall. The caller then
-    /// uses the text grid, which can hard-wrap anything.
+    /// breaking words apart, or would be implausibly tall.
     ///
     /// `rows[0]` is the header. Every row must already be padded to
-    /// `alignments.count` cells.
+    /// `alignments.count` cells. `lineHeight` is the height of an empty row.
     static func render(rows: [[NSAttributedString]],
                        alignments: [Table.ColumnAlignment?],
                        availableWidth: CGFloat,
-                       style: Style) -> NSImage? {
+                       lineHeight: CGFloat) -> NSImage? {
         let columnCount = alignments.count
         guard columnCount > 0, !rows.isEmpty,
               rows.allSatisfy({ $0.count == columnCount }) else { return nil }
@@ -63,7 +52,7 @@ enum MarkdownTableImage {
         // Everything fits on one line → natural widths. Too wide → shrink, but
         // never below a column's widest word, sharing the slack above the
         // minimums in proportion to each column's stretch. Even the minimums
-        // do not fit → give up and let the text grid wrap mid-word.
+        // do not fit → give up.
         let chrome = CGFloat(columnCount - 1) * 2 * cellHPadding + CGFloat(columnCount + 1) * borderWidth
         let contentAvailable = availableWidth - chrome
         let sumMax = maxWidths.reduce(0, +)
@@ -80,14 +69,14 @@ enum MarkdownTableImage {
 
         let aligned = rows.map { row in
             row.enumerated().map { column, cell in
-                withAlignment(cell, alignments[column], lineHeight: style.lineHeight)
+                withAlignment(cell, alignments[column], lineHeight: lineHeight)
             }
         }
 
         var rowHeights: [CGFloat] = []
         rowHeights.reserveCapacity(aligned.count)
         for row in aligned {
-            var height = style.lineHeight
+            var height = lineHeight
             for (column, cell) in row.enumerated() {
                 height = max(height, cellHeight(cell, width: columnWidths[column]))
             }
@@ -113,7 +102,7 @@ enum MarkdownTableImage {
         }
 
         // A drawing handler rather than a bitmap: it runs at display time, so
-        // the theme's dynamic colours resolve against the live appearance.
+        // the separator colour resolves against the live appearance.
         return NSImage(size: size, flipped: true) { _ in
             // Rules between rows only, no box and no column lines: the
             // typography design's table.
@@ -122,8 +111,8 @@ enum MarkdownTableImage {
                 let rule = NSBezierPath()
                 rule.move(to: NSPoint(x: 0, y: y))
                 rule.line(to: NSPoint(x: size.width, y: y))
-                rule.lineWidth = borderWidth
-                (row == 1 ? style.headerBorder : style.border).setStroke()
+                rule.lineWidth = Design.hairline
+                Design.separator.setStroke()
                 rule.stroke()
             }
 
