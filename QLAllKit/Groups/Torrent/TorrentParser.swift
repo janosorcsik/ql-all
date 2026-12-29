@@ -1,7 +1,6 @@
 import CryptoKit
 import Foundation
 
-/// Parses a `.torrent` file's raw bytes (bencode) into `TorrentMetadata`.
 enum TorrentParser {
     static func parse(data: Data) throws -> TorrentMetadata {
         var decoder = BencodeDecoder(data: data)
@@ -19,9 +18,7 @@ enum TorrentParser {
 
         let listing = try parseFiles(info: info, rootName: name, pieceLength: pieceLength)
 
-        // Info-hash is SHA-1 of the info dictionary's *original bytes*,
-        // never a re-encoding of the parsed structure. A v2-only torrent is
-        // known by the SHA-256 of the same bytes instead.
+        // Hash the original bytes, never a re-encoding; v2-only torrents use SHA-256.
         let infoBytes = data.subdata(in: info.byteRange)
         let digest = listing.isV2Only
             ? Array(SHA256.hash(data: infoBytes)) : Array(Insecure.SHA1.hash(data: infoBytes))
@@ -54,8 +51,6 @@ enum TorrentParser {
         )
     }
 
-    /// The files a torrent declares: the first `TorrentDocument.fileLimit`
-    /// as entries, all of them in `count` and `totalSize`.
     private struct Listing {
         var files: [TorrentFileEntry] = []
         var count = 0
@@ -75,8 +70,7 @@ enum TorrentParser {
                 guard let length = fileNode.value(forKey: "length")?.asInteger, length >= 0 else {
                     throw TorrentParseError.missingFileLength
                 }
-                // Every length is read, for the totals; only the files the
-                // outline will show get a path built.
+                // Totals read every length; only shown files get a path built.
                 if listing.files.count < TorrentDocument.fileLimit {
                     let pathSegments = fileNode.value(forKey: "path.utf-8")?.asList
                         ?? fileNode.value(forKey: "path")?.asList
@@ -95,7 +89,6 @@ enum TorrentParser {
         if info.value(forKey: "length") == nil, let tree = info.value(forKey: "file tree") {
             try parseFileTree(tree, depth: 0, path: [], pieceLength: pieceLength, into: &listing)
             listing.isV2Only = true
-            // One file at the top of the tree is a single-file torrent.
             if listing.count == 1, let only = listing.files.first, !only.path.contains("/") {
                 listing.files = [TorrentFileEntry(path: rootName, size: only.size, pieceCount: only.pieceCount)]
                 listing.isMultiFile = false
@@ -103,7 +96,6 @@ enum TorrentParser {
             return listing
         }
 
-        // Single-file torrent: length lives directly on the info dictionary.
         guard let length = info.value(forKey: "length")?.asInteger, length >= 0 else {
             throw TorrentParseError.missingFileLength
         }
@@ -115,9 +107,7 @@ enum TorrentParser {
         return listing
     }
 
-    /// Walks a v2 `file tree` (BEP 52): dictionaries keyed by path segment,
-    /// where the empty key marks a file and holds its `length`. Counted and
-    /// capped exactly as the v1 list is.
+    /// v2 `file tree` (BEP 52): dictionaries keyed by path segment; the empty key marks a file.
     private static func parseFileTree(
         _ node: BencodeNode,
         depth: Int,
@@ -140,7 +130,6 @@ enum TorrentParser {
                 listing.count += 1
                 listing.totalSize = listing.totalSize.saturatingAdd(length)
             } else if depth < maxPathDepth {
-                // Past the limit nothing reads the path, so nothing builds it.
                 let name = listing.files.count < TorrentDocument.fileLimit ? segment(pair.key) : ""
                 try parseFileTree(pair.value, depth: depth + 1, path: name.isEmpty ? path : path + [name],
                                   pieceLength: pieceLength, into: &listing)
@@ -148,15 +137,11 @@ enum TorrentParser {
         }
     }
 
-    /// Deepest path the tree will build, and the longest segment kept. A real
-    /// torrent is a few levels deep with names under 255 bytes; a crafted one
-    /// can carry millions of segments, and the tree builder keeps one string
-    /// per prefix.
+    /// A crafted torrent can carry millions of segments, and the tree keeps a string per prefix.
     static let maxPathDepth = 64
     static let maxSegmentBytes = 255
 
-    /// Joins a `path` list, keeping segments that are not valid UTF-8 (older
-    /// clients wrote the local codepage) rather than silently dropping them.
+    /// Keeps non-UTF-8 segments (older clients wrote the local codepage).
     private static func path(from segments: [BencodeNode]) -> String {
         segments.prefix(maxPathDepth)
             .compactMap(\.asString)
@@ -167,15 +152,11 @@ enum TorrentParser {
 
     private static func segment(_ bytes: Data) -> String {
         String(decoding: bytes.prefix(maxSegmentBytes), as: UTF8.self)
-            // The tree splits on "/", so one inside a segment would invent a
-            // directory that is not there.
+            // The tree splits on "/".
             .replacingOccurrences(of: "/", with: "∕")
     }
 
-    /// Longest name, comment or creator kept, in Unicode scalars. Each is
-    /// drawn on one line that runs out of room long before this; uncut, a
-    /// megabyte of text would still be laid out, and the name
-    /// percent-encoded into the magnet link.
+    /// In Unicode scalars; uncut, a megabyte of text would still be laid out and percent-encoded.
     static let maxTextLength = 1_000
 
     private static func clipped(_ text: String) -> String {
@@ -185,10 +166,7 @@ enum TorrentParser {
         return String(scalars[..<end]) + "…"
     }
 
-    /// Trackers kept, and the longest announce URL taken for one. Public
-    /// tracker lists run to a couple of hundred URLs of a hundred-odd bytes;
-    /// a longer one is dropped rather than cut, since a cut URL in the
-    /// magnet link is a wrong URL.
+    /// Overlong URLs are dropped rather than cut: a cut URL in the magnet link is wrong.
     static let maxTrackers = 1_000
     static let maxTrackerBytes = 2_048
 
@@ -215,9 +193,7 @@ enum TorrentParser {
             add(announce)
         }
 
-        // announce-list is a list of tiers; each tier is normally a list of
-        // URL strings, but some encoders flatten it to a bare list of
-        // strings, so both shapes are handled.
+        // A list of tiers, though some encoders flatten it to a bare list of strings.
         if let tiers = root.value(forKey: "announce-list")?.asList {
             for tier in tiers {
                 if let urls = tier.asList {

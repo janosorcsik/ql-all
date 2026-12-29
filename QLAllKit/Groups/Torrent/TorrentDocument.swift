@@ -1,22 +1,16 @@
 import Foundation
 
-/// A parsed `.torrent` file with its files arranged as a tree.
 public struct TorrentDocument: Sendable {
     static let sizeLimit = 8 * 1024 * 1024 // .torrent files are small; 8 MB is generous headroom
 
-    /// Files the outline shows, as `ArchiveDocument.entryLimit`: a torrent
-    /// can declare hundreds of thousands, and past this the outline stops
-    /// being useful. The header counts all of them and says where it stopped.
+    /// Torrents can declare hundreds of thousands of files; the outline stops here.
     public static let fileLimit = 20_000
-    /// Rows the tree builds, folders included. A real tree has fewer folders
-    /// than files; a crafted one puts each file under dozens of its own, and
-    /// every folder is a node and an index entry.
+    /// Rows including folders: a crafted torrent can nest each file under dozens of its own.
     static let rowLimit = 2 * fileLimit
 
     public let roots: [FileNode]
     public let metadata: TorrentMetadata
     public let magnetLink: String
-    /// How many of `metadata.fileCount` files made it into `roots`.
     public let shownFileCount: Int
     public var isTruncated: Bool { shownFileCount < metadata.fileCount }
 
@@ -59,9 +53,7 @@ public struct TorrentDocument: Sendable {
 }
 
 private extension CharacterSet {
-    /// A conservative allowed-set for magnet link query values: alphanumerics
-    /// plus a handful of characters that don't need escaping, everything
-    /// else (including `&`, `=`, `:`, `/`) gets percent-encoded.
+    /// Conservative: `&`, `=`, `:`, `/` and the like get percent-encoded.
     static let urlQueryValueAllowed: CharacterSet = {
         var set = CharacterSet.alphanumerics
         set.insert(charactersIn: "-._~")
@@ -70,8 +62,7 @@ private extension CharacterSet {
 }
 
 public extension TorrentDocument {
-    /// A short one-line summary for the header, e.g.
-    /// "3 files · 4.2 GB · 1 MiB pieces · private"
+    /// e.g. "3 files · 4.2 GB · 1 MiB pieces · private"
     var summary: String {
         var parts: [String] = []
         parts.append(Human.count(metadata.fileCount, "file"))

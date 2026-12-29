@@ -1,11 +1,7 @@
 import Foundation
 
-/// Minimal Bencode (BitTorrent's encoding format) reader.
-///
-/// Bencode has exactly four shapes: integers (`i<digits>e`), byte strings
-/// (`<length>:<bytes>`), lists (`l...e`) and dictionaries (`d...e`), where
-/// keys are always byte strings. This decoder walks a `.torrent` file's raw
-/// bytes once, left to right, with no backtracking.
+/// Bencode: integers (`i<digits>e`), byte strings (`<length>:<bytes>`),
+/// lists (`l...e`) and dictionaries (`d...e`) keyed by byte strings.
 enum BencodeValue {
     case integer(Int64)
     case string(Data)
@@ -13,11 +9,8 @@ enum BencodeValue {
     case dictionary([(key: Data, value: BencodeNode)])
 }
 
-/// A decoded value together with the exact byte range it occupied in the
-/// source file. The range matters for the `info` dictionary specifically:
-/// a torrent's info-hash is the SHA-1 of the dictionary's *original bytes*,
-/// not a re-encoding of the parsed structure (bencode has no canonical
-/// re-serialization guarantee across implementations).
+/// Keeps the source byte range: the info-hash is the SHA-1 of the `info`
+/// dictionary's original bytes, not a re-encoding.
 struct BencodeNode {
     let value: BencodeValue
     let byteRange: Range<Int>
@@ -53,24 +46,18 @@ struct BencodeDecoder {
     private var depth: Int = 0
     private var nodes: Int = 0
 
-    /// Real torrents nest 3–4 levels. A hostile file could nest thousands of
-    /// `l`/`d` openers and blow the stack inside a sandboxed extension.
+    /// A hostile file could nest thousands of `l`/`d` openers and blow the stack.
     private static let maxDepth = 64
 
-    /// Values the decoder will build. Each costs some 40 bytes of memory
-    /// however little it takes on disk (`le` is two bytes), so the file size
-    /// limit alone does not bound what a file decodes to. The densest real
-    /// structure, a flat list of one-letter files, is a value per six bytes:
-    /// 1.4 million in a torrent at `TorrentDocument.sizeLimit`.
+    /// Each value costs ~40 bytes of memory but can be 2 bytes on disk (`le`), so the
+    /// file size limit alone doesn't bound memory. Real torrents stay under ~1.4 million.
     private static let maxNodes = 2_000_000
 
     init(data: Data) {
         self.bytes = [UInt8](data)
     }
 
-    /// Decodes the single root value at the start of the buffer. Torrent
-    /// files always have exactly one root (a dictionary), so any bytes left
-    /// over afterwards indicate corruption.
+    /// Bytes left over after the single root value mean corruption.
     mutating func decodeRoot() throws -> BencodeNode {
         let root = try decodeNode()
         guard cursor == bytes.count else { throw BencodeError.extraBytesAfterRoot }
@@ -129,7 +116,6 @@ struct BencodeDecoder {
     }
 
     private mutating func decodeInteger() throws -> Int64 {
-        // Format: i<digits>e, digits may have a leading '-'.
         cursor += 1 // consume 'i'
         let digitsStart = cursor
         while try peek() != UInt8(ascii: "e") {
@@ -144,7 +130,6 @@ struct BencodeDecoder {
     }
 
     private mutating func decodeByteString() throws -> Data {
-        // Format: <length>:<bytes>
         let lengthStart = cursor
         while try peek() != UInt8(ascii: ":") {
             cursor += 1
@@ -163,8 +148,6 @@ struct BencodeDecoder {
 }
 
 extension BencodeNode {
-    /// Convenience accessor for dictionary lookups by UTF-8 key name.
-    /// Returns `nil` if this node isn't a dictionary or the key is absent.
     func value(forKey key: String) -> BencodeNode? {
         guard case .dictionary(let pairs) = value else { return nil }
         let keyData = Data(key.utf8)

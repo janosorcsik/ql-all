@@ -1,14 +1,11 @@
 import Foundation
 
-/// One entry from a multi-file torrent's `info.files` list (or the single
-/// synthesized entry for a single-file torrent).
 public struct TorrentFileEntry: Sendable {
     public let path: String
     public let size: Int64
     public let pieceCount: Int
 }
 
-/// Everything extracted from a `.torrent` file's bencoded contents.
 public struct TorrentMetadata: Sendable {
     public let name: String
     public let totalSize: Int64
@@ -19,8 +16,7 @@ public struct TorrentMetadata: Sendable {
     public let createdBy: String?
     public let creationDate: Date?
     public let trackers: [String]
-    /// The first `TorrentDocument.fileLimit` files; `fileCount` and
-    /// `totalSize` cover all of them.
+    /// The first `TorrentDocument.fileLimit` files; `fileCount` and `totalSize` cover all.
     public let files: [TorrentFileEntry]
     public let fileCount: Int
     public let isMultiFile: Bool

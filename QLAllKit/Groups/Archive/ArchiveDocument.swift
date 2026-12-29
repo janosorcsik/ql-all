@@ -1,40 +1,27 @@
 import Foundation
 
-/// An archive's listing as a tree, plus the totals worth knowing before
-/// unpacking it.
 public struct ArchiveDocument: Sendable {
     public let roots: [FileNode]
     public let fileCount: Int
     public let directoryCount: Int
     public let symlinkCount: Int
-    /// Sum of every entry's uncompressed size. `libarchive` reports -1 for
-    /// entries whose size the format does not record up front; those count 0.
+    /// Entries libarchive reports as -1 (size not recorded up front) count 0.
     public let uncompressedSize: Int64
-    /// Size of the archive file itself.
     public let compressedSize: Int64
     public let format: String
 
-    /// Formats whose entry count can run into six figures. Beyond this the
-    /// outline view stops being useful and the walk stops being cheap, so the
-    /// listing is cut short and the header says so.
+    /// Beyond this the outline stops being useful and the walk stops being cheap.
     public static let entryLimit = 20_000
-    /// Wall-clock budget for the header walk. Stream formats decompress every
-    /// body they skip, so a huge `.tar.xz` would otherwise take minutes.
+    /// Stream formats decompress every body they skip; a huge `.tar.xz` could take minutes.
     static let listingBudget: Duration = .seconds(4)
-    /// Deepest path the tree builds and the longest path kept. Real archives
-    /// are a few dozen levels at most; a crafted one can nest thousands deep,
-    /// and the tree keeps a string per directory.
+    /// A crafted archive can nest thousands deep, and the tree keeps a string per directory.
     static let maxDepth = 64
     static let maxPathBytes = 1024
-    /// Rows the tree builds, synthesised folders included. A real archive
-    /// has fewer folders than files; a crafted one puts each entry under
-    /// dozens of its own, and every folder is a node and an index entry.
+    /// Rows including synthesised folders: a crafted archive can nest each entry under dozens of its own.
     static let rowLimit = 2 * entryLimit
 
-    /// How many of the listed entries made it into `roots`.
     public let shownEntryCount: Int
     public private(set) var isTruncated: Bool
-    /// A damaged header ended the listing early.
     public let isDamaged: Bool
 
     public init(url: URL) throws {
@@ -48,8 +35,7 @@ public struct ArchiveDocument: Sendable {
         isTruncated = listing.isTruncated
         isDamaged = listing.isDamaged
         guard !entries.isEmpty else { throw QLAllError.empty }
-        // A lone compressed file lists as one entry called "data"; show the
-        // name it will have once decompressed.
+        // libarchive lists a lone compressed file as one entry called "data".
         if singleFile, entries.count == 1, let only = entries.first, only.path == "data" {
             entries = [LibArchive.Entry(path: url.deletingPathExtension().lastPathComponent,
                                         size: only.size, isDirectory: false, isSymlink: false,
@@ -64,7 +50,6 @@ public struct ArchiveDocument: Sendable {
             if entry.isDirectory {
                 directories += 1
             } else {
-                // A link is a link, not a file as well.
                 if entry.isSymlink { symlinks += 1 } else { files += 1 }
                 if entry.size > 0 { bytes = bytes.saturatingAdd(entry.size) }
             }
@@ -81,8 +66,7 @@ public struct ArchiveDocument: Sendable {
         if shownEntryCount < entries.count { isTruncated = true }
     }
 
-    /// Cuts a path to `maxDepth` components and `maxPathBytes`, and drops
-    /// empty components so `a//b` does not invent an unnamed folder.
+    /// Drops empty components so `a//b` does not invent an unnamed folder.
     private static func bounded(_ path: String) -> String {
         var components = path.split(separator: "/", omittingEmptySubsequences: true)
         if components.count > maxDepth { components = Array(components.suffix(maxDepth)) }
@@ -93,8 +77,7 @@ public struct ArchiveDocument: Sendable {
         return String(decoding: joined.utf8.suffix(maxPathBytes), as: UTF8.self)
     }
 
-    /// `notes.txt.gz`, not `backup.tar.gz`: a single compressed stream with
-    /// no archive inside.
+    /// `notes.txt.gz`, not `backup.tar.gz`.
     static func isSingleCompressedFile(_ url: URL) -> Bool {
         let ext = url.pathExtension.lowercased()
         guard ["gz", "bz2", "xz", "lz", "lzma", "z", "zst"].contains(ext) else { return false }
@@ -130,7 +113,7 @@ public struct ArchiveDocument: Sendable {
 }
 
 public extension ArchiveDocument {
-    /// Header line: `ZIP · 214 files, 18 folders · 4.2 MB on disk, 11.8 MB unpacked · 36%`
+    /// `ZIP · 214 files, 18 folders · 4.2 MB on disk, 11.8 MB unpacked · 36%`
     var summary: String {
         var parts: [String] = [format]
 
@@ -145,9 +128,7 @@ public extension ArchiveDocument {
         }
         parts.append(sizes)
 
-        // Ratio as "space saved", the way every archiver states it. Solid
-        // archives can exceed 100% saving on the last entry's estimate, and a
-        // store-only zip is slightly *larger* than its contents, so clamp.
+        // "Space saved", clamped: solid archives can exceed 100% and store-only zips go negative.
         if uncompressedSize > 0, compressedSize > 0 {
             let saved = 100 - Int((Double(compressedSize) / Double(uncompressedSize) * 100).rounded())
             if saved > 0 { parts.append("\(saved)% smaller") }

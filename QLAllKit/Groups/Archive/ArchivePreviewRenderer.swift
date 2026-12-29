@@ -1,7 +1,6 @@
 import AppKit
 import QuickLookUI
 
-/// An archive listing laid out the way Finder shows a folder.
 @MainActor
 public final class ArchivePreviewRenderer: PreviewRenderer {
     public init() {}

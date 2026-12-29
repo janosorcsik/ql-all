@@ -1,8 +1,6 @@
 import AppKit
 import QuickLookUI
 
-/// A torrent's files laid out the way Finder shows a folder. The facts
-/// people copy (hash, magnet link) and where it came from sit in a footer.
 @MainActor
 public final class TorrentPreviewRenderer: PreviewRenderer {
     public init() {}

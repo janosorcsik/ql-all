@@ -1,65 +1,34 @@
 import CLibArchive
 import Foundation
 
-/// A thin Swift face on the system libarchive.
-///
-/// macOS ships `/usr/lib/libarchive.2.dylib` and the SDK carries its linker
-/// stub, so this costs the bundle nothing: no vendored binary, no SPM package,
-/// no `dlopen` dance. Only the two public headers are vendored (see
-/// `Vendor/libarchive/`), because the SDK omits them.
-///
-/// libarchive's reader is strictly sequential — you walk headers forward and
-/// may read the body of the entry you are currently standing on. There is no
-/// seek-to-name. Every function here therefore opens the file, walks once, and
-/// closes. For an EPUB that means two passes (find `container.xml`, then the
-/// OPF and its neighbours), which is nothing for a file of this size and keeps
-/// the API honest about what the library can actually do.
-///
-/// The archive is opened with every format the app claims and every filter
-/// the library decodes itself enabled, so the same code reads zip, 7z, rar,
-/// tar and the compressed tar variants. The only other gate on what we
-/// handle is the UTI list in the extension's Info.plist.
+/// The system libarchive (`/usr/lib/libarchive.2.dylib`); only its headers are vendored
+/// in `Vendor/libarchive/` because the SDK omits them.
+/// The reader is strictly sequential with no seek-to-name, so each call opens, walks once, and closes.
 public enum LibArchive {
-    /// Read block size handed to libarchive. 64 KB is still above the point
-    /// where syscall overhead matters (a 1.3 GB `.tar.gz` lists no slower
-    /// than with 256 KB), and it is the step the time budget is checked in:
-    /// LZMA can turn one such block into half a gigabyte.
+    /// Also the step the time budget is checked in: LZMA can turn one block into half a gigabyte.
     private static let blockSize = 64 * 1024
 
-    /// One header record from the archive.
     public struct Entry: Sendable {
         public let path: String
-        /// Uncompressed size in bytes. `-1` when the archive does not record
-        /// it up front (some streamed formats).
+        /// `-1` when the format does not record it up front.
         public let size: Int64
         public let isDirectory: Bool
         public let isSymlink: Bool
-        /// POSIX mode bits, or `0` when the format carries none.
+        /// `0` when the format carries none.
         public let mode: UInt16
         public let modified: Date?
         public let symlinkTarget: String?
     }
 
-    /// What `list` found, and why it stopped if it stopped early.
     public struct Listing: Sendable {
         public let entries: [Entry]
-        /// More entries exist than `limit`, or the deadline passed.
         public let isTruncated: Bool
-        /// A damaged header ended the walk after some entries were read.
         public let isDamaged: Bool
     }
 
-    /// Headers the archive declares, without reading any file bodies.
-    ///
-    /// Stops after `limit` entries or at `deadline`, whichever comes first:
-    /// for stream formats (`.tar.xz`, `.deb`) skipping a body means
-    /// decompressing it, so walking a 50 GB tarball to the end is not an
-    /// option. The deadline holds inside a body too, not only between
-    /// headers. A damaged header after the first entry returns what was read
-    /// rather than nothing — a truncated download still lists its start.
-    ///
-    /// `allowRaw` also accepts a single compressed file (`notes.txt.gz`),
-    /// which libarchive reports as one entry named `data`.
+    /// For stream formats skipping a body means decompressing it, hence `limit` and `deadline`.
+    /// A damaged header returns what was read, so a truncated download still lists its start.
+    /// `allowRaw` accepts a single compressed file, reported as one entry named `data`.
     public static func list(at url: URL, limit: Int, deadline: ContinuousClock.Instant,
                             allowRaw: Bool = false) throws -> Listing {
         var entries: [Entry] = []
@@ -81,23 +50,15 @@ public enum LibArchive {
         return Listing(entries: entries, isTruncated: truncated, isDamaged: false)
     }
 
-    /// Pull a known set of paths out in a single pass.
-    ///
-    /// Returns only the paths that were actually found and read, so the
-    /// caller can tell a missing file from an empty one. An entry that fails
-    /// to decompress (a CRC error, an unsupported method) or inflates past
-    /// `maxEntryBytes` is treated as missing instead of failing the whole
-    /// pass. `maxTotalBytes` bounds everything held at once: a small archive
-    /// can decompress to gigabytes. `deadline` bounds the walk the same way
-    /// it does for `list`; whatever was not reached by then is missing.
+    /// Entries that fail to decompress, exceed `maxEntryBytes`, or aren't reached by
+    /// `deadline` are missing from the result. `maxTotalBytes` guards against zip bombs.
     public static func extract(at url: URL, paths: Set<String>,
                                maxEntryBytes: Int = 64 * 1024 * 1024,
                                maxTotalBytes: Int = 512 * 1024 * 1024,
                                deadline: ContinuousClock.Instant = .now + extractBudget) throws -> [String: Data] {
         guard !paths.isEmpty else { return [:] }
         var found: [String: Data] = [:]
-        // Names, not a count: two entries with the same wanted name would
-        // otherwise end the pass before the other wanted paths were reached.
+        // Names, not a count: duplicate entries would otherwise end the pass early.
         var attempted = Set<String>()
         var total = 0
         try walk(url, deadline: deadline) { entry, read in
@@ -109,17 +70,12 @@ public enum LibArchive {
                 found[entry.path] = data
                 total += data.count
             }
-            // Stop as soon as the last wanted path is in hand rather than
-            // dragging the reader through the rest of the archive.
             return attempted.count == paths.count || total >= maxTotalBytes ? .stop : .skip
         }
         return found
     }
 
-    /// Wall-clock budget for one `extract` pass unless the caller sets its
-    /// own. Inflating a few hundred megabytes of wanted entries takes about a
-    /// second; only a file built to stall (a stream archive in a book's
-    /// clothes, entries that inflate to gigabytes) gets anywhere near this.
+    /// Real files take about a second; only one built to stall gets near this.
     public static let extractBudget: Duration = .seconds(10)
 
 
@@ -130,10 +86,6 @@ public enum LibArchive {
         case stop
     }
 
-    /// Open, iterate headers, close. The `body` closure is handed the header
-    /// plus a lazy reader for that entry's contents; whatever it leaves
-    /// unread is skipped.
-    ///
     /// Returns `false` when `deadline` passed before the walk was over.
     @discardableResult
     private static func walk(
@@ -146,8 +98,7 @@ public enum LibArchive {
         // libarchive holds the source unretained: keep it until the reader
         // is freed (defers run last-declared first).
         defer { withExtendedLifetime(source) {} }
-        // Named here, because with its filter left out below libarchive
-        // would only call the file unrecognized.
+        // Named here: with its filter left out, libarchive would only say "unrecognized".
         if let compression = source.programCompression() {
             throw QLAllError.unsupported("\(compression) compression")
         }
@@ -157,12 +108,8 @@ public enum LibArchive {
         }
         defer { archive_read_free(handle) }
 
-        // The filters the system library decodes itself, in `filter_all`'s
-        // order. Not `filter_all`: for zstd, lz4, lzop, grzip and lrzip the
-        // library has no code of its own and runs the program of that name
-        // from PATH, and an extension must not run programs on a file it was
-        // merely shown. Anything but OK is how a filter says it would do the
-        // same.
+        // Not `filter_all`: for zstd, lz4, lzop, grzip and lrzip libarchive runs an external
+        // program from PATH, which an extension must not do. Non-OK means the same.
         let filters = [
             archive_read_support_filter_bzip2, archive_read_support_filter_compress,
             archive_read_support_filter_gzip, archive_read_support_filter_lzip,
@@ -173,18 +120,12 @@ public enum LibArchive {
             throw QLAllError.unsupported("a compression this Mac's libarchive lacks")
         }
         if allowRaw {
-            // A lone compressed stream: a tar or cpio if it turns out to hold
-            // one, otherwise the single file. Raw is left out everywhere
-            // else — with it, anything that is not an archive would list as
-            // one entry instead of failing.
+            // Raw only here: elsewhere any non-archive would list as one entry instead of failing.
             archive_read_support_format_tar(handle)
             archive_read_support_format_cpio(handle)
             archive_read_support_format_raw(handle)
         } else {
-            // Every format the app claims, by name and in `format_all`'s
-            // order. Not `format_all` itself: it adds mtree, whose reader
-            // claims ordinary text as a file-system spec and lists the
-            // file's words as entries, and warc, which nothing here claims.
+            // Not `format_all`: its mtree reader claims plain text and lists its words as entries.
             archive_read_support_format_ar(handle)
             archive_read_support_format_cpio(handle)
             archive_read_support_format_empty(handle)
@@ -197,8 +138,7 @@ public enum LibArchive {
             archive_read_support_format_by_code(handle, rar5Format)
             archive_read_support_format_iso9660(handle)
             archive_read_support_format_zip(handle)
-            // As `format_all` does: a reader that is built without one of
-            // its libraries leaves a warning behind that is nobody's error.
+            // As `format_all` does: readers built without a library leave a harmless warning.
             archive_clear_error(handle)
         }
 
@@ -221,33 +161,25 @@ public enum LibArchive {
             let step = try body(entry) { maxBytes in
                 try readData(handle, expecting: entry.size, maxBytes: maxBytes)
             }
-            // Before the skip, not after: behind a stream filter, skipping
-            // the body the caller just declined means decompressing it.
+            // Before the skip: behind a stream filter, skipping means decompressing.
             if step == .stop { return true }
-            // After a read as well: one that gave up on an oversized entry
-            // has left the body where it was.
+            // After a read too: one that gave up on an oversized entry left the body unread.
             if try !skipBody(handle, deadline: deadline) { return false }
         }
     }
 
-    /// RAR 5, which the vendored 3.3 header has no name for; the system
-    /// library does (`ARCHIVE_FORMAT_RAR_V5`).
+    /// `ARCHIVE_FORMAT_RAR_V5`, missing from the vendored 3.3 header.
     private static let rar5Format: Int32 = 0x100000
 
-    /// Moves past the body of the entry the reader is standing on. Returns
-    /// `false` when `deadline` passed first.
+    /// Returns `false` when `deadline` passed first.
     private static func skipBody(_ handle: OpaquePointer, deadline: ContinuousClock.Instant) throws -> Bool {
-        // With no stream filter (zip, 7z, a plain tar) the format's own skip
-        // is a seek, and a raw stream's is nothing at all; reading in their
-        // place would decompress what skipping leaves alone.
+        // Without a stream filter (zip, 7z, plain tar) the format's skip is a seek.
         guard archive_filter_count(handle) > 1,
               archive_format(handle) & ARCHIVE_FORMAT_BASE_MASK != ARCHIVE_FORMAT_RAW else {
             archive_read_data_skip(handle)
             return true
         }
-        // Behind gzip, xz and the like there is nothing to seek over: the
-        // body is decompressed either way. Doing it a block at a time is the
-        // same work, with the clock and cancellation looked at in between.
+        // Behind gzip, xz etc. the body is decompressed anyway; block by block lets us check the clock.
         var block: UnsafeRawPointer?
         var size = 0
         var offset: Int64 = 0
@@ -255,8 +187,7 @@ public enum LibArchive {
             let status = archive_read_data_block(handle, &block, &size, &offset)
             if status == ARCHIVE_EOF { return true }
             guard status == ARCHIVE_OK || status == ARCHIVE_WARN else {
-                // An unreadable body: leave it to the format's skip, and to
-                // the next header to say whether the archive is still usable.
+                // Let the next header decide whether the archive is still usable.
                 archive_read_data_skip(handle)
                 return true
             }
@@ -265,14 +196,8 @@ public enum LibArchive {
         }
     }
 
-    /// The file, as libarchive's byte source.
-    ///
-    /// libarchive would open the file itself, but then nothing can stop it
-    /// in the middle of a call: one header read or one skip can decompress
-    /// gigabytes inside the format's own code (a solid 7z or RAR, a zip
-    /// entry whose length is only known at its end). Every byte it sees
-    /// comes through `read`, so that is where the budget and cancellation
-    /// hold whatever the format is doing.
+    /// Our own byte source, because one libarchive call can decompress gigabytes (solid 7z/RAR);
+    /// every byte passes through `read`, where the budget and cancellation are enforced.
     private final class Source {
         private let descriptor: Int32
         private let size: Int64
@@ -296,10 +221,8 @@ public enum LibArchive {
             block.deallocate()
         }
 
-        /// Compressions libarchive only reads by running a program, by the
-        /// bytes their streams open with. The text ones are spelled out as
-        /// far as libarchive itself checks them: a tar starts with its first
-        /// file's name, and a file may well be called `LRZI`.
+        /// Magic bytes of compressions libarchive only reads via an external program. Text magics
+        /// are matched as fully as libarchive does: a tar starts with a file name, which may be `LRZI`.
         private static let programCompressions: [(magic: [UInt8], name: String)] = {
             var known: [(magic: [UInt8], name: String)] = [
                 ([0x28, 0xB5, 0x2F, 0xFD], "Zstandard"),
@@ -316,7 +239,6 @@ public enum LibArchive {
             return known
         }()
 
-        /// The name of the program-only compression the file opens with.
         func programCompression() -> String? {
             let count = pread(descriptor, block, 16, 0)
             guard count > 0 else { return nil }
@@ -338,8 +260,7 @@ public enum LibArchive {
                 guard let source, let buffer else { return -1 }
                 return Unmanaged<Source>.fromOpaque(source).takeUnretainedValue().read(into: buffer)
             }
-            // Seek and skip are what keep a zip or 7z listing from reading
-            // the bodies at all.
+            // Seek and skip keep a zip or 7z listing from reading bodies.
             archive_read_set_skip_callback(handle) { _, source, request in
                 guard let source else { return 0 }
                 return Unmanaged<Source>.fromOpaque(source).takeUnretainedValue().skip(request)
@@ -353,9 +274,8 @@ public enum LibArchive {
             return archive_read_open1(handle)
         }
 
-        /// Never past the end of the file: `lseek` would go there happily,
-        /// and a cut-off archive would then end cleanly instead of being
-        /// seen as damaged. Zero makes libarchive read its way forward.
+        /// Never past EOF, or a cut-off archive would end cleanly instead of reading as damaged.
+        /// Zero makes libarchive read its way forward.
         private func skip(_ request: Int64) -> Int64 {
             let position = lseek(descriptor, 0, SEEK_CUR)
             guard position >= 0, request <= size - position,
@@ -377,9 +297,7 @@ public enum LibArchive {
     }
 
     private static func makeEntry(_ raw: OpaquePointer) -> Entry {
-        // archive_entry_pathname can return NULL for entries with a name the
-        // current locale cannot represent; the UTF-8 accessor is the safer
-        // first choice and the plain one is the fallback.
+        // archive_entry_pathname can return NULL for names the locale cannot represent.
         let path: String
         if let utf8 = archive_entry_pathname_utf8(raw) {
             path = String(cString: utf8)
@@ -440,10 +358,7 @@ public enum LibArchive {
         return data
     }
 
-    /// What a libarchive failure means to the person looking at the panel.
-    /// A locked archive is not a damaged one, and libarchive only tells the
-    /// two apart in its message: "Passphrase required for this entry",
-    /// "The archive header is encrypted", "Encryption is not supported".
+    /// libarchive only distinguishes encrypted from damaged in its message text.
     static func failure(_ message: String?, fallback: String) -> QLAllError {
         guard let message else { return .malformed(fallback) }
         let lowered = message.lowercased()
