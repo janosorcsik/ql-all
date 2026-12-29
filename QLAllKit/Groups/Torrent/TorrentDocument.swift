@@ -1,34 +1,7 @@
 import Foundation
 
-/// A parsed `.torrent` file, with its files organized into a directory tree
-/// ready for display in an outline view.
-///
-/// Torrent files only ever give a flat list of `path` components per file
-/// (see `TorrentFileEntry`); the tree here is synthesized the same way
-/// `ArchiveDocument` synthesizes one from a flat archive entry list — lazily
-/// creating intermediate directory nodes as file paths are walked — but
-/// written independently since this type's `Node` has different fields
-/// (no modification date, no POSIX mode, no symlink target; it does carry a
-/// piece count instead).
+/// A parsed `.torrent` file with its files arranged as a tree.
 public struct TorrentDocument: Sendable {
-    public final class Node: @unchecked Sendable {
-        public let name: String
-        public let path: String
-        public let isDirectory: Bool
-        public var size: Int64
-        public let pieceCount: Int
-        public fileprivate(set) var children: [Node] = []
-        public fileprivate(set) var totalSize: Int64 = 0
-
-        fileprivate init(name: String, path: String, isDirectory: Bool, size: Int64, pieceCount: Int) {
-            self.name = name
-            self.path = path
-            self.isDirectory = isDirectory
-            self.size = size
-            self.pieceCount = pieceCount
-        }
-    }
-
     static let sizeLimit = 8 * 1024 * 1024 // .torrent files are small; 8 MB is generous headroom
 
     /// Files the outline shows, as `ArchiveDocument.entryLimit`: a torrent
@@ -40,7 +13,7 @@ public struct TorrentDocument: Sendable {
     /// every folder is a node and an index entry.
     static let rowLimit = 2 * fileLimit
 
-    public let roots: [Node]
+    public let roots: [FileNode]
     public let metadata: TorrentMetadata
     public let magnetLink: String
     /// How many of `metadata.fileCount` files made it into `roots`.
@@ -61,70 +34,12 @@ public struct TorrentDocument: Sendable {
         guard !parsed.files.isEmpty else { throw QLAllError.empty }
 
         self.metadata = parsed
-        (self.roots, self.shownFileCount) = Self.buildTree(from: parsed.files, isMultiFile: parsed.isMultiFile,
-                                                           rootName: parsed.name)
+        (self.roots, self.shownFileCount) = FileTree.build(parsed.files.map {
+            // A single file's path is the torrent name, which may hold a "/".
+            FileTree.Entry(path: parsed.isMultiFile ? $0.path.split(separator: "/").joined(separator: "/") : $0.path.replacingOccurrences(of: "/", with: "∕"),
+                           size: $0.size, pieceCount: $0.pieceCount)
+        }, rowLimit: Self.rowLimit)
         self.magnetLink = Self.buildMagnetLink(metadata: parsed)
-    }
-
-    private static func buildTree(from files: [TorrentFileEntry], isMultiFile: Bool,
-                                  rootName: String) -> (roots: [Node], shown: Int) {
-        // Single-file torrents have exactly one leaf, no synthetic root needed.
-        guard isMultiFile else {
-            guard let only = files.first else { return ([], 0) }
-            return ([Node(name: only.path, path: only.path, isDirectory: false, size: only.size, pieceCount: only.pieceCount)], 1)
-        }
-
-        let synthesizedRoot = Node(name: rootName, path: "", isDirectory: true, size: 0, pieceCount: 0)
-        var index: [String: Node] = ["": synthesizedRoot]
-
-        func directory(at path: String) -> Node {
-            if let existing = index[path] { return existing }
-            let name = String(path.split(separator: "/").last ?? "")
-            let parentPath = path.lastIndex(of: "/").map { String(path[..<$0]) } ?? ""
-            let node = Node(name: name, path: path, isDirectory: true, size: 0, pieceCount: 0)
-            directory(at: parentPath).children.append(node)
-            index[path] = node
-            return node
-        }
-
-        var rows = 0
-        var shown = 0
-        for file in files {
-            let components = file.path.split(separator: "/").map(String.init)
-            guard let leafName = components.last else { continue }
-            let parentPath = components.dropLast().joined(separator: "/")
-            // Count the folders this file would add before adding any.
-            var missing = 0
-            var ancestor = Substring(parentPath)
-            while index[String(ancestor)] == nil {
-                missing += 1
-                ancestor = ancestor.lastIndex(of: "/").map { ancestor[..<$0] } ?? ""
-            }
-            guard rows + missing + 1 <= rowLimit else { break }
-            rows += missing + 1
-            shown += 1
-            let leaf = Node(name: leafName, path: file.path, isDirectory: false, size: file.size, pieceCount: file.pieceCount)
-            directory(at: parentPath).children.append(leaf)
-        }
-
-        func accumulate(_ node: Node) -> Int64 {
-            guard node.isDirectory else { return node.size }
-            let sum = node.children.reduce(Int64(0)) { $0.saturatingAdd(accumulate($1)) }
-            node.totalSize = sum
-            return sum
-        }
-        _ = accumulate(synthesizedRoot)
-
-        func sort(_ node: Node) {
-            node.children.sort { lhs, rhs in
-                if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
-                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-            }
-            node.children.forEach(sort)
-        }
-        sort(synthesizedRoot)
-
-        return (synthesizedRoot.children, shown)
     }
 
     private static func buildMagnetLink(metadata: TorrentMetadata) -> String {
@@ -160,9 +75,10 @@ public extension TorrentDocument {
     var summary: String {
         var parts: [String] = []
         parts.append(Human.count(metadata.fileCount, "file"))
-        parts.append(Self.bytes(metadata.totalSize))
+        parts.append(Human.bytes(metadata.totalSize))
         if let pieceLength = metadata.pieceLength {
-            parts.append("\(Self.bytes(pieceLength)) pieces")
+            // Powers of two, so binary units: 256 KiB, not 262 KB.
+            parts.append("\(ByteCountFormatter.string(fromByteCount: pieceLength, countStyle: .binary)) pieces")
         }
         if metadata.isPrivate {
             parts.append("private tracker")
@@ -171,9 +87,5 @@ public extension TorrentDocument {
             parts.append("showing the first \(Human.count(shownFileCount, "file"))")
         }
         return Human.fields(parts)
-    }
-
-    static func bytes(_ count: Int64) -> String {
-        count > 0 ? count.formatted(.byteCount(style: .binary)) : "0 bytes"
     }
 }

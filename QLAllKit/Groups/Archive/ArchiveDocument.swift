@@ -1,46 +1,9 @@
-//
-//  ArchiveDocument.swift
-//  QLAllKit
-//
-//  The listing behind an archive preview: a real directory tree built from the
-//  flat entry list libarchive hands back, plus the totals a user actually wants
-//  to know before deciding whether to unpack something.
-//
-
 import Foundation
 
-/// A browsable archive listing.
+/// An archive's listing as a tree, plus the totals worth knowing before
+/// unpacking it.
 public struct ArchiveDocument: Sendable {
-    /// One row in the tree. Directories are `children`-bearing; files are leaves.
-    public final class Node: @unchecked Sendable {
-        public let name: String
-        public let path: String
-        public let isDirectory: Bool
-        public let size: Int64
-        public let modified: Date?
-        public let mode: UInt16
-        public let symlinkTarget: String?
-        public fileprivate(set) var children: [Node]
-
-        /// Total uncompressed bytes underneath this node, files included.
-        public fileprivate(set) var totalSize: Int64
-
-        fileprivate init(name: String, path: String, isDirectory: Bool,
-                         size: Int64 = 0, modified: Date? = nil,
-                         mode: UInt16 = 0, symlinkTarget: String? = nil) {
-            self.name = name
-            self.path = path
-            self.isDirectory = isDirectory
-            self.size = size
-            self.modified = modified
-            self.mode = mode
-            self.symlinkTarget = symlinkTarget
-            self.children = []
-            self.totalSize = isDirectory ? 0 : max(0, size)
-        }
-    }
-
-    public let roots: [Node]
+    public let roots: [FileNode]
     public let fileCount: Int
     public let directoryCount: Int
     public let symlinkCount: Int
@@ -111,89 +74,11 @@ public struct ArchiveDocument: Sendable {
         symlinkCount = symlinks
         uncompressedSize = bytes
         format = Self.formatName(for: url)
-        (roots, shownEntryCount) = Self.buildTree(from: entries)
+        (roots, shownEntryCount) = FileTree.build(entries.map {
+            FileTree.Entry(path: Self.bounded($0.path), isDirectory: $0.isDirectory, size: $0.size,
+                           modified: $0.modified, mode: $0.mode, symlinkTarget: $0.symlinkTarget)
+        }, rowLimit: Self.rowLimit)
         if shownEntryCount < entries.count { isTruncated = true }
-    }
-
-    /// Turns the flat path list into a tree.
-    ///
-    /// Intermediate directories are synthesised: plenty of archives list
-    /// `src/main.c` without ever listing `src/`, and a tree that only shows
-    /// what the writer happened to record is a confusing tree.
-    private static func buildTree(from entries: [LibArchive.Entry]) -> (roots: [Node], shown: Int) {
-        let root = Node(name: "", path: "", isDirectory: true)
-        var index: [String: Node] = ["": root]
-
-        func directory(at path: String) -> Node {
-            if let existing = index[path] { return existing }
-            let slash = path.lastIndex(of: "/")
-            let parentPath = slash.map { String(path[path.startIndex..<$0]) } ?? ""
-            let name = slash.map { String(path[path.index(after: $0)...]) } ?? path
-            let node = Node(name: name, path: path, isDirectory: true)
-            let parent = directory(at: parentPath)
-            parent.children.append(node)
-            index[path] = node
-            return node
-        }
-
-        var rows = 0
-        var shown = entries.count
-        for (offset, entry) in entries.enumerated() {
-            // Archives write `./foo` and trailing slashes inconsistently.
-            var path = Self.bounded(entry.path)
-            while path.hasPrefix("./") { path.removeFirst(2) }
-            while path.hasSuffix("/") { path.removeLast() }
-            guard !path.isEmpty, path != "." else { continue }
-
-            let slash = path.lastIndex(of: "/")
-            let parentPath = slash.map { String(path[path.startIndex..<$0]) } ?? ""
-            // Count the rows this entry would add before adding any.
-            var missing = entry.isDirectory ? 0 : 1
-            var ancestor = Substring(entry.isDirectory ? path : parentPath)
-            while index[String(ancestor)] == nil {
-                missing += 1
-                ancestor = ancestor.lastIndex(of: "/").map { ancestor[..<$0] } ?? ""
-            }
-            guard rows + missing <= rowLimit else {
-                shown = offset
-                break
-            }
-            rows += missing
-
-            if entry.isDirectory {
-                _ = directory(at: path)
-                continue
-            }
-
-            let name = slash.map { String(path[path.index(after: $0)...]) } ?? path
-            let node = Node(name: name, path: path, isDirectory: false,
-                            size: max(0, entry.size), modified: entry.modified,
-                            mode: entry.mode, symlinkTarget: entry.symlinkTarget)
-            directory(at: parentPath).children.append(node)
-        }
-
-        accumulate(root)
-        sort(root)
-        return (root.children, shown)
-    }
-
-    /// Rolls file sizes up into their directories, depth first.
-    @discardableResult
-    private static func accumulate(_ node: Node) -> Int64 {
-        guard node.isDirectory else { return node.totalSize }
-        var sum: Int64 = 0
-        for child in node.children { sum = sum.saturatingAdd(accumulate(child)) }
-        node.totalSize = sum
-        return sum
-    }
-
-    /// Directories first, then case-insensitive by name — Finder's order.
-    private static func sort(_ node: Node) {
-        node.children.sort { lhs, rhs in
-            if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
-            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-        }
-        for child in node.children where child.isDirectory { sort(child) }
     }
 
     /// Cuts a path to `maxDepth` components and `maxPathBytes`, and drops
@@ -254,9 +139,9 @@ public extension ArchiveDocument {
         if symlinkCount > 0 { counts.append(Human.count(symlinkCount, "link")) }
         parts.append(counts.joined(separator: ", "))
 
-        var sizes = "\(Self.bytes(compressedSize)) on disk"
+        var sizes = "\(Human.bytes(compressedSize)) on disk"
         if uncompressedSize > 0 {
-            sizes += ", \(Self.bytes(uncompressedSize)) unpacked"
+            sizes += ", \(Human.bytes(uncompressedSize)) unpacked"
         }
         parts.append(sizes)
 
@@ -277,11 +162,6 @@ public extension ArchiveDocument {
     }
 
     private var entryCount: Int { fileCount + directoryCount + symlinkCount }
-
-    static func bytes(_ value: Int64) -> String {
-        guard value > 0 else { return "—" }
-        return Human.bytes(value)
-    }
 
     /// `rwxr-xr-x`, or empty when the format did not record permissions.
     static func permissions(_ mode: UInt16) -> String {
