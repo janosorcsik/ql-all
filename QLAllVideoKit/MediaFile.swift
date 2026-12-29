@@ -83,9 +83,8 @@ public final class MediaFile {
     private var format: UnsafeMutablePointer<AVFormatContext>?
     private let videoIndex: Int32
     private var codec: UnsafeMutablePointer<AVCodecContext>?
-    private var scaler: UnsafeMutablePointer<SwsContext>?
-    private var scalerKey: (Int32, Int32, Int32, Int32, Int32) = (0, 0, 0, 0, 0)
-    private var scalerIsHDR: Bool = false
+    /// Frame-based swscale: it rebuilds its graph only when sizes, formats or flags change.
+    private var scaler: UnsafeMutablePointer<SwsContext>? = sws_alloc_context()
 
     public init(url: URL, openBudget: Duration = MediaFile.defaultOpenBudget) throws {
         try TransportStreamGuard.check(url)
@@ -151,7 +150,7 @@ public final class MediaFile {
     }
 
     deinit {
-        if let scaler { sws_freeContext(scaler) }
+        sws_free_context(&scaler)
         if codec != nil { avcodec_free_context(&codec) }
         if format != nil { avformat_close_input(&format) }
     }
@@ -370,14 +369,9 @@ public final class MediaFile {
     }
 
     /// Untagged streams get what players assume: BT.709 for HD, BT.601 for SD.
-    private static func swsColorspace(for avColorspace: AVColorSpace, width: Int32, height: Int32) -> Int32 {
-        switch avColorspace {
-        case AVCOL_SPC_BT709:                   return SWS_CS_ITU709
-        case AVCOL_SPC_BT2020_NCL, AVCOL_SPC_BT2020_CL: return SWS_CS_BT2020
-        case AVCOL_SPC_UNSPECIFIED:
-            return width >= 1280 || height > 576 ? SWS_CS_ITU709 : SWS_CS_DEFAULT
-        default:                                return SWS_CS_DEFAULT
-        }
+    private static func assumedColorspace(of frame: AVFrame) -> AVColorSpace {
+        guard frame.colorspace == AVCOL_SPC_UNSPECIFIED else { return frame.colorspace }
+        return frame.width >= 1280 || frame.height > 576 ? AVCOL_SPC_BT709 : AVCOL_SPC_SMPTE170M
     }
 
     public static let maxOutputHeight = 4096
@@ -388,7 +382,6 @@ public final class MediaFile {
         let sourceWidth  = frame.pointee.width
         let sourceHeight = frame.pointee.height
         guard sourceWidth > 0, sourceHeight > 0 else { return nil }
-        let sourceFormat = frame.pointee.format
 
         // Limits apply to the upright picture; sideways frames are rotated after scaling.
         let sideways = info.quarterTurns % 2 == 1
@@ -407,36 +400,19 @@ public final class MediaFile {
             height = heightCap
         }
 
+        guard let scaler else { return nil }
         let hdr = Self.frameIsHDR(frame)
 
-        let key = (sourceWidth, sourceHeight, sourceFormat, width, height)
-        if scaler == nil || scalerKey != key || scalerIsHDR != hdr {
-            if let scaler { sws_freeContext(scaler) }
-            // Area averaging when shrinking: bilinear aliases badly at 4:1.
-            var flags = (width < sourceWidth ? SWS_AREA : SWS_BILINEAR).rawValue
-            // swscale's unscaled converter skips the last column of odd widths;
-            // accurate rounding opts out of it.
-            if width == sourceWidth, sourceWidth & 1 == 1 { flags |= SWS_ACCURATE_RND.rawValue }
-            let dstFmt = hdr ? AV_PIX_FMT_X2RGB10LE : AV_PIX_FMT_BGRA
-            scaler = sws_getContext(sourceWidth, sourceHeight, AVPixelFormat(rawValue: sourceFormat),
-                                    width, height, dstFmt,
-                                    Int32(flags), nil, nil, nil)
-            scalerKey   = key
-            scalerIsHDR = hdr
+        // Area averaging when shrinking: bilinear aliases badly at 4:1.
+        // Full chroma interpolation keeps coloured edges from fringing.
+        var flags = (width < sourceWidth ? SWS_AREA : SWS_BILINEAR).rawValue | SWS_FULL_CHR_H_INT.rawValue
+        // swscale's unscaled converter skips the last column of odd widths;
+        // accurate rounding opts out of it.
+        if width == sourceWidth, sourceWidth & 1 == 1 { flags |= SWS_ACCURATE_RND.rawValue }
+        scaler.pointee.flags = UInt32(flags)
 
-            if let scaler {
-                let srcCS  = Self.swsColorspace(for: frame.pointee.colorspace,
-                                                width: sourceWidth, height: sourceHeight)
-                let srcRange: Int32 = frame.pointee.color_range == AVCOL_RANGE_JPEG ? 1 : 0
-                let srcTable = sws_getCoefficients(srcCS)
-                let dstTable = sws_getCoefficients(SWS_CS_DEFAULT) // sRGB
-                sws_setColorspaceDetails(scaler,
-                                         srcTable, srcRange,
-                                         dstTable, 0,   // dstRange=0: limited
-                                         0, 1 << 16, 1 << 16)
-            }
-        }
-        guard let scaler else { return nil }
+        var source = frame.pointee
+        source.colorspace = Self.assumedColorspace(of: source)
 
         let stride = Int(width) * 4
         let length = stride * Int(height)
@@ -444,21 +420,22 @@ public final class MediaFile {
         // Anything the converter leaves unwritten shows as black, not heap garbage.
         buffer.initializeMemory(as: UInt8.self, repeating: 0, count: length)
 
-        var destinations: [UnsafeMutablePointer<UInt8>?] = [
-            buffer.assumingMemoryBound(to: UInt8.self), nil, nil, nil
-        ]
-        var dstStrides: [Int32] = [Int32(stride), 0, 0, 0]
-        let planes = frame.pointee.data
-        let lines  = frame.pointee.linesize
-        var sources: [UnsafePointer<UInt8>?] = [
-            UnsafePointer(planes.0), UnsafePointer(planes.1),
-            UnsafePointer(planes.2), UnsafePointer(planes.3)
-        ]
-        var sourceStrides: [Int32] = [lines.0, lines.1, lines.2, lines.3]
+        var allocated = av_frame_alloc()
+        defer { av_frame_free(&allocated) }   // no buf refs: the pixels stay ours
+        guard let destination = allocated else { buffer.deallocate(); return nil }
+        destination.pointee.width  = width
+        destination.pointee.height = height
+        destination.pointee.format = (hdr ? AV_PIX_FMT_X2RGB10LE : AV_PIX_FMT_BGRA).rawValue
+        destination.pointee.data.0 = buffer.assumingMemoryBound(to: UInt8.self)
+        destination.pointee.linesize.0 = Int32(stride)
+        destination.pointee.color_range = AVCOL_RANGE_JPEG
+        // Same primaries and transfer as the source: only the matrix and size change.
+        // HDR pixels stay PQ/HLG for the tagged CGImage; SDR is close enough to sRGB.
+        destination.pointee.color_primaries = source.color_primaries
+        destination.pointee.color_trc = source.color_trc
 
-        let scaled = sws_scale(scaler, &sources, &sourceStrides,
-                               0, sourceHeight, &destinations, &dstStrides)
-        guard scaled > 0 else { buffer.deallocate(); return nil }
+        let scaled = withUnsafePointer(to: &source) { sws_scale_frame(scaler, destination, $0) }
+        guard scaled >= 0 else { buffer.deallocate(); return nil }
 
         let blank = Self.isBlankLuma(frame)
             ?? Self.isBlank(buffer, width: Int(width), height: Int(height), stride: stride, tenBit: hdr)
