@@ -1,9 +1,8 @@
 import AppKit
 import QLAllKit
 
-/// The video preview: header, a strip of frames on the left, the selected
-/// frame large on the right. No player: a dozen stills say what a file is
-/// faster than one playing frame. Always dark, the way video is watched.
+/// The video preview: header, a strip of frames, the selected frame large.
+/// No player: a dozen stills say what a file is faster than playback.
 @MainActor
 public final class ContactSheetView: NSView {
 
@@ -30,7 +29,6 @@ public final class ContactSheetView: NSView {
     private static let stripRange: ClosedRange<CGFloat> = 128...416
     private static let stripInset = Design.Margin.chrome
     private static let stageInset = Design.Margin.chrome
-    /// The largest the stage asks to be: 720p, in points.
     public static let largestStage = NSSize(width: 1280, height: 720)
 
     private struct Item {
@@ -69,22 +67,19 @@ public final class ContactSheetView: NSView {
         stageTask?.cancel()
     }
 
-    /// Starts decoding the frames that are still missing. Nothing is decoded
-    /// until the sheet is actually shown, and a sheet whose decode was
-    /// cancelled when the panel went away picks up where it stopped.
+    /// Decodes the frames still missing, e.g. after a `cancel()`.
     public func resume() {
         if loadTask == nil {
             let missing = items.indices.filter { items[$0].image == nil }.map { $0 - slotOffset }
             if !missing.isEmpty { startLoading(slots: Set(missing)) }
         }
-        // `cancel()` also dropped the sharp decode of the frame on the stage;
-        // without this the stage keeps the soft strip tile for good.
+        // `cancel()` also dropped the sharp stage decode.
         if stageTask == nil, let stageIndex, !stageCache.contains(where: { $0.index == stageIndex }) {
             showOnStage(stageIndex)
         }
     }
 
-    /// Stops decoding. Call when the panel goes away; the view may outlive it.
+    /// Call when the panel goes away; the view may outlive it.
     public func cancel() {
         loadTask?.cancel()
         loadTask = nil
@@ -92,7 +87,6 @@ public final class ContactSheetView: NSView {
         stageTask = nil
     }
 
-    /// Index of the first frame slot in `items` (after an optional cover).
     private var slotOffset: Int { header.coverArt == nil ? 0 : 1 }
 
     // MARK: Construction
@@ -123,8 +117,7 @@ public final class ContactSheetView: NSView {
             if items.count > 1 {
                 PaneMemory.restore(split, key: "video.strip", range: Self.stripRange, fallback: Self.stripWidth)
             } else {
-                // A single picture has no strip; restoring the remembered
-                // width here would open the one `init` could not yet collapse.
+                // Restoring the remembered width would reopen the strip.
                 split.setPosition(0, ofDividerAt: 0)
             }
         }
@@ -158,9 +151,7 @@ public final class ContactSheetView: NSView {
         ])
     }
 
-    /// Tiles fill the strip's width. Landscape video: width from the strip,
-    /// height from the aspect. Portrait (phone clips) the other way round,
-    /// so a tall frame does not eat the strip.
+    /// Portrait tiles are capped by height so a tall frame does not eat the strip.
     private func fitTiles(toStripWidth width: CGFloat) {
         let pictureWidth = max(Design.Space.xxl, width - 2 * Self.stripInset - 2 * Tile.ring)
         var picture = NSSize(width: pictureWidth, height: (pictureWidth / header.aspectRatio).rounded())
@@ -202,8 +193,6 @@ public final class ContactSheetView: NSView {
             }
             guard !Task.isCancelled, let self else { return }
             if isFirstRun, delivered == 0, self.header.coverArt == nil, !self.didReportNoFrames {
-                // Every seek failed: a broken index or a codec this build does
-                // not carry. Say so instead of leaving a grid of grey boxes.
                 // Once: every hide and show of the panel is a "first run" again.
                 self.didReportNoFrames = true
                 if let label = self.summaryLabel {
@@ -218,17 +207,12 @@ public final class ContactSheetView: NSView {
         let index = slot + slotOffset
         guard items.indices.contains(index) else { return }
         items[index].image = image
-        // A tile that is on screen fades the frame in over its placeholder;
-        // one that is scrolled away just gets the model update and shows the
-        // frame the moment it appears — it was never a placeholder to the eye.
         let path = IndexPath(item: index, section: 0)
         if let tile = strip.item(at: path) as? Tile {
             tile.reveal(image)
         } else {
             strip.reloadItems(at: [path])
         }
-        // First real frame becomes the stage picture unless the user (or the
-        // cover) already picked one.
         if stageIndex == nil { select(index) }
     }
 
@@ -237,19 +221,14 @@ public final class ContactSheetView: NSView {
         showOnStage(index)
     }
 
-    /// Largest stage picture worth decoding: a 1280 pt stage on a Retina screen.
-    /// Larger sources are scaled down inside `sws_scale`, so a 4K frame costs
-    /// 11 MB, not 33. The height cap is what bounds a portrait 2160×3840 clip,
-    /// which the width alone would let through whole.
+    /// A 1280 pt stage on Retina; the height cap bounds portrait clips.
     private nonisolated static let stageMaxWidth = 2560
     private nonisolated static let stageMaxHeight = 1600
     private static let stageCacheLimit = 3
 
     private var isHDR: Bool { header.document.isHDR || header.document.isDolbyVision }
 
-    /// Shows the tile's small frame at once, then swaps in a sharper decode of
-    /// the same moment. The tile image is 640 px wide for the strip's sake and
-    /// looks soft stretched across the stage.
+    /// Shows the small tile frame at once, then swaps in a sharper decode.
     private func showOnStage(_ index: Int) {
         stageTask?.cancel()
         stageTask = nil
@@ -282,9 +261,7 @@ public final class ContactSheetView: NSView {
         stage.preferredImageDynamicRange = isHDR ? .high : .standard
     }
 
-    /// `@concurrent`: the seek and decode must not run on the main actor. A new
-    /// `MediaFile` per call because one instance is single-task only, and the
-    /// task's cancellation reaches into FFmpeg through its interrupt callback.
+    /// A new `MediaFile` per call: one instance is single-task only.
     @concurrent
     private nonisolated static func decodeStage(url: URL, time: Double) async -> CGImage? {
         guard let file = try? MediaFile(url: url) else { return nil }
@@ -300,14 +277,12 @@ public final class ContactSheetView: NSView {
 
     // MARK: Sizing
 
-    /// The video at up to `largestStage`, plus the strip, the bar and the margins.
     public static func preferredSize(for header: ContactSheetLoader.Header) -> NSSize {
         let totalItems = header.plan.slots.count + (header.coverArt != nil ? 1 : 0)
         let thinDivider: CGFloat = 1
         let stripW = totalItems > 1 ? stripWidth + thinDivider : 0
         let chrome = NSSize(width: stripW + 2 * stageInset, height: estimatedBarHeight + 2 * stageInset)
 
-        // Max stage area that fits comfortably on screen.
         let screen = NSScreen.main?.visibleFrame.size ?? NSSize(width: 1440, height: 900)
         let maxW = min(largestStage.width, screen.width - chrome.width)
         let maxH = min(largestStage.height, screen.height - chrome.height)
@@ -337,8 +312,7 @@ extension ContactSheetView: NSSplitViewDelegate {
     public func splitViewDidResizeSubviews(_ notification: Notification) {
         let width = stripScroll.bounds.width
         fitTiles(toStripWidth: width)
-        // A collapsed strip is not a width the user chose: a one-frame video
-        // would otherwise overwrite the dragged width with zero.
+        // A collapsed strip is not a width the user chose.
         if didPlaceDivider, !split.isSubviewCollapsed(stripScroll), width >= Self.stripRange.lowerBound {
             PaneMemory.remember(width, for: "video.strip")
         }
@@ -374,7 +348,6 @@ extension ContactSheetView: NSCollectionViewDataSource, NSCollectionViewDelegate
 
 // MARK: - Tile
 
-/// One strip entry: frame (or a placeholder until it lands) plus caption.
 /// The selection ring is the tile's own background showing around the picture.
 @MainActor
 private final class Tile: NSCollectionViewItem {
@@ -385,16 +358,14 @@ private final class Tile: NSCollectionViewItem {
     private let picture = NSImageView()
     private let caption = NSTextField(labelWithString: "")
 
-    /// HDR frames get the constrained range in the strip so a dozen bright
-    /// tiles do not glare next to the stage, which gets the full range.
+    /// Constrained range so a dozen bright HDR tiles do not glare.
     var isHDR = false {
         didSet { picture.preferredImageDynamicRange = isHDR ? .constrainedHigh : .standard }
     }
 
     override func loadView() {
         view = NSView()
-        // Colours resolve before the tile joins the dark sheet; resolve them
-        // dark from the start.
+        // Colours resolve before the tile joins the dark sheet.
         view.appearance = NSAppearance(named: .darkAqua)
         view.wantsLayer = true
         view.layer?.cornerRadius = Design.Radius.block
@@ -432,7 +403,6 @@ private final class Tile: NSCollectionViewItem {
         applyColors()
     }
 
-    /// A decoded frame landing in a visible tile fades in over its placeholder.
     func reveal(_ image: CGImage) {
         let picture = self.picture
         picture.alphaValue = 0

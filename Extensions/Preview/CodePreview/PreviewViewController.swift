@@ -1,10 +1,3 @@
-//
-//  PreviewViewController.swift
-//  QLAllCodePreview
-//
-//  The whole extension. Everything else lives in QLAllKit.
-//
-
 import QLAllKit
 
 final class PreviewViewController: PreviewHostController {

@@ -1,10 +1,3 @@
-//
-//  PreviewViewController.swift
-//  QLAllEPUBPreview
-//
-//  The whole extension. Everything real lives in QLAllKit.
-//
-
 import Foundation
 import QLAllKit
 

@@ -1,8 +1,6 @@
 import QLAllKit
 
-/// Draws the ASCII art itself into the Finder icon. Drawn natively, because a
-/// web view cannot be snapshotted inside the thumbnail extension's sandboxed,
-/// time-boxed XPC service.
+/// Drawn natively: a web view cannot be snapshotted inside a thumbnail extension.
 final class ThumbnailProvider: ThumbnailHostProvider {
     override class var group: PreviewGroup { .nfo }
     override func makeRenderer() -> any ThumbnailRenderer { NFOThumbnailRenderer() }
