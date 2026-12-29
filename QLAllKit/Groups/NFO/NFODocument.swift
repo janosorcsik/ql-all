@@ -1,28 +1,20 @@
 import Foundation
 
-/// A parsed `.nfo` / `.diz` file: CP437 ASCII art as plain lines.
-///
-/// `Sendable` on purpose. The preview path turns this into an `NSAttributedString`
-/// on the main actor; the thumbnail path draws it with CoreText on a background
-/// thread. Sharing the parse keeps the two outputs identical.
+/// `.nfo` / `.diz`: CP437 ASCII art as plain lines. Shared by the preview and
+/// the background thumbnail so both render identically.
 public struct NFODocument: Sendable {
 
-    /// Content lines, trailing blank lines removed, tabs expanded.
+    /// Trailing blank lines removed, tabs expanded.
     public let lines: [String]
 
-    /// The encoding the bytes were decoded with. Almost always CP437.
     public let encoding: String.Encoding
 
-    /// Metadata from a trailing SAUCE record, when present.
     public let sauce: SauceRecord?
 
-    /// The widest line in characters — the grid the art was authored for.
     public var columns: Int { lines.reduce(0) { max($0, $1.count) } }
 
-    /// Preview files above this are almost certainly not ASCII art.
     public static let sizeLimit = 4 * 1024 * 1024
 
-    /// Reads and decodes a file.
     public init(url: URL) throws {
         var data = try TextFileReader.data(at: url, limit: Self.sizeLimit)
 
@@ -32,8 +24,7 @@ public struct NFODocument: Sendable {
         }
         self.sauce = sauce
 
-        // DOS text conventionally ends with a Ctrl-Z (0x1A) end-of-file marker.
-        // Left in place it renders as a stray → glyph.
+        // DOS Ctrl-Z (0x1A) EOF marker; would render as a stray → glyph.
         if let eof = data.lastIndex(of: 0x1A), eof >= data.count - 2 {
             data = data.prefix(eof)
         }
@@ -48,15 +39,10 @@ public struct NFODocument: Sendable {
         self.lines = TextFileReader.trimmingTrailingBlankLines(raw.map { Self.expandTabs($0) })
     }
 
-    /// Hungarian scene NFOs often mix two codepages: the art is CP437, but the
-    /// text was typed in Windows-1250 (`v\xE9gs\xF5` for "végső"). Decoded as pure
-    /// CP437 the accents come out as Greek and maths symbols.
-    ///
-    /// Only taken when a byte that is a Hungarian vowel in 1250 sits between two
-    /// ASCII letters (in CP437 that would be φ or ⌠ inside a word, which real
-    /// art never does) and no CP437 accented letter (0x80–0xAF) sits in a word.
-    /// Then every high byte next to an ASCII letter is read as 1250 and the
-    /// rest, the box and block characters, stays CP437.
+    /// Hungarian NFOs often have CP437 art but Windows-1250 text (`v\xE9gs\xF5`
+    /// = "végső"). Triggered when a 1250 Hungarian vowel sits inside an ASCII
+    /// word and no CP437 accented letter (0x80–0xAF) does; then high bytes next
+    /// to letters decode as 1250 and box/block characters stay CP437.
     static func decodeCP437WithCP1250Letters(_ data: Data) -> String? {
         let bytes = [UInt8](data)
         func isLetter(_ i: Int) -> Bool {
@@ -99,10 +85,7 @@ public struct NFODocument: Sendable {
         return result
     }
 
-    /// Expands tabs to the classic 8-column DOS tab stops.
-    ///
-    /// A raw tab breaks the character grid, and the art was authored on hardware
-    /// where tab stops were every 8 columns.
+    /// DOS tab stops every 8 columns; a raw tab would break the grid.
     static func expandTabs(_ line: String, width: Int = 8) -> String {
         guard line.contains("\t") else { return line }
         var out = ""
@@ -124,11 +107,8 @@ public struct NFODocument: Sendable {
 
 // MARK: - SAUCE
 
-/// A SAUCE (Standard Architecture for Universal Comment Extensions) trailer.
-///
-/// Scene release art frequently carries one. It is 128 bytes at the very end of
-/// the file, optionally preceded by a comment block. Without stripping it the
-/// preview shows a line of binary garbage under the artwork.
+/// SAUCE trailer: 128 bytes at the end of the file, optionally preceded by a
+/// comment block. Stripped so it doesn't render as garbage under the art.
 ///
 /// Layout (offsets within the 128-byte record):
 /// `0 "SAUCE"`, `5 version "00"`, `7 title[35]`, `42 author[20]`,
@@ -141,14 +121,13 @@ public struct SauceRecord: Sendable {
     /// `CCYYMMDD` as authored, or `nil` when blank.
     public let date: String?
 
-    /// Byte range of the record *plus* any comment block, relative to the file.
+    /// Record plus any comment block.
     let byteRange: Range<Int>
 
     static let recordSize = 128
     static let commentLineSize = 64
     static let commentHeaderSize = 5  // "COMNT"
 
-    /// Parses a trailing SAUCE record, returning `nil` when there is none.
     init?(trailing data: Data) {
         guard data.count >= Self.recordSize else { return nil }
         let base = data.startIndex + data.count - Self.recordSize
@@ -164,7 +143,6 @@ public struct SauceRecord: Sendable {
 
         let comments = Int(record[record.startIndex + 104])
 
-        // The comment block sits immediately before the record, headed by "COMNT".
         var start = base
         if comments > 0 {
             let blockSize = Self.commentHeaderSize + comments * Self.commentLineSize
@@ -177,7 +155,6 @@ public struct SauceRecord: Sendable {
         byteRange = (start - data.startIndex)..<(data.count)
     }
 
-    /// Reads a fixed-length, space-padded CP437 field.
     private static func string(_ slice: Data, offset: Int, length: Int) -> String {
         let start = slice.startIndex + offset
         let end = start + length

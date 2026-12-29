@@ -1,18 +1,9 @@
 import Foundation
 import SwiftSubtitles
 
-/// A parsed subtitle file, flattened into something `Sendable` that both the
-/// preview (AppKit, main actor) and the thumbnail (CoreText, background) can
-/// consume.
-///
-/// Parsing goes through `SwiftSubtitles` (MIT), which covers SRT, VTT, SBV,
-/// LRC, TTML, CSV, MicroDVD `.sub`, SubStation Alpha `.ssa` and Advanced SSA
-/// `.ass`. We decode the bytes ourselves first, because the library assumes it
-/// is handed a `String` and subtitle files in the wild are frequently
-/// windows-1252 or UTF-16 rather than UTF-8 - our `TextFileReader` sniffs all
-/// of those and strips the BOM.
+/// Bytes are decoded by `TextFileReader` before `SwiftSubtitles` sees them:
+/// the library expects a `String`, and real files are often CP1252 or UTF-16.
 public struct SubtitleDocument: Sendable {
-    /// One cue.
     public struct Entry: Sendable {
         public let index: Int
         public let start: Double
@@ -20,15 +11,12 @@ public struct SubtitleDocument: Sendable {
         public let startText: String
         public let endText: String
         public let text: String
-        /// Where `text` is italic, bold or underlined in the file.
         public let styles: [Style]
         public let speaker: String?
 
-        /// `00:01:12,340 → 00:01:15,110`, ready for the timing column.
         public var rangeText: String { "\(startText) → \(endText)" }
     }
 
-    /// A stretch of a cue's text the file marks up.
     public struct Style: Sendable, Equatable {
         public struct Traits: OptionSet, Sendable, Hashable {
             public let rawValue: UInt8
@@ -39,30 +27,25 @@ public struct SubtitleDocument: Sendable {
             public static let underline = Traits(rawValue: 1 << 2)
         }
 
-        /// UTF-16 offsets into `Entry.text`, which is what AppKit counts in.
+        /// UTF-16 offsets into `Entry.text`.
         public let range: Range<Int>
         public let traits: Traits
     }
 
     public let entries: [Entry]
-    /// Format name a person would use, e.g. `SubRip`. Shown in the header line.
+    /// e.g. `SubRip`.
     public let format: String
     public let encoding: String.Encoding
-    /// The file had more cues than `cueLimit`; `entries` is the first of them.
     public let isTruncated: Bool
 
-    /// Subtitle files are text; anything past a few megabytes is not a
-    /// subtitle, it is a mislabelled dump.
     public static let sizeLimit = 8 * 1024 * 1024
-    /// Cues kept. A day of live captions is under fifty thousand; a file of
-    /// nothing but minimal cues packs a million into the size limit.
+    /// A day of live captions is under 50k; minimal cues pack a million into
+    /// the size limit.
     public static let cueLimit = 50_000
-    /// Characters of one cue's text kept. A row shows a line of it at most,
-    /// and one LRC lyric repeats in every cue its line has a time tag for.
+    /// One LRC lyric repeats in every cue its line has a time tag for.
     static let textLimit = 1_000
 
-    /// End timestamp of the last cue - a decent proxy for the runtime of the
-    /// media the file belongs to.
+    /// Last cue's end: a proxy for the media's runtime.
     public var duration: Double { entries.lazy.map(\.end).max() ?? 0 }
 
     public init(url: URL) throws {
@@ -92,10 +75,7 @@ public struct SubtitleDocument: Sendable {
         guard !parsed.cues.isEmpty else { throw QLAllError.empty }
         self.isTruncated = safe.isTruncated || parsed.cues.count > Self.cueLimit
 
-        // `position` is the number written in the file. It is optional (VTT and
-        // LRC usually omit it) and it is not always sequential, so fall back to
-        // the ordinal - the column is there to help the eye scan, not to be
-        // authoritative.
+        // `position` is optional (VTT and LRC usually omit it); fall back to the ordinal.
         self.entries = parsed.cues.prefix(Self.cueLimit).enumerated().map { offset, cue in
             let raw = ext == "ass" || ext == "ssa"
                 ? cue.text.replacingOccurrences(of: SubtitleSanitizer.commaStandIn, with: ",")
@@ -114,13 +94,9 @@ public struct SubtitleDocument: Sendable {
         }
     }
 
-    /// What stands between the lines of one cue in its row.
     static let lineSeparator = " · "
 
-    /// Cues are multi-line by design (two lines is the broadcast convention).
-    /// The table shows one row per cue, so join the lines with a middle dot
-    /// rather than letting the row grow or the text get clipped mid-sentence.
-    /// Only the first `textLimit` characters are read.
+    /// Joins a cue's lines into one row; reads only `textLimit` characters.
     static func flatten(_ text: String) -> String {
         let lines = text.prefix(textLimit)
             .split(whereSeparator: \.isNewline)
@@ -142,7 +118,6 @@ public extension SubtitleDocument {
         return Human.fields(fields)
     }
 
-    /// The name people know the format by, rather than its extension in caps.
     static func formatName(_ ext: String) -> String {
         switch ext {
         case "srt": return "SubRip"

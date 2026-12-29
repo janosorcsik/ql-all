@@ -1,15 +1,5 @@
-//
-//  Languages.swift
-//  QLAllKit
-//
-//  The language table. One LanguageSpec per family, plus the extension and
-//  basename maps that pick between them.
-//
-//  Related languages share a spec on purpose. C, C++, Objective-C and CUDA all
-//  get the C spec with a union of their keywords: a lexical highlighter cannot
-//  tell them apart anyway, and a keyword that belongs to the sibling language
-//  showing up bold is a far smaller error than the whole file rendering flat.
-//
+// Related languages share a spec with a union of their keywords on purpose: a
+// lexical highlighter cannot tell C from C++ or Objective-C anyway.
 
 import Foundation
 
@@ -316,10 +306,8 @@ public enum Languages {
         specialPrefixes: ["$"]
     )
 
-    /// Plain-source view of LaTeX: `%` comments, `\\command` runs in the
-    /// sigil colour, `$` and `&` mark maths and table cells. The document
-    /// interpreter and maths renderer this replaced were used too rarely to
-    /// carry a dependency for; a PDF is what a real look at a .tex wants.
+    /// Plain source: `\command` in the sigil colour, `$` and `&` mark maths
+    /// and table cells.
     public static let latex = LanguageSpec(
         name: "LaTeX",
         keywords: [],
@@ -425,9 +413,8 @@ public enum Languages {
         specialPrefixes: ["@"]
     )
 
-    /// Single-file components: JavaScript, plus `<!-- -->` so comments in the
-    /// `<template>` half are coloured too. The markup itself stays plain — a
-    /// lexical highlighter cannot switch grammars halfway down the file.
+    /// JavaScript plus `<!-- -->`; the `<template>` markup stays plain since a
+    /// lexical highlighter cannot switch grammars mid-file.
     public static let component = LanguageSpec(
         name: "Component",
         keywords: javascript.keywords,
@@ -507,7 +494,7 @@ public enum Languages {
         identifierExtras: ["_", "-"]
     )
 
-    // MARK: SQL — explicitly requested
+    // MARK: SQL
 
     public static let sql = LanguageSpec(
         name: "SQL",
@@ -536,8 +523,7 @@ public enum Languages {
             "MONEY", "NUMERIC", "NVARCHAR", "PRECISION", "REAL", "SERIAL", "SMALLINT",
             "TEXT", "TIME", "TIMESTAMP", "TIMESTAMPTZ", "TINYINT", "UUID", "VARBINARY",
             "VARCHAR", "XML", "YEAR",
-            // aggregates and window functions read as types visually: they are
-            // the second most scannable thing in a query after the clauses
+            // Aggregates and window functions, coloured as types.
             "AVG", "COALESCE", "CONCAT", "COUNT", "CUME_DIST", "DENSE_RANK", "EXTRACT",
             "FIRST_VALUE", "GREATEST", "LAG", "LAST_VALUE", "LEAD", "LEAST", "LENGTH",
             "LOWER", "MAX", "MIN", "NTILE", "NULLIF", "PERCENT_RANK", "RANK", "ROUND",
@@ -548,13 +534,10 @@ public enum Languages {
         lineComments: ["--", "#"],
         blockComments: [LanguageSpec.cBlockComment],
         strings: [
-            // Single quotes are string literals and doubling escapes them.
-            // Backslash does not: 'C:\path\' is a complete, valid literal.
+            // Doubling escapes; backslash does not ('C:\path\' is complete).
             StringRule(open: "'", close: "'", allowsBackslashEscape: false,
                        spansLines: true, allowsDoubledClose: true),
-            // Double quotes and backticks delimit identifiers, not strings, but
-            // colouring them as strings still separates them from the keywords,
-            // which is the point.
+            // Quoted identifiers, coloured as strings to set them off.
             StringRule(open: "\"", close: "\"", allowsBackslashEscape: false,
                        allowsDoubledClose: true),
             StringRule(open: "`", close: "`", allowsBackslashEscape: false)
@@ -567,7 +550,7 @@ public enum Languages {
 
     // MARK: Lookup
 
-    /// Extension to language. Lowercased keys.
+    /// Lowercased keys.
     public static let byExtension: [String: LanguageSpec] = {
         var table: [String: LanguageSpec] = [:]
         func map(_ spec: LanguageSpec, _ extensions: [String]) {
@@ -602,9 +585,7 @@ public enum Languages {
                      "pom", "csproj", "vbproj", "fsproj", "vcxproj", "props", "targets",
                      "nuspec", "resx", "config", "tld", "jelly", "mxml", "ui", "qrc",
                      "kml", "gpx", "dae", "graphml", "opml", "webmanifest",
-                     // MS-ecosystem markup, reusing the XML/HTML
-                     // spec as-is - cshtml's @-code islands stay uncoloured,
-                     // which is an accepted trade-off (no razor tokeniser).
+                     // Razor's @-code islands stay uncoloured.
                      "xaml", "cshtml", "razor"])
         map(json, ["json", "json5", "jsonc", "jsonl", "ndjson", "geojson", "topojson",
                    "har", "ipynb", "map", "avsc", "code-workspace", "resolved"])
@@ -621,7 +602,6 @@ public enum Languages {
         return table
     }()
 
-    /// Files with no extension, or whose whole name carries the meaning.
     /// Matched case-sensitively first, then lowercased.
     public static let byBasename: [String: LanguageSpec] = [
         "Makefile": shell, "makefile": shell, "GNUmakefile": shell, "BSDmakefile": shell,
@@ -645,19 +625,15 @@ public enum Languages {
         ".vimrc": lua, ".gvimrc": lua
     ]
 
-    /// Picks a language for a file. Basename first, because `Makefile` and
-    /// `.env` carry their meaning in the whole name; then extension.
+    /// Basename first, then extension.
     public static func spec(forFileNamed name: String) -> LanguageSpec? {
         if let exact = byBasename[name] { return exact }
         if let lowered = byBasename[name.lowercased()] { return lowered }
 
-        // Dotfiles like `.eslintrc.json` should resolve on `json`, and
-        // `archive.tar.gz` on `gz`, so the *last* component wins.
         let ext = (name as NSString).pathExtension.lowercased()
         if !ext.isEmpty, let spec = byExtension[ext] { return spec }
 
-        // A bare dotfile has no path extension at all: `.eslintrc` reads as a
-        // file named `.eslintrc` with an empty extension, so retry on the stem.
+        // `.eslintrc` has an empty path extension, so retry on the stem.
         if name.hasPrefix("."), !name.dropFirst().contains(".") {
             let stem = String(name.dropFirst()).lowercased()
             if let spec = byExtension[stem] { return spec }
@@ -665,12 +641,7 @@ public enum Languages {
         return nil
     }
 
-    /// Spellings that only ever show up as a fenced-code-block info string.
-    ///
-    /// Markdown authors write ```` ```bash ```` and ```` ```python ````, never
-    /// ```` ```sh ```` consistently, so the extension table alone misses most
-    /// blocks. Anything already covered by `byExtension` (`swift`, `py`, `go`,
-    /// `rs`, `sql`, `json`, …) is deliberately absent here.
+    /// Fenced-code-block info strings not already covered by `byExtension`.
     static let byLanguageName: [String: LanguageSpec] = [
         "c++": c, "objective-c": c, "objectivec": c, "objc": c, "cuda": c,
         "csharp": csharp, "c#": csharp, "fsharp": csharp, "f#": csharp,
@@ -694,10 +665,7 @@ public enum Languages {
         "pl": perl, "raku": perl
     ]
 
-    /// Resolves a fenced code block's info string, e.g. ```` ```swift ````.
-    ///
-    /// The info string may carry attributes after the language
-    /// (```` ```swift showLineNumbers ````), so only the first word counts.
+    /// Only the first word of the info string counts (```` ```swift showLineNumbers ````).
     public static func spec(forLanguageName name: String) -> LanguageSpec? {
         let token = name
             .split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "," || $0 == "{" })

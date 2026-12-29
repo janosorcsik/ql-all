@@ -1,6 +1,5 @@
 import AppKit
 
-/// Renders `.nfo` / `.diz` ASCII art for the Quick Look preview panel.
 @MainActor
 public final class NFOPreviewRenderer: PreviewRenderer {
 
@@ -37,10 +36,8 @@ public final class NFOPreviewRenderer: PreviewRenderer {
         return Human.fields(parts)
     }
 
-    /// The credit from the SAUCE trailer: `Title by Author [Group] · 2003-05-12`.
-    ///
-    /// The Quick Look window title cannot be set from an extension, so any
-    /// metadata worth showing has to live inside our own view.
+    /// `Title by Author [Group] · 2003-05-12`. Shown in our own view because an
+    /// extension cannot set the Quick Look window title.
     private static func credit(for sauce: SauceRecord) -> String? {
         var parts: [String] = []
         if !sauce.title.isEmpty { parts.append(sauce.title) }
@@ -54,7 +51,6 @@ public final class NFOPreviewRenderer: PreviewRenderer {
         return line.isEmpty ? nil : line
     }
 
-    /// Sizes the panel so the art fits without horizontal scrolling when possible.
     private static func size(for document: NFODocument, theme: Theme) -> CGSize {
         let font = theme.nsFont()
         let margins = Design.Margin.page * 2

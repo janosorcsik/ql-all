@@ -1,12 +1,10 @@
 import CoreGraphics
 import Foundation
 
-/// Renders the ASCII art itself as the Finder icon, drawn as an image rather
-/// than a generic document glyph.
 public struct NFOThumbnailRenderer: ThumbnailRenderer {
 
-    /// Get Info shows the whole poster; Finder icons show its top at a legible
-    /// size, in a portrait tile like the classic QuickNFO one (490 x 800).
+    /// Get Info shows the whole art; Finder icons show its top legibly in a
+    /// portrait tile like QuickNFO's (490 x 800).
     private let showsWholeArt: Bool
 
     public init() {
@@ -22,8 +20,7 @@ public struct NFOThumbnailRenderer: ThumbnailRenderer {
         guard !document.lines.isEmpty else { throw QLAllError.empty }
 
         let theme = Theme.asciiArt
-        // Scaled to the tile: a fixed 4pt border is invisible at 512pt and
-        // eats half the canvas at 32pt.
+        // Scaled to the tile; a fixed border fails at both 32pt and 512pt.
         let inset = (min(maximumSize.width, maximumSize.height) * 0.03).rounded()
         var tile = maximumSize
         if !showsWholeArt {

@@ -1,7 +1,5 @@
 import AppKit
 
-/// A CSV or TSV file as a table, one column per field. Numbers align right
-/// on monospaced digits so their places line up.
 @MainActor
 final class TabularTableView: ThemedBackgroundView {
     private let document: TabularDocument
@@ -18,8 +16,6 @@ final class TabularTableView: ThemedBackgroundView {
         table.allowsMultipleSelection = true
         table.dataSource = self
         table.delegate = self
-        // A header only when the file has one: placeholder names in a header
-        // bar would read as data.
         table.headerView = document.hasHeader ? NSTableHeaderView() : nil
 
         for (index, name) in document.columns.enumerated() {
@@ -39,15 +35,12 @@ final class TabularTableView: ThemedBackgroundView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// Roughly as wide as the longest of the first rows, so a yes/no column
-    /// does not take the room of a description.
+    /// Sized to the longest of the first 50 rows, capped at half a reading column.
     private static func width(for index: Int, name: String, document: TabularDocument) -> CGFloat {
         var longest = name.count
         for row in document.rows.prefix(50) where index < row.cells.count {
             longest = max(longest, row.cells[index].count)
         }
-        // About one 8pt advance per character, plus the cell's own margins;
-        // never wider than half a reading column.
         return min(max(CGFloat(longest) * Design.Space.xs + Design.Space.l, Design.Space.xxl),
                    Design.readingWidth / 2)
     }

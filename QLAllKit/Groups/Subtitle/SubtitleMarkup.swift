@@ -1,13 +1,7 @@
 import Foundation
 
-/// Reads the inline styling out of one cue's text and removes the markup.
-///
-/// SubRip and WebVTT carry HTML-like tags (`<i>`, `<b>`, `<font color=…>`),
-/// SubStation Alpha carries override blocks (`{\i1}`, `{\an8}`) and `\N` line
-/// breaks. The parsing library hands all of it back as written, and a row
-/// that reads `<i>Hello</i>` is noise. Italic, bold and underline are kept as
-/// style runs; everything else - colours, positions, fonts, karaoke timing -
-/// is dropped, because it describes the picture, not the line.
+/// Strips SRT/VTT tags and SSA override blocks, keeping only italic, bold and
+/// underline as style runs; colours, positions and karaoke timing are dropped.
 enum SubtitleMarkup {
 
     private enum Dialect {
@@ -28,8 +22,7 @@ enum SubtitleMarkup {
         }
     }
 
-    /// The cue as one row of plain text - lines joined the way
-    /// `SubtitleDocument.flatten` joins them - and where its styles apply.
+    /// Lines joined like `SubtitleDocument.flatten`.
     static func styled(_ raw: String, format: String) -> (text: String, styles: [SubtitleDocument.Style]) {
         guard let dialect = dialect(for: format),
               raw.utf8.contains(where: { $0 == UInt8(ascii: "<") || $0 == UInt8(ascii: "{") || $0 == UInt8(ascii: "\\") })

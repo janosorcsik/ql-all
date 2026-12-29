@@ -1,7 +1,5 @@
 import AppKit
 
-/// A subtitle file as the table it is: cue number, time range, text. The raw
-/// source would spend most of the window on `-->` arrows and blank lines.
 @MainActor
 public final class SubtitlePreviewRenderer: PreviewRenderer {
     public init() {}
@@ -30,7 +28,6 @@ final class SubtitleTableView: ThemedBackgroundView {
         table.dataSource = self
         table.delegate = self
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
-        // Cue numbers, then `00:00:00,000 → 00:00:00,000`, then the text.
         for (name, width) in [("index", 48.0), ("time", 200.0), ("text", 440.0)] {
             let column = NSTableColumn(identifier: .init(name))
             column.width = width
@@ -44,7 +41,6 @@ final class SubtitleTableView: ThemedBackgroundView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// The cue's text, with the italic, bold and underline the file asks for.
     private func textCell(_ entry: SubtitleDocument.Entry, in column: NSTableColumn) -> NSView {
         let prefix = entry.speaker.map { "\($0): " } ?? ""
         let field = table.listCell(column, prefix + entry.text, font: body)

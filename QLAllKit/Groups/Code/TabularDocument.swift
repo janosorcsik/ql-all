@@ -1,18 +1,5 @@
-//
-//  TabularDocument.swift
-//  QLAllKit
-//
-//  Parses a CSV/TSV file into rows and columns.
-//
-//  This lives in the Code group rather than getting its own extension: the
-//  appex already claims public.comma-separated-values-text and
-//  public.tab-separated-values-text (a delimited file is, after all, still
-//  "code" in the sense that the OS thinks of it as structured text), and a
-//  table view is a strictly better reading of the same bytes than the
-//  monospaced source the Code renderer otherwise shows. If anything here
-//  fails, `CodePreviewRenderer` falls back to the plain source view — a
-//  spreadsheet-shaped guess that turns out wrong is still just a text file.
-//
+// CSV/TSV as a table. On any failure `CodePreviewRenderer` falls back to the
+// plain source view.
 
 import Foundation
 
@@ -29,18 +16,12 @@ public struct TabularDocument: Sendable {
     public let isTruncated: Bool
     public let summary: String
 
-    /// Same ceiling as the Code group for a whole-file read. Bigger files
-    /// are read through `windowBytes`, so nothing is refused for size alone.
     public static let sizeLimit = CodeDocument.sizeLimit
-    /// Past this many data rows a table view stops being useful and starts
-    /// being a scrollbar exercise.
     public static let rowLimit = 50_000
-    /// Only the head of a bigger file is read; 50,000 rows rarely need more.
+    /// Only the head of a bigger file is read.
     static let windowBytes = 16 * 1024 * 1024
-    /// One malformed row with a hundred thousand delimiters would otherwise
-    /// widen every row — and the table — to match.
+    /// Stops one malformed row from widening the whole table.
     static let columnLimit = 512
-    /// A single cell is shown on one line; past this it is a blob, not data.
     static let cellLimit = 2_000
 
     public init(url: URL) throws {
@@ -64,16 +45,14 @@ public struct TabularDocument: Sendable {
         // Header plus rowLimit data rows, plus one to know there were more.
         let parse = try Self.parse(decoded.text, delimiter: delimiter, maxRows: Self.rowLimit + 2)
         var parsed = parse.rows
-        // Trailing blank line from a final newline parses as one empty
-        // single-cell row; it is not data.
+        // A final newline parses as one empty single-cell row.
         if let last = parsed.last, last.count == 1, last[0].isEmpty {
             parsed.removeLast()
         }
         guard !parsed.isEmpty else { throw QLAllError.empty }
 
         let columnCount = parsed.map(\.count).max() ?? 0
-        // One column is a list, not a table — the plain source view reads
-        // better than a table with a single, pointless column.
+        // One column reads better as plain source.
         guard columnCount > 1 else { throw QLAllError.unsupported(url.lastPathComponent) }
 
         var truncated = windowed || parse.stoppedEarly
@@ -95,8 +74,7 @@ public struct TabularDocument: Sendable {
         }
 
         self.columns = columns
-        // Not padded: short rows cost nothing, and the table shows a missing
-        // cell as an empty one.
+        // Not padded: the table shows a missing cell as empty.
         self.rows = dataRows.map { Row(cells: $0) }
         self.hasHeader = hasHeader
         self.delimiter = delimiter
@@ -116,13 +94,9 @@ public struct TabularDocument: Sendable {
 
     // MARK: Delimiter
 
-    /// Counts candidate delimiters over the first few lines and picks the
-    /// most frequent. Good enough: a real CSV/TSV is consistent from the
-    /// first row, so a small sample already settles it.
     private static func detectDelimiter(in text: String) -> Character {
         let sample = text.prefix(4096)
-        // An ordered list, not a dictionary, and `max(by:)` keeps the first of
-        // equal counts: ties resolve to "," on every launch.
+        // Ordered so `max(by:)` resolves ties to "," deterministically.
         let candidates: [Character] = [",", ";", "\t"]
         return candidates
             .map { delimiter in (delimiter, sample.count { $0 == delimiter }) }
@@ -131,19 +105,10 @@ public struct TabularDocument: Sendable {
 
     // MARK: RFC-4180 parsing
 
-    /// A single-pass parser handling quoted fields, `""` as an escaped quote,
-    /// embedded delimiters/newlines inside quotes, and both CRLF and LF line
-    /// endings.
-    ///
-    /// Iterates Unicode *scalars*, not `Character`s: `\r\n` is a single
-    /// grapheme cluster, so with `Character`s a CRLF file would match neither
-    /// the `"\r"` nor the `"\n"` case and collapse into one row.
-    ///
-    /// Bounded in every direction a malformed file can push: `maxRows` rows,
-    /// `columnLimit` cells per row, `cellLimit` characters per cell. A quote
-    /// only opens a quoted field at the start of the field — a stray `"` in
-    /// the middle of `5" floppy` is data, not a switch that swallows the rest
-    /// of the file into one cell. A lone `\r` ends a row (classic Mac OS).
+    /// Iterates scalars, not `Character`s, because `\r\n` is one grapheme.
+    /// Bounded by `maxRows`, `columnLimit` and `cellLimit`. A quote only opens
+    /// a quoted field at its start, so `5" floppy` is data. A lone `\r` ends
+    /// a row (classic Mac OS).
     private static func parse(_ text: String, delimiter: Character,
                               maxRows: Int) throws -> (rows: [[String]], stoppedEarly: Bool) {
         var rows: [[String]] = []
@@ -224,9 +189,7 @@ public struct TabularDocument: Sendable {
 
     // MARK: Header detection
 
-    /// Only claims a header when there is real signal for one — a stray
-    /// guess is worse than no guess, because it turns row 1 of the reader's
-    /// data into a column title that never scrolls back into view.
+    /// Conservative: a wrong guess hides row 1 as a column title.
     private static func detectHeader(rows: [[String]]) -> Bool {
         guard rows.count > 1, let first = rows.first, !first.isEmpty else { return false }
 
@@ -250,8 +213,6 @@ public struct TabularDocument: Sendable {
         let averageLength = Double(dataCells.reduce(0) { $0 + $1.count }) / Double(dataCells.count)
         return first.allSatisfy { Double($0.count) < averageLength }
     }
-
-    // MARK: Utility
 
     private static func padded(_ row: [String], to count: Int) -> [String] {
         if row.count >= count { return Array(row.prefix(count)) }

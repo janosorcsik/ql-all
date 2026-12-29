@@ -11,8 +11,7 @@ struct CodePalette {
     let preprocessor: NSColor
     let special: NSColor
 
-    /// Roughly Xcode's default themes — dark for dark mode, light for light —
-    /// which is what most of these files were written in.
+    /// Roughly Xcode's default light and dark themes.
     static let adaptive = CodePalette(
         keyword: pair(light: 0x9B2393, dark: 0xFC5FA3),
         type: pair(light: 0x0B4F79, dark: 0x5DD8FF),
@@ -23,11 +22,9 @@ struct CodePalette {
         special: pair(light: 0x326D74, dark: 0x67B7A4)
     )
 
-    /// Log timestamps: teal, distinct from every severity colour so the time
-    /// column and the trouble column never blur together.
+    /// Distinct from every severity colour.
     static let timestamp = NSColor.systemTeal
 
-    /// Log severities, in the colours the system uses for the same meanings.
     static let fatal = NSColor.systemRed
     static let error = NSColor.systemRed
     static let warning = NSColor.systemOrange
@@ -69,9 +66,6 @@ public final class CodePreviewRenderer: PreviewRenderer {
 
     public init() {}
 
-    /// What the background parse produced. Both payloads are plain `Sendable`
-    /// data, so the whole read-sniff-decode-tokenise pipeline can run off the
-    /// main actor and only view construction happens on it.
     private enum Parsed: Sendable {
         case table(TabularDocument)
         case code(CodeDocument, CodeHighlight)
@@ -93,17 +87,9 @@ public final class CodePreviewRenderer: PreviewRenderer {
         }
     }
 
-    /// Read, sniff, decode and tokenise, off the main actor.
-    ///
-    /// `@concurrent` rather than a detached task: this stays a child of the
-    /// preview's own task, so when Quick Look cancels the request — the user
-    /// arrowed on — cancellation reaches the parse instead of the parse
-    /// running to completion for a result nobody installs.
-    ///
-    /// CSV/TSV are claimed by this appex too: a delimited file reads
-    /// far better as a table than as monospaced source. Any parse failure —
-    /// or a "table" with only one column, which is really just a list — falls
-    /// straight through to the plain source view.
+    /// `@concurrent` rather than a detached task so Quick Look's cancellation
+    /// reaches the parse. CSV/TSV that fail to parse as a table fall through
+    /// to the source view.
     @concurrent
     private nonisolated static func parse(url: URL) async throws -> Parsed {
         let ext = url.pathExtension.lowercased()
@@ -138,8 +124,7 @@ final class CodeReaderView: ThemedBackgroundView {
         let attributed = CodeAttributedBuilder.build(document, highlight: highlight, theme: theme)
         signposter.endInterval("attributes", attributes)
 
-        // Code does not wrap: a wrapped line breaks the match between rows and
-        // line numbers. Prose and minified one-liners do.
+        // Code does not wrap, so rows match line numbers.
         let wraps = document.isPlainProse || document.wrapsLongLines
         let text = ReaderTextView(measure: wraps ? .page : .unwrapped,
                                   background: theme.background,
@@ -165,7 +150,6 @@ final class CodeReaderView: ThemedBackgroundView {
             parts.append(Human.encodingName(document.encoding))
         }
         if document.isTruncated {
-            // A log keeps its tail, source its head; say which.
             let window = Human.bytes(CodeDocument.windowBytes)
             parts.append(document.isLogMode ? "showing the last \(window)" : "showing the first \(window)")
         }
@@ -179,8 +163,6 @@ extension CodeDocument {
         return false
     }
 
-    /// Text we recognise no grammar for and that is not a log: paragraphs,
-    /// which should wrap like paragraphs.
     var isPlainProse: Bool {
         if case .plain = mode { return true }
         return false
@@ -189,16 +171,12 @@ extension CodeDocument {
 
 // MARK: - Gutter
 
-/// Line numbers down the left edge.
 @MainActor
 final class LineNumberGutter: NSRulerView {
     private let theme: Theme
     private let font: NSFont
 
-    /// UTF-16 offsets of every line start, computed once. The text is immutable
-    /// for the lifetime of the preview, so this never needs invalidating.
-    /// `drawHashMarksAndLabels` used to count "\n" from 0 to the first visible
-    /// character on every draw — O(n) per scroll tick on a 20k-line file.
+    /// UTF-16 offsets of every line start, so drawing needn't rescan the text.
     private var lineStarts: [Int] = [0]
     private var indexedLength = -1
 
@@ -207,7 +185,6 @@ final class LineNumberGutter: NSRulerView {
         self.font = Design.mono(Design.TypeSize.ui)
         super.init(scrollView: scrollView, orientation: .verticalRuler)
         clientView = scrollView.documentView
-        // Wide enough for the last line number; the text is already installed.
         var thickness = Design.Space.xxl
         if let text = (clientView as? NSTextView)?.textStorage?.mutableString {
             ensureLineIndex(text)
@@ -232,7 +209,7 @@ final class LineNumberGutter: NSRulerView {
         indexedLength = text.length
     }
 
-    /// 1-based line number containing `location` (binary search over lineStarts).
+    /// 1-based.
     private func lineNumber(at location: Int) -> Int {
         var low = 0, high = lineStarts.count - 1
         while low < high {
@@ -251,17 +228,12 @@ final class LineNumberGutter: NSRulerView {
               let container = textView.textContainer
         else { return }
 
-        // Clip to the ruler strip. `drawHashMarksAndLabels(in:)` is handed a rect
-        // that is *not* confined to `ruleThickness` — measured at the full scroll
-        // width — and AppKit does not clip the subclass drawing to the ruler's own
-        // bounds either. Filling it raw painted the background straight over the
-        // text view, which is why the code pane rendered empty while the line
-        // numbers, drawn a few lines further down, kept showing up.
+        // AppKit passes a rect spanning the full scroll width and does not clip,
+        // so filling it raw paints over the text view.
         theme.background.nsColor.setFill()
         rect.intersection(bounds).fill()
 
-        // The storage's own string, not `textView.string`, which bridges a
-        // copy of the whole document on every scroll tick.
+        // Not `textView.string`, which copies the whole document per draw.
         guard let text = textView.textStorage?.mutableString else { return }
         let inset = textView.textContainerInset.height
         let relativePoint = convert(NSPoint.zero, from: textView)
@@ -272,8 +244,6 @@ final class LineNumberGutter: NSRulerView {
             .foregroundColor: NSColor.tertiaryLabelColor
         ]
 
-        // Walk only the glyphs actually on screen. On a 20k line file this is
-        // the difference between a smooth scroll and a stutter.
         let glyphRange = layoutManager.glyphRange(forBoundingRect: visible, in: container)
         let characterRange = layoutManager.characterRange(forGlyphRange: glyphRange,
                                                           actualGlyphRange: nil)
@@ -286,8 +256,7 @@ final class LineNumberGutter: NSRulerView {
 
         while index < end || (index == end && index == characterRange.location) {
             let lineRange = text.lineRange(for: NSRange(location: index, length: 0))
-            // At the very end of the text the glyph index equals the glyph
-            // count, and asking for its line fragment raises.
+            // At the end of the text, asking for this line fragment raises.
             let glyph = layoutManager.glyphIndexForCharacter(at: lineRange.location)
             guard glyph < layoutManager.numberOfGlyphs else { break }
             var effective = NSRange()

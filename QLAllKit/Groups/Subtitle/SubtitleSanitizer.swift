@@ -1,35 +1,24 @@
 import Foundation
 
-/// Makes subtitle text safe to hand to SwiftSubtitles.
+/// Makes subtitle text safe for SwiftSubtitles, whose `UInt(Double)` time
+/// conversion traps (uncatchably) on negative, NaN or huge values once release
+/// builds strip its asserts, and whose unanchored regexes backtrack
+/// quadratically over long digit runs.
 ///
-/// The library checks its input with `assert`, which a release build compiles
-/// out, and then converts times with `UInt(Double)`. That traps on a negative,
-/// NaN, infinite or huge value, and a trap is not an error: nothing can catch
-/// it and it takes the extension down. Its timing regexes are unanchored too,
-/// and backtrack quadratically over a long run of digits — a 60 KB line of
-/// them holds a core for minutes.
-///
-/// The package is used as shipped, so every time the library would convert is
-/// read here first, by hand. A timing line it is going to match is replaced
-/// by the same times written canonically (in range, a few dozen bytes, nothing
-/// after them); a line it would choke on is replaced by one it rejects or
-/// skips the ordinary way. Text lines pass through untouched.
-///
-/// Each format's rules follow where SwiftSubtitles 2.2.0 looks for a time.
-/// They have to be re-read against the library when the pin moves.
+/// Timing lines are rewritten canonically; lines it would choke on are
+/// replaced by ones it rejects normally. Rules follow SwiftSubtitles 2.2.0 and
+/// must be re-checked when the pin moves.
 enum SubtitleSanitizer {
 
     struct Result {
         var text: String
-        /// MicroDVD only: the frame rate the file declares for itself.
+        /// MicroDVD only: the frame rate the file declares.
         var frameRate: Double?
-        /// The file had more cues than `SubtitleDocument.cueLimit`.
         var isTruncated = false
     }
 
-    /// The lines a format's pass keeps, and how many cues they will make.
     /// Each pass stops at the cue limit: the library spends about a kilobyte
-    /// and a regex match on every cue, however small the file made it.
+    /// and a regex match per cue.
     private struct Kept {
         var lines: [String] = []
         var cues = 0
@@ -39,34 +28,27 @@ enum SubtitleSanitizer {
         var isFull: Bool { cues >= SubtitleDocument.cueLimit }
     }
 
-    /// The longest time let through, in milliseconds: the same 31 years as
-    /// `Double.plausibleSeconds`, far below anything `UInt` conversion minds.
+    /// Same 31 years as `Double.plausibleSeconds`.
     static let maxMilliseconds = 1_000_000_000 * 1000
-    /// Digits in one field of a timestamp. Nine digits of hours is already
-    /// absurd; longer runs are what the regexes backtrack over.
+    /// Longer digit runs are what the regexes backtrack over.
     static let maxFieldDigits = 9
-    /// How far into a line its timing may reach.
     static let maxTimingLength = 200
-    /// WebVTT: `<v …>` tags and characters of one cue's text the library's
-    /// speaker regex is shown. It rescans the text from every tag.
+    /// WebVTT: the library's speaker regex rescans the text from every `<v` tag.
     static let maxVoiceTags = 8
     static let maxCueLength = 4_000
-    /// MicroDVD: the length of a cue's line. The library recounts the text
-    /// so far at every `|` line break.
+    /// MicroDVD: the library recounts the text so far at every `|` break.
     static let maxMicroDVDLine = 4_000
-    /// TTML: digits in one number of a `begin`/`dur`/`end` value. Eighteen
-    /// keep a sum of two below what `UInt` can hold.
+    /// TTML: 18 digits keep a sum of two below `UInt.max`.
     static let maxAttributeDigits = 18
 
-    /// A line the library finds no time in, standing in for one it must not see.
+    /// A line the library finds no time in.
     private static let rejected = "-"
 
-    /// `nil` for a format that is not one of ours. Throws only for TTML,
-    /// which is XML and cannot be edited a line at a time.
+    /// `nil` for an unknown format. Throws only for TTML, which is XML and
+    /// cannot be edited line by line.
     static func sanitize(_ text: String, format: String) throws -> Result? {
-        // The library drops a leading byte order mark from whatever it is
-        // handed, twice for the line formats. With none left to drop, the
-        // first line it reads is the first line that was checked here.
+        // The library drops leading BOMs itself (twice for line formats); strip
+        // them so its first line is the first line checked here.
         let text = String(Substring(text.unicodeScalars.drop { $0 == "\u{FEFF}" }))
         if format == "ttml" {
             try checkTTML(text)
@@ -74,7 +56,7 @@ enum SubtitleSanitizer {
         }
 
         var lines: [String] = []
-        // The library's own splitter: CR, LF, CRLF and the Unicode separators.
+        // Same splitter as the library: CR, LF, CRLF and Unicode separators.
         text.enumerateLines { line, _ in lines.append(line) }
 
         let kept: Kept
@@ -88,7 +70,7 @@ enum SubtitleSanitizer {
         default: return nil
         }
         var safe = kept.lines.joined(separator: "\n")
-        // Same reason, for a mark that a dropped line left at the front.
+        // Same, for a BOM a dropped line left at the front.
         if safe.unicodeScalars.first == "\u{FEFF}" { safe = "\n" + safe }
         return Result(text: safe, frameRate: kept.frameRate, isTruncated: kept.isTruncated)
     }
@@ -98,7 +80,6 @@ enum SubtitleSanitizer {
     private enum Timing {
         case srt, vtt, sbv
 
-        /// What separates seconds from milliseconds.
         var fraction: [UInt8] {
             switch self {
             case .srt: return [UInt8(ascii: ",")]
@@ -107,7 +88,6 @@ enum SubtitleSanitizer {
             }
         }
 
-        /// What separates the start time from the end time.
         var arrow: [UInt8] { self == .sbv ? [UInt8(ascii: ",")] : Array("-->".utf8) }
 
         func line(start: Int, end: Int) -> String {
@@ -121,9 +101,7 @@ enum SubtitleSanitizer {
         }
     }
 
-    /// SRT (number, timing, text, blank) and SBV (timing, text, blank). The
-    /// library trims each SRT line and reads the second one of a block as the
-    /// timing; SBV's is the first.
+    /// The timing is line 2 of an SRT block (after trimming), line 1 in SBV.
     private static func sanitizeBlocks(_ lines: [String], _ timing: Timing) -> Kept {
         var kept = Kept()
         var position = 0
@@ -150,11 +128,9 @@ enum SubtitleSanitizer {
         return kept
     }
 
-    /// WebVTT: blocks separated by empty lines. The library skips the header
-    /// and NOTE/STYLE/REGION blocks unread; in any other it tries the first
-    /// line as the timing and, failing that, takes it for a cue identifier
-    /// and tries the second. The identifier is not shown anywhere, so it is
-    /// not kept: the timing regex would run over it.
+    /// The library skips header/NOTE/STYLE/REGION blocks, else tries line 1
+    /// then line 2 as the timing. Cue identifiers are dropped so its timing
+    /// regex never runs over them.
     private static func sanitizeVTT(_ lines: [String]) -> Kept {
         var kept = Kept()
         var position = 0
@@ -189,8 +165,7 @@ enum SubtitleSanitizer {
                 if isTimed { kept.cues += 1 }
                 kept.lines.append(timing ?? rejected)
             } else if voiceTags <= maxVoiceTags, length < maxCueLength {
-                // Cue text. The rest of an overlong cue is left out, not
-                // blanked: an empty line would start a new block.
+                // Overflow is left out, not blanked: an empty line starts a new block.
                 var text = line.prefix(maxCueLength - length)
                 var search = text.startIndex
                 while let tag = text.range(of: "<v", range: search..<text.endIndex) {
@@ -208,11 +183,8 @@ enum SubtitleSanitizer {
         return kept
     }
 
-    /// `start --> end` (`start,end` for SBV) at the head of `line`, rewritten
-    /// with every field in range; `nil` when the line is not a timing.
-    ///
-    /// Whatever follows the end time — WebVTT cue settings, SRT coordinates —
-    /// is dropped. The library never reads it, only scans it.
+    /// `nil` when not a timing. Anything after the end time (VTT settings, SRT
+    /// coordinates) is dropped: the library only scans it.
     private static func timingLine(_ line: String, _ timing: Timing) -> String? {
         let bytes = Array(line.utf8.prefix(maxTimingLength))
         var index = 0
@@ -231,10 +203,8 @@ enum SubtitleSanitizer {
         return timing.line(start: start, end: end)
     }
 
-    /// `hh:mm:ss,mmm` at `index` as milliseconds, moving `index` past it.
-    /// WebVTT may leave the hours out. Minutes and seconds past 59 are
-    /// carried rather than refused, which is what the library's arithmetic
-    /// did with them; its asserts never see them now.
+    /// `hh:mm:ss,mmm` as milliseconds; WebVTT may omit hours. Minutes and
+    /// seconds past 59 carry over, as the library's arithmetic does.
     private static func timestamp(_ bytes: [UInt8], _ index: inout Int, _ timing: Timing) -> Int? {
         var fields: [Int] = []
         while true {
@@ -253,7 +223,6 @@ enum SubtitleSanitizer {
         return total <= maxMilliseconds ? total : nil
     }
 
-    /// A whole run of ASCII digits at `index`, if its length is in `digits`.
     private static func number(_ bytes: [UInt8], _ index: inout Int, digits: ClosedRange<Int>) -> Int? {
         let start = index
         var value = 0
@@ -274,7 +243,6 @@ enum SubtitleSanitizer {
 
     // MARK: LRC
 
-    /// LRC: every line stands alone.
     private static func sanitizeLRC(_ lines: [String]) -> Kept {
         var kept = Kept()
         for line in lines {
@@ -289,11 +257,8 @@ enum SubtitleSanitizer {
         return kept
     }
 
-    /// How many `[mm:ss.xx]` tags a line carries — the library makes a cue of
-    /// each — or `nil` for a line it must not see. Its asserts want seconds
-    /// below 60, and a line of nothing but tags would multiply its lyric by
-    /// their number. The test is looser than the library's regex, so it can
-    /// only count, and refuse, more.
+    /// `[mm:ss.xx]` tags on a line (one cue each), or `nil` if seconds ≥ 60 or
+    /// too many tags. Looser than the library's regex, so it errs on refusing.
     private static func lyricTags(_ line: String) -> Int? {
         guard line.utf8.contains(UInt8(ascii: "[")) else { return 0 }
         let scalars = Array(line.unicodeScalars)
@@ -304,12 +269,10 @@ enum SubtitleSanitizer {
                   [1, 2, 4, 5].allSatisfy({ scalars[index + $0].properties.numericType == .decimal })
             else { continue }
             tags += 1
-            // Sixty seconds or more. Only ASCII digits convert to a number;
-            // the others read as zero.
+            // ≥ 60 s; non-ASCII digits convert as zero.
             if ("6"..."9").contains(scalars[index + 4]), ("0"..."9").contains(scalars[index + 5]) {
                 return nil
             }
-            // Each tag becomes a cue carrying the lyric.
             if tags > 16 { return nil }
         }
         return tags
@@ -317,17 +280,13 @@ enum SubtitleSanitizer {
 
     // MARK: MicroDVD
 
-    /// `{start}{end}text|more text`, one cue per line, times in frames. The
-    /// library turns the first two `{…}` into `Double`s, so `{nan}`, `{-100}`
-    /// and `{1e30}` all reach `UInt(_:)`. A cue with such a frame is dropped.
-    ///
-    /// The format carries no frame rate; by convention the first line is
-    /// `{1}{1}23.976`. When it is there it sets the rate and is not a cue.
+    /// `{start}{end}text|more`, times in frames. The library parses the
+    /// frames as `Double`, so `{nan}` or `{1e30}` would reach `UInt(_:)`.
+    /// A conventional first line `{1}{1}23.976` sets the frame rate.
     private static func sanitizeMicroDVD(_ lines: [String]) -> Kept {
         var kept = Kept()
         var isFirst = true
-        // What the library trims, and a byte order mark with it: once the
-        // lines above are dropped it would pass for the file's own.
+        // BOM too: after dropped lines it would pass for the file's own.
         let padding = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}"))
         for line in lines {
             var cue = line.trimmingCharacters(in: padding)
@@ -354,8 +313,7 @@ enum SubtitleSanitizer {
             }
             if let cut { cue = String(cue[..<cut]) }
 
-            // The first two `{…}` items, split the way the library splits them:
-            // braces dropped, an empty item skipped.
+            // First two `{…}` items, split as the library does (empty skipped).
             var items: [String] = []
             var current = ""
             for character in cue.prefix(while: { $0 != "|" }) where character != "{" {
@@ -381,15 +339,10 @@ enum SubtitleSanitizer {
 
     // MARK: SubStation Alpha
 
-    /// The library reads the `Start` and `End` fields of every `Dialogue:`
-    /// line, at the positions the `[Events]` section's `Format:` line gives.
-    /// Here every `Format:` line counts, whatever its section, so a field is
-    /// checked if the library could possibly read it as a time. A dialogue
-    /// with a bad time becomes a comment; a blank would end the section.
-    ///
-    /// The library also splits the whole line at commas and joins the text
-    /// field's pieces back with nothing between them, so every comma in the
-    /// dialogue is lost. Those commas leave here as `commaStandIn`.
+    /// Every `Format:` line counts, whatever its section, so any field the
+    /// library might read as a time is checked. A bad dialogue becomes a
+    /// comment (a blank would end the section). The library drops commas in
+    /// the text field, so they travel as `commaStandIn`.
     private static func sanitizeASS(_ lines: [String]) -> Kept {
         var kept = Kept()
         var timeFields = Set<Int>()
@@ -428,20 +381,18 @@ enum SubtitleSanitizer {
         return kept
     }
 
-    /// A noncharacter, so no file has it: what a comma in SubStation Alpha
-    /// dialogue is replaced with on the way into the library.
-    /// Built from its number because a string literal may not spell one.
+    /// A noncharacter, so no file has it; built from its number because a
+    /// string literal may not spell one.
     static let commaStandIn = String(Unicode.Scalar(0xFDD0 as UInt16).map(Character.init) ?? "\u{E000}")
 
-    /// What follows `name` when the line starts with it, compared byte for
-    /// byte the way the library's regex does.
+    /// Byte-for-byte prefix match, like the library's regex.
     private static func setting(_ name: String, in line: String) -> String? {
         guard line.utf8.starts(with: name.utf8) else { return nil }
         return String(Substring(line.utf8.dropFirst(name.utf8.count)))
     }
 
-    /// Where to cut a line that has more than two `[` after its last `]`:
-    /// the library's section regex runs to the end of the line and back from each.
+    /// Cut after the second `[` past the last `]`: the library's section regex
+    /// backtracks from each one.
     private static func excessBracket(_ line: String) -> String.Index? {
         let bytes = line.utf8
         guard bytes.contains(UInt8(ascii: "[")) else { return nil }
@@ -453,8 +404,7 @@ enum SubtitleSanitizer {
         }
     }
 
-    /// The library takes a bare integer for milliseconds and anything else
-    /// for `h:mm:ss.cc` (or `.mmm`).
+    /// Bare integer = milliseconds; otherwise `h:mm:ss.cc` (or `.mmm`).
     private static func isSafeASSTime(_ field: String) -> Bool {
         if let milliseconds = Int(field) { return (0...maxMilliseconds).contains(milliseconds) }
 
@@ -475,12 +425,8 @@ enum SubtitleSanitizer {
 
     // MARK: TTML
 
-    /// TTML's times are XML attributes, which can be written as character
-    /// references, so they can only be judged the way the library meets
-    /// them: parsed. The file is read once here with the same parser, and
-    /// refused whole if any element carries a time the library must not see,
-    /// or if there are more of them than it can get through: XML cannot be
-    /// cut short the way the line formats are.
+    /// Times may be written as character references, so the XML is parsed
+    /// with the same parser and refused whole if unsafe or over budget.
     private static func checkTTML(_ text: String) throws {
         let checker = TTMLTimeChecker()
         let parser = XMLParser(data: Data(text.utf8))
@@ -491,10 +437,8 @@ enum SubtitleSanitizer {
         }
     }
 
-    /// What the library's regexes will spend on one time value — the square
-    /// of each number's length — or `nil` for a value it must not see. An
-    /// offset such as `99999999999999999999s` is converted as it stands, and
-    /// a `begin` plus a `dur` are added first.
+    /// Regex cost of one time value (sum of squared digit-run lengths), or
+    /// `nil` if a number is too long to convert safely.
     static func ttmlTimeWork(_ value: String) -> Int? {
         guard value.utf8.count <= 64 else { return nil }
         var work = 0
@@ -518,8 +462,7 @@ private final class TTMLTimeChecker: NSObject, XMLParserDelegate {
     private var cues = 0
 
     var isOverBudget: Bool {
-        // What the library's regexes cost on the values, at up to a fifth of a
-        // microsecond a unit; a film of `00:00:00.000` times spends about 100,000.
+        // ~0.2 µs per unit; a typical film costs about 100,000.
         work > 8_000_000 || cues > SubtitleDocument.cueLimit
     }
 

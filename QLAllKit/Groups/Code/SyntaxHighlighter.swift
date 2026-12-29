@@ -1,19 +1,7 @@
-//
-//  SyntaxHighlighter.swift
-//  QLAllKit
-//
-//  The generic tokeniser. One pass over the source, driven entirely by a
-//  LanguageSpec, producing a flat list of (range, kind) spans.
-//
-//  It walks UTF-16 offsets rather than String.Index because the output feeds
-//  straight into NSAttributedString, which is UTF-16 addressed. Converting
-//  between the two for every token on a ten thousand line file is measurably
-//  slower than just staying in UTF-16 the whole way.
-//
-
 import Foundation
 
-/// One highlighted span. Offsets are UTF-16, matching NSAttributedString.
+/// Offsets are UTF-16, matching NSAttributedString; the tokenizer stays in
+/// UTF-16 throughout to avoid per-token index conversion.
 public struct Token: Sendable {
     public let location: Int
     public let length: Int
@@ -22,12 +10,7 @@ public struct Token: Sendable {
 
 public enum SyntaxHighlighter {
 
-    /// Tokenises `text` according to `spec`.
-    ///
-    /// Non-highlighted runs are simply absent from the result; the renderer
-    /// paints the whole string in the default colour first and then overlays
-    /// these spans, which is both simpler and faster than emitting a `.plain`
-    /// token for every gap.
+    /// Plain runs are absent; the renderer paints the default colour first.
     public static func tokenize(_ text: String, spec: LanguageSpec) -> [Token] {
         let scalars = Array(text.utf16)
         var tokens: [Token] = []
@@ -40,7 +23,6 @@ public enum SyntaxHighlighter {
         while i < count {
             let c = scalars[i]
 
-            // Whitespace: cheap fast path, and it maintains atLineStart.
             if c == 0x0A || c == 0x0D {
                 atLineStart = true
                 i += 1
@@ -62,10 +44,8 @@ public enum SyntaxHighlighter {
             }
             atLineStart = false
 
-            // Comment and string delimiters; most characters cannot start one.
             if spec.delimiterStartUnits.contains(c) {
-                // Block comments before line comments: Lua's `--[[` starts
-                // with its `--` line marker.
+                // Block before line comments: Lua's `--[[` starts with `--`.
                 if let rule = spec.blockComments.first(where: { matches($0.open, in: scalars, at: i) }) {
                     let end = endOfBlockComment(scalars, from: i, rule: rule)
                     tokens.append(Token(location: i, length: end - i, kind: .comment))
@@ -90,7 +70,6 @@ public enum SyntaxHighlighter {
                 }
             }
 
-            // Sigil-prefixed specials: $1, :name, @var, #temp.
             if spec.specialPrefixUnits.contains(c) {
                 var j = i + 1
                 while j < count, isIdentifierBody(scalars[j], spec: spec) { j += 1 }
@@ -101,7 +80,6 @@ public enum SyntaxHighlighter {
                 }
             }
 
-            // Numbers. A digit, or a dot immediately followed by a digit.
             if isDigit(c) || (c == 0x2E && i + 1 < count && isDigit(scalars[i + 1])) {
                 let end = endOfNumber(scalars, from: i)
                 tokens.append(Token(location: i, length: end - i, kind: .number))
@@ -109,7 +87,6 @@ public enum SyntaxHighlighter {
                 continue
             }
 
-            // Identifiers and keywords.
             if isIdentifierStart(c, spec: spec) {
                 var j = i + 1
                 while j < count, isIdentifierBody(scalars[j], spec: spec) { j += 1 }
@@ -135,11 +112,7 @@ public enum SyntaxHighlighter {
 
     // MARK: Scanners
 
-    /// A `#` that is a line-comment marker but, here, is not a comment:
-    ///
-    /// * shell and Perl `$#` and `${#name}` — length and last-index forms;
-    /// * a language that also lists `#` as a sigil (SQL's `#temp` tables)
-    ///   when an identifier follows directly.
+    /// `$#` / `${#name}` in shell and Perl, or SQL's `#temp` sigil.
     private static func isHashNotComment(_ scalars: [UInt16], at index: Int, spec: LanguageSpec) -> Bool {
         guard scalars[index] == 0x23 else { return false }
         if index > 0, scalars[index - 1] == 0x24 { return true }
@@ -151,8 +124,6 @@ public enum SyntaxHighlighter {
         return false
     }
 
-    /// Allocation-free prefix test: compares the first unit first, which
-    /// rejects almost everything before touching the rest.
     private static func matches(_ needle: String, in scalars: [UInt16], at index: Int) -> Bool {
         let units = needle.utf16
         let length = units.count
@@ -198,8 +169,6 @@ public enum SyntaxHighlighter {
             }
             i += 1
         }
-        // Unterminated: the comment runs to the end, which is what an editor
-        // shows too, and it is a useful visual cue that the file is broken.
         return scalars.count
     }
 
@@ -223,8 +192,6 @@ public enum SyntaxHighlighter {
             let c = scalars[i]
 
             if !rule.spansLines, c == 0x0A || c == 0x0D {
-                // An unterminated single-line string stops at the newline
-                // rather than tinting the remainder of the file.
                 return i
             }
             if rule.allowsBackslashEscape, c == 0x5C {
@@ -263,8 +230,7 @@ public enum SyntaxHighlighter {
             if isDigit(c) || c == 0x5F {          // digit or _ group separator
                 i += 1
             } else if c == 0x2E, !seenDot, !seenExponent {
-                // A dot only continues the number if a digit follows, so that
-                // `1.max()` highlights `1` and not `1.`.
+                // `1.max()` highlights `1`, not `1.`.
                 guard i + 1 < scalars.count, isDigit(scalars[i + 1]) else { break }
                 seenDot = true
                 i += 1
@@ -282,8 +248,7 @@ public enum SyntaxHighlighter {
         return consumeNumericSuffix(scalars, from: i)
     }
 
-    /// Trailing type suffixes: `10UL`, `1.5f`, `100n`, `3px` is not a number
-    /// but `3` followed by an identifier, so only a short run is taken.
+    /// Type suffixes like `10UL`, `1.5f`, `100n`; at most three letters.
     private static func consumeNumericSuffix(_ scalars: [UInt16], from index: Int) -> Int {
         var i = index
         var taken = 0
@@ -311,9 +276,7 @@ public enum SyntaxHighlighter {
 
     private static func isIdentifierStart(_ c: UInt16, spec: LanguageSpec) -> Bool {
         if isLetter(c) { return true }
-        // Anything above ASCII is treated as a letter: accented identifiers,
-        // CJK, emoji in Swift identifiers. Cheaper and more permissive than a
-        // real Unicode property lookup, and the failure mode is benign.
+        // Anything above ASCII counts as a letter; cheaper than a Unicode lookup.
         if c >= 0x80 { return true }
         return spec.identifierExtraUnits.contains(c)
     }

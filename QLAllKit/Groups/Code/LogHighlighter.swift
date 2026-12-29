@@ -1,38 +1,22 @@
-//
-//  LogHighlighter.swift
-//  QLAllKit
-//
-//  Log files are not a language, so the LanguageSpec tokeniser is the wrong
-//  tool: there are no keywords, no nesting, and the interesting structure is
-//  positional. A log line is a timestamp, then a level, then a logger name,
-//  then free text — and what a reader actually wants at a glance is "where are
-//  the errors". So this is a line-oriented pattern matcher instead.
-//
-//  Deliberately regex-driven despite the cost. A log can be tens of thousands
-//  of lines, but the preview only ever renders a window of them (see
-//  CodeDocument's tail read), so the total work stays bounded, and NSRegular-
-//  Expression on a few hundred short lines is well under a millisecond.
-//
+// Regex-driven and line-oriented; affordable because CodeDocument only ever
+// hands over a bounded window of the log.
 
 import Foundation
 
 public enum LogHighlighter {
 
-    /// Severity, which is the one thing worth colouring differently per value.
     public enum Level: Sendable {
         case fatal, error, warning, info, debug, trace
     }
 
-    /// A highlighted span plus, for level tokens, which level it was.
     public struct Span: Sendable {
         public let location: Int
         public let length: Int
         public let kind: TokenKind
+        /// Set for level tokens only.
         public let level: Level?
     }
 
-    /// Highlights `text` and reports the severity of each line, so the renderer
-    /// can tint whole rows as well as individual runs.
     public static func highlight(_ text: String) -> [Span] {
         let full = NSRange(location: 0, length: (text as NSString).length)
         var spans: [Span] = []
@@ -54,9 +38,7 @@ public enum LogHighlighter {
             }
         }
 
-        // Later rules are lower priority: sort by start, then drop anything
-        // that overlaps a span already taken. Without this a URL inside a
-        // quoted string would be painted twice with conflicting colours.
+        // Drop spans overlapping one already taken.
         spans.sort { lhs, rhs in
             lhs.location == rhs.location ? lhs.length > rhs.length : lhs.location < rhs.location
         }
@@ -84,8 +66,7 @@ public enum LogHighlighter {
         case "TRACE", "VERBOSE", "FINEST":
             return .trace
 
-        // Single-letter levels. Only ever reached from the anchored rules below,
-        // never from a bare word match — a lone `E` in prose is not an error.
+        // Only reached from the anchored rules below, never a bare word match.
         case "F": return .fatal
         case "E": return .error
         case "W": return .warning
@@ -115,42 +96,23 @@ public enum LogHighlighter {
             return Rule(regex: regex, kind: kind)
         }
 
-        // Exactly two visual elements survive on purpose: the timestamp (so the
-        // eye can walk the time axis) and the severity (so it can find trouble).
-        // Everything else — quoted strings, URLs, UUIDs, numbers, logger names —
-        // was noise that made every line a christmas tree.
+        // Only timestamps and severities are coloured, on purpose.
         return [
-            // Timestamps. ISO-8601 first (most specific), then syslog's
-            // "Jul 27 03:14:15", then a bare bracketed or leading clock time,
-            // then a unix epoch in seconds or milliseconds.
+            // Timestamps: ISO-8601, syslog, logcat, bare clock, unix epoch (s/ms).
             rule(#"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})?"#, .comment),
             rule(#"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}"#, .comment),
-            // Android/logcat: `07-27 03:14:15.123`, a month-day with no year.
             rule(#"\b\d{2}-\d{2}\s\d{2}:\d{2}:\d{2}(?:[.,]\d{1,9})?"#, .comment),
             rule(#"\d{2}:\d{2}:\d{2}(?:[.,]\d{1,9})?"#, .comment),
             rule(#"\b1\d{9}(?:\d{3})?(?:\.\d{1,9})?\b"#, .comment),
 
-            // Single-letter levels, only where the format pins them down.
-            //
-            // logcat: `07-27 03:14:15.123  1234  5678 E ActivityManager: ...`
-            // — pid and tid, then the letter, then a tag and a colon.
+            // logcat: `07-27 03:14:15.123  1234  5678 E Tag: ...` (pid, tid, letter).
             rule(#"\s\d+\s+\d+\s+([VDIWEF])\s+[^\s:]+:"#, .keyword),
-            // TeamCity: `[03:14:15]W: message` — the letter sits between the
-            // closing bracket of the clock and the colon. The bracket must
-            // close on its own line: `[^\]]+` alone runs on through the
-            // file looking for one, once for every line that opens with `[`.
+            // TeamCity: `[03:14:15]W: message`. The bracket must close on the
+            // same line, or `[^\]]+` scans the rest of the file per `[` line.
             rule(#"^\[[^\]\r\n]+\]([IWEVD])[ \t]*:"#, .keyword, [.anchorsMatchLines]),
 
-            // Severity words, as whole words so a level is caught wherever it
-            // stands alone — `[error]`, `ERROR`, `error:`, `, Info,`.
-            //
-            // Case-insensitive on purpose. Uppercase is only one of the three
-            // conventions in the wild: Java and Python emit `INFO`, Go's slog and
-            // .NET emit `Info`, and Docker, systemd and most JSON loggers emit
-            // `info`. Matching one of the three left the other two grey.
-            // `INFORMATION` and `SUCCESS` are here for Azure and Loguru; both
-            // are listed before the shorter alternatives they contain so the
-            // longer word wins.
+            // Case-insensitive: loggers emit `INFO`, `Info` and `info` alike.
+            // Longer alternatives come first so they win.
             rule(#"\b(FATAL|CRITICAL|CRIT|PANIC|EMERG|ALERT|SEVERE|EXCEPTION|ERROR|ERR|WARNING|WARN|NOTICE|INFORMATION|INFO|SUCCESS|DEBUG|TRACE|VERBOSE|FINEST|FINER|FINE)\b"#,
                  .keyword, [.caseInsensitive])
         ].compactMap { $0 }
