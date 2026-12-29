@@ -103,7 +103,7 @@ import Testing
 
     @Test func wellFormedXHTMLKeepsAnchors() {
         let xhtml = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>One</p><h2 id=\"s2\">Two</h2></body></html>"
-        let rendered = XHTMLAttributedBuilder.build(Data(xhtml.utf8), theme: .reading)
+        let rendered = XHTMLAttributedBuilder.build(Data(xhtml.utf8), theme: .editor)
         #expect(rendered.text.string.contains("Two"))
         #expect(rendered.anchors["s2"] != nil)
     }
@@ -111,7 +111,7 @@ import Testing
     @Test func htmlThatXMLParserRejectsStillRendersStyled() throws {
         // Mobipocket-style markup: unclosed <p>, bare <br>, &nbsp;, mbp: prefix.
         let html = "<html><body><p>Hello&nbsp;<b>world<p>second<br>line<mbp:pagebreak/><p id=\"c2\">end</body></html>"
-        let rendered = XHTMLAttributedBuilder.build(Data(html.utf8), theme: .reading)
+        let rendered = XHTMLAttributedBuilder.build(Data(html.utf8), theme: .editor)
         let text = rendered.text.string
         // The builder collapses whitespace the way HTML does, &nbsp; included.
         #expect(text.contains("Hello world"))
@@ -132,7 +132,7 @@ import Testing
             <body>\(body)</body></html>
             """
         return XHTMLAttributedBuilder.build(
-            Data(xhtml.utf8), theme: .reading,
+            Data(xhtml.utf8), theme: .editor,
             context: .init(chapterPath: "OEBPS/notes.xhtml", images: [:], textScale: 1))
     }
 
@@ -278,7 +278,7 @@ import Testing
             <body>\(body)</body></html>
             """
         return XHTMLAttributedBuilder.build(
-            Data(xhtml.utf8), theme: .reading,
+            Data(xhtml.utf8), theme: .editor,
             context: .init(chapterPath: Self.chapter, images: images, textScale: scale))
     }
 

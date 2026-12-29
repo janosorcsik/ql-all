@@ -1,166 +1,144 @@
 import AppKit
 import Foundation
 
-/// The Mobipocket/AZW3 reading pane: a header (title/author/cover) above a
-/// single centred reading column — no chapter sidebar, since this parser
-/// does not build a table of contents (accepted v1 scope).
-///
-/// Reuses `CenteredColumnTextView` (from the EPUB group) for the same
-/// grows-with-the-window reading-column behaviour, and `XHTMLAttributedBuilder`
-/// for turning the decompressed HTML into an attributed string — the only
-/// thing specific to MOBI here is the header layout and the
-/// "content not readable" fallback for HUFF/CDIC/DRM books.
+/// The Mobipocket/AZW3 reader: the book's title, author and cover in the
+/// header bar over one reading column. This parser builds no table of
+/// contents, so there is no sidebar.
 @MainActor
-final class MOBIReaderView: ThemedBackgroundView {
-    private let document: MOBIDocument
-    private let theme: Theme
-    private let textView = CenteredColumnTextView(textKit1: ())
-    private let textScroll = NSScrollView()
-    private let content: Content
+final class MOBIReaderView: ThemedBackgroundView, NSTextViewDelegate {
 
-    /// What `content(of:theme:)` prepares off the main thread: the whole
-    /// book's text, when it is readable, and the decoded cover.
+    /// What `content(of:theme:textScale:)` prepares off the main thread: the
+    /// whole book's text, when it is readable, and the decoded cover.
     struct Content {
         let text: NSAttributedString?
+        let anchors: [String: Int]
         let cover: NSImage?
     }
 
-    /// The cover is shown 48 × 64 pt; decoded at twice that, for Retina.
-    private nonisolated static let coverBox = CGSize(width: 96, height: 128)
+    /// The cover's height in the header bar.
+    private nonisolated static let coverHeight = Design.Space.xxl
 
     /// Builds the text and decodes the cover. Synchronous, and not
     /// main-actor isolated: a Mobipocket book is one HTML document, so this
     /// is the whole book, and the caller goes through `buildOffMain`.
-    nonisolated static func content(of document: MOBIDocument, theme: Theme) -> Content {
-        // The cover record is whatever the file says it is: decoded through
-        // ImageIO with the reader's pixel cap, straight to the size shown.
+    nonisolated static func content(of document: MOBIDocument, theme: Theme, textScale: CGFloat) -> Content {
+        // Twice the size shown, for Retina.
+        let box = CGSize(width: coverHeight * 2, height: coverHeight * 2)
         let cover = document.coverImage.flatMap {
-            EPUBImages.decode($0, isVector: false, fitting: coverBox)?.image
+            EPUBImages.decode($0, isVector: false, fitting: box)?.image
         }
-        let text = document.isReadable
-            ? XHTMLAttributedBuilder.build(document.htmlText, theme: theme).text
-            : nil
-        return Content(text: text, cover: cover)
+        let rendered = text(of: document, theme: theme, textScale: textScale)
+        return Content(text: rendered?.text, anchors: rendered?.anchors ?? [:], cover: cover)
     }
 
-    init(document: MOBIDocument, theme: Theme, content: Content) {
+    private nonisolated static func text(of document: MOBIDocument, theme: Theme,
+                                         textScale: CGFloat) -> XHTMLAttributedBuilder.Rendered? {
+        guard document.isReadable else { return nil }
+        return XHTMLAttributedBuilder.build(document.htmlText, theme: theme,
+                                            context: .init(chapterPath: "", textScale: textScale))
+    }
+
+    private let document: MOBIDocument
+    private let theme: Theme
+    private let textView: ReaderTextView
+    private var textScale: CGFloat
+    private var anchors: [String: Int]
+    private var barHeight: CGFloat = 0
+    private var rebuild: Task<Void, Never>?
+
+    init(document: MOBIDocument, theme: Theme, textScale: CGFloat, content: Content) {
         self.document = document
         self.theme = theme
-        self.content = content
+        self.textScale = textScale
+        self.anchors = content.anchors
+        textView = ReaderTextView(measure: .column, background: theme.background)
         super.init(background: theme.background)
 
-        let header = makeHeader()
-        let text = makeTextPane()
+        textView.delegate = self
+        textView.setText(content.text ?? unreadable)
+        textView.onTextSize = { [weak self] step in self?.stepTextSize(step) }
 
-        addSubview(header)
-        addSubview(text)
-        NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: topAnchor),
-            header.leadingAnchor.constraint(equalTo: leadingAnchor),
-            header.trailingAnchor.constraint(equalTo: trailingAnchor),
-            text.topAnchor.constraint(equalTo: header.bottomAnchor),
-            text.leadingAnchor.constraint(equalTo: leadingAnchor),
-            text.trailingAnchor.constraint(equalTo: trailingAnchor),
-            text.bottomAnchor.constraint(equalTo: bottomAnchor)
-        ])
-
-        show()
+        let bar = MaterialBar()
+        if !document.title.isEmpty { bar.addTitle(document.title) }
+        bar.addSummary(document.summary)
+        if let image = content.cover { bar.addAccessory(Self.coverView(image)) }
+        bar.install(over: textView.scrollView, in: self)
+        barHeight = bar.barHeight
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    // MARK: Construction
-
-    private func makeHeader() -> NSView {
-        let container = NSView()
-        container.translatesAutoresizingMaskIntoConstraints = false
-
-        let subtitle = NSTextField(labelWithString: document.summary)
-        subtitle.font = Human.font(.subheadline)
-        subtitle.textColor = theme.secondary.nsColor
-        subtitle.lineBreakMode = .byTruncatingTail
-        subtitle.translatesAutoresizingMaskIntoConstraints = false
-
-        container.addSubview(subtitle)
-        var constraints = [
-            subtitle.topAnchor.constraint(equalTo: container.topAnchor, constant: 12),
-            subtitle.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
-            subtitle.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10)
-        ]
-
-        // The cover, when there is one, sits to the right of the text so the
-        // header reads like a book's title page rather than a plain caption.
-        if let image = content.cover {
-            let cover = NSImageView(image: image)
-            cover.imageScaling = .scaleProportionallyUpOrDown
-            cover.translatesAutoresizingMaskIntoConstraints = false
-            container.addSubview(cover)
-            constraints += [
-                cover.topAnchor.constraint(equalTo: container.topAnchor, constant: 8),
-                cover.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
-                cover.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor, constant: -8),
-                cover.widthAnchor.constraint(equalToConstant: 48),
-                cover.heightAnchor.constraint(equalToConstant: 64),
-                subtitle.trailingAnchor.constraint(lessThanOrEqualTo: cover.leadingAnchor, constant: -12)
-            ]
-        } else {
-            constraints += [
-                subtitle.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -16)
-            ]
-        }
-
-        NSLayoutConstraint.activate(constraints)
-        return container
+    /// Copy protection or HUFF/CDIC packing: the metadata and cover are
+    /// still good, only the text is out of reach. Say so.
+    private var unreadable: NSAttributedString {
+        NSAttributedString(string: document.unreadableReason, attributes: [
+            .font: NSFont.systemFont(ofSize: Design.TypeSize.reading * textScale),
+            .foregroundColor: NSColor.secondaryLabelColor,
+        ])
     }
 
-    private func makeTextPane() -> NSView {
-        textView.isEditable = false
-        textView.isSelectable = true
-        textView.drawsBackground = true
-        textView.backgroundColor = theme.background.nsColor
-        textView.textContainerInset = NSSize(width: 32, height: 24)
-        textView.textContainer?.lineFragmentPadding = 0
-        textView.isAutomaticLinkDetectionEnabled = false
-        textView.isAutomaticTextReplacementEnabled = false
-
-        textView.minSize = NSSize(width: 0, height: 0)
-        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        textView.isVerticallyResizable = true
-        textView.isHorizontallyResizable = false
-        textView.autoresizingMask = [.width]
-        textView.textContainer?.widthTracksTextView = true
-        textView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
-
-        textScroll.documentView = textView
-        textScroll.hasVerticalScroller = true
-        textScroll.hasHorizontalScroller = false
-        textScroll.autohidesScrollers = true
-        textScroll.drawsBackground = true
-        textScroll.backgroundColor = theme.background.nsColor
-        textScroll.translatesAutoresizingMaskIntoConstraints = false
-        return textScroll
+    private static func coverView(_ image: NSImage) -> NSView {
+        let view = NSImageView(image: image)
+        view.imageScaling = .scaleProportionallyUpOrDown
+        view.wantsLayer = true
+        view.layer?.cornerRadius = Design.Radius.chip
+        view.layer?.cornerCurve = .continuous
+        view.layer?.masksToBounds = true
+        let aspect = image.size.height > 0 ? image.size.width / image.size.height : 0.75
+        NSLayoutConstraint.activate([
+            view.heightAnchor.constraint(equalToConstant: coverHeight),
+            view.widthAnchor.constraint(equalToConstant: (coverHeight * aspect).rounded()),
+        ])
+        return view
     }
 
-    // MARK: Content
+    // MARK: Text size
 
-    private func show() {
-        let text: NSAttributedString
-        if let built = content.text {
-            text = built
-        } else {
-            // HUFF/CDIC compression or DRM: metadata and cover are still
-            // valid (built without touching the text records at all), but
-            // there is genuinely nothing readable to show — say so rather
-            // than leaving a blank pane the user might mistake for a bug.
-            text = NSAttributedString(
-                string: document.unreadableReason + " Title and cover are still shown above.",
-                attributes: [
-                    .font: Human.font(.body),
-                    .foregroundColor: theme.secondary.nsColor
-                ]
-            )
+    /// Rebuilds the book at the new size and keeps the same share of it
+    /// above the fold. The whole book is one document, so this runs off main.
+    private func stepTextSize(_ step: Int) {
+        guard document.isReadable, let next = BookTextScale.next(after: textScale, step: step) else { return }
+        textScale = next
+        let fraction = readFraction
+        let (document, theme) = (self.document, self.theme)
+        rebuild?.cancel()
+        rebuild = Task { @MainActor [weak self] in
+            guard let rendered = try? await buildOffMain({
+                Self.text(of: document, theme: theme, textScale: next)
+            }), let self, !Task.isCancelled else { return }
+            anchors = rendered.anchors
+            textView.setText(rendered.text)
+            scroll(to: Int((CGFloat(rendered.text.length) * fraction).rounded()))
         }
-        textView.textStorage?.setAttributedString(text)
+    }
+
+    /// How far into the text the top of the reading area is, 0...1.
+    private var readFraction: CGFloat {
+        let length = textView.textStorage?.length ?? 0
+        guard length > 0 else { return 0 }
+        let visible = textView.scrollView.documentVisibleRect
+        let index = textView.characterIndexForInsertion(at: NSPoint(x: textView.bounds.midX,
+                                                                    y: visible.minY + barHeight))
+        return CGFloat(index) / CGFloat(length)
+    }
+
+    private func scroll(to index: Int) {
+        guard let layoutManager = textView.layoutManager, let container = textView.textContainer,
+              let length = textView.textStorage?.length, length > 0 else { return }
+        let glyph = layoutManager.glyphIndexForCharacter(at: min(max(index, 0), length - 1))
+        let rect = layoutManager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+        let y = rect.minY + textView.textContainerOrigin.y - barHeight - Design.Space.xs
+        textView.scrollView.contentView.scroll(to: NSPoint(x: 0, y: max(-barHeight, y)))
+        textView.scrollView.reflectScrolledClipView(textView.scrollView.contentView)
+    }
+
+    // MARK: NSTextViewDelegate
+
+    /// Only links to a place inside this book go anywhere; the rest stay put.
+    func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        guard let url = link as? URL, let target = EPUBLink.target(of: url) else { return true }
+        if let fragment = target.fragment, let index = anchors[fragment] { scroll(to: index) }
+        return true
     }
 }

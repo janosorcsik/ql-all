@@ -8,29 +8,26 @@ import Foundation
 /// thumbnail extension too and keeps the whole thing off WebKit.
 @MainActor
 public final class EPUBPreviewRenderer: PreviewRenderer {
-    private let theme = Theme.reading
+    private let theme = Theme.editor
 
     public init() {}
 
     public func prepare(url: URL) async throws -> PreviewContent {
-        // Mobipocket/AZW books live in this same appex — it's
-        // conceptually "Books", not just "EPUB" — and reuse XHTMLAttributedBuilder,
-        // but they're a completely different container format (Palm Database,
-        // not zip) so they get their own document type and reader view.
-        let ext = url.pathExtension.lowercased()
-        if ["mobi", "azw", "azw3", "prc"].contains(ext) {
+        // Mobipocket books share this extension and the XHTML builder, but
+        // not the container format, so they get their own document and view.
+        let textScale = BookTextScale.stored
+        if ["mobi", "azw", "azw3", "prc"].contains(url.pathExtension.lowercased()) {
             let document = try await parseOffMain { try MOBIDocument(url: url) }
             let content = try await buildOffMain { [theme] in
-                MOBIReaderView.content(of: document, theme: theme)
+                MOBIReaderView.content(of: document, theme: theme, textScale: textScale)
             }
-            let view = MOBIReaderView(document: document, theme: theme, content: content)
+            let view = MOBIReaderView(document: document, theme: theme, textScale: textScale, content: content)
             return PreviewContent(view: view, preferredSize: PreviewContent.documentSize)
         }
 
         let document = try await parseOffMain { try EPUBDocument(url: url) }
         // The first page is built before there is a view to show it in, so
         // the panel never waits on the main thread for a chapter.
-        let textScale = EPUBReaderView.storedTextScale
         let opening = try await buildOffMain { [theme] in
             EPUBReaderView.opening(of: document, theme: theme, textScale: textScale)
         }
@@ -42,7 +39,7 @@ public final class EPUBPreviewRenderer: PreviewRenderer {
 // MARK: - The reader
 
 @MainActor
-final class EPUBReaderView: ThemedBackgroundView {
+final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
     /// A chapter plus its children, rebuilt from the flat depth-tagged list the
     /// parser produces. `NSOutlineView` wants a tree and identity, so this is a
     /// class rather than a struct.
@@ -56,8 +53,8 @@ final class EPUBReaderView: ThemedBackgroundView {
     private let theme: Theme
     private let roots: [Node]
     private let outline = NSOutlineView()
-    private let textView = CenteredColumnTextView(textKit1: ())
-    private let textScroll = NSScrollView()
+    private let textView: ReaderTextView
+    private var textScroll: NSScrollView { textView.scrollView }
     private let sidebarScroll = NSScrollView()
     private let split = NSSplitView()
     /// Height of the material bar the panes scroll under; every programmatic
@@ -110,15 +107,17 @@ final class EPUBReaderView: ThemedBackgroundView {
     /// scroll tracker and the selection handler do not answer their own echo.
     private var isNavigating = false
     private var isSyncingSelection = false
-    private var flashToken = 0
 
-    private let noteCard = EPUBNoteCard()
-    /// The note on the card, as the link that opened it names it.
+    private let notePopover = EPUBNotePopover()
+    /// The note on show, as the link that opened it names it.
     private var shownNote: (path: String, fragment: String)?
+    /// The click that lands on a reference closes its open popover first, so
+    /// "the same note again" means "it closed a moment ago".
+    private var lastClosedNote: (path: String, fragment: String, at: Date)?
     /// Counts the notes asked for; one built off the main thread that
-    /// arrives after a newer request, or after the card was closed, is dropped.
+    /// arrives after a newer request, or after the popover closed, is dropped.
     private var noteToken = 0
-    /// Where the pane was scrolled to when the card came up. The card goes
+    /// Where the pane was scrolled to when the note came up. The note goes
     /// with its sentence: scroll on, and it is gone.
     private var noteScrollOrigin: CGFloat = 0
     /// The last document a note was read from. A book keeps its notes in one
@@ -126,9 +125,11 @@ final class EPUBReaderView: ThemedBackgroundView {
     private var noteSource: (path: String, scale: CGFloat, rendered: XHTMLAttributedBuilder.Rendered)?
     private static let noteScrollTolerance: CGFloat = 40
 
-    /// Steps of the text-size control; 1 is the book's normal size.
-    private static let scaleSteps: [CGFloat] = [0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2]
-    private static let scaleKey = "epub.textScale"
+    private static let sidebarWidths: ClosedRange<CGFloat> = 160...360
+    private static let sidebarWidth: CGFloat = 240
+    private static let textPaneMinimum: CGFloat = 240
+    /// The narrowest a chapter title wraps to, however deep it is nested.
+    private static let titleMinimum: CGFloat = 60
 
     /// What `opening(of:theme:textScale:)` prepares off the main thread: the
     /// document the book opens on, already built, and the decoded cover.
@@ -136,12 +137,6 @@ final class EPUBReaderView: ThemedBackgroundView {
         let path: String?
         let rendered: XHTMLAttributedBuilder.Rendered?
         let cover: NSTextAttachment?
-    }
-
-    /// The text size the reader last used.
-    static var storedTextScale: CGFloat {
-        let stored = CGFloat(UserDefaults.standard.double(forKey: scaleKey))
-        return scaleSteps.contains(stored) ? stored : 1
     }
 
     init(document: EPUBDocument, theme: Theme, textScale: CGFloat, opening: Opening) {
@@ -160,6 +155,7 @@ final class EPUBReaderView: ThemedBackgroundView {
         collect(roots)
         self.nodesByPath = byPath
         self.textScale = textScale
+        self.textView = ReaderTextView(measure: .column, background: theme.background)
         super.init(background: theme.background)
 
         split.isVertical = true
@@ -176,12 +172,22 @@ final class EPUBReaderView: ThemedBackgroundView {
         split.setHoldingPriority(NSLayoutConstraint.Priority(rawValue: 260), forSubviewAt: 0)
         split.setHoldingPriority(NSLayoutConstraint.Priority(rawValue: 240), forSubviewAt: 1)
 
-        let bar = MaterialBar(theme: theme)
+        let bar = MaterialBar()
+        if !document.title.isEmpty { bar.addTitle(document.title) }
         bar.addSummary(document.summary)
-        bar.addAccessory(makeSizeControl())
         bar.install(over: [sidebarScroll, textScroll], content: split, in: self)
         barHeight = bar.barHeight
-        installNoteCard()
+        // Closed by a click elsewhere: forget it, but leave a note being built
+        // for that very click alone.
+        notePopover.onClose = { [weak self] in
+            guard let self else { return }
+            self.lastClosedNote = self.shownNote.map { ($0.path, $0.fragment, Date()) }
+            self.shownNote = nil
+        }
+        notePopover.onOpen = { [weak self] in
+            guard let self, let note = self.shownNote else { return }
+            self.navigate(to: (note.path, note.fragment))
+        }
 
         textScroll.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(
@@ -200,10 +206,18 @@ final class EPUBReaderView: ThemedBackgroundView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
+    /// The note must not outlive the book.
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil { dismissNote() }
+    }
+
+    func teardownForReplacement() { dismissNote() }
+
     override func layout() {
         super.layout()
         // Place the divider once, the first time there is real width to divide.
-        if !didPlaceDivider, split.bounds.width > 400 {
+        if !didPlaceDivider, split.bounds.width > Self.sidebarWidths.lowerBound + Self.textPaneMinimum {
             didPlaceDivider = true
             // Not inside this layout pass: the split lays itself out again
             // right after and put the sidebar back at its minimum width, and
@@ -211,8 +225,8 @@ final class EPUBReaderView: ThemedBackgroundView {
             isRestoringDivider = true
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                PaneMemory.restore(self.split, key: "epub.contents", range: 160...360,
-                                   fallback: min(240, self.split.bounds.width * 0.3))
+                PaneMemory.restore(self.split, key: "epub.contents", range: Self.sidebarWidths,
+                                   fallback: min(Self.sidebarWidth, self.split.bounds.width * 0.3))
                 self.isRestoringDivider = false
                 self.refreshSidebarLayout()
             }
@@ -228,7 +242,7 @@ final class EPUBReaderView: ThemedBackgroundView {
         // `sizeLastColumnToFit` knows the table's own padding and the source
         // list's insets; computing them by hand is how this went wrong before.
         outline.sizeLastColumnToFit()
-        if let column = outline.tableColumns.first, column.width < 60 { column.width = 60 }
+        if let column = outline.tableColumns.first, column.width < Self.titleMinimum { column.width = Self.titleMinimum }
         outline.enumerateAvailableRowViews { rowView, row in
             guard let cell = rowView.view(atColumn: 0) as? NSTableCellView,
                   let item = outline.item(atRow: row) else { return }
@@ -244,17 +258,19 @@ final class EPUBReaderView: ThemedBackgroundView {
         let row = outline.row(forItem: item)
         if row >= 0 {
             let cell = outline.frameOfCell(atColumn: 0, row: row).width
-            if cell > 0 { return max(60, cell - 6) }
+            if cell > 0 { return max(Self.titleMinimum, cell - Design.Space.xxs) }
         }
         let indent = CGFloat(outline.level(forItem: item) + 1) * outline.indentationPerLevel
-        return max(60, outline.bounds.width - indent - 29)
+        // The disclosure triangle and the source list's row insets.
+        let rowChrome = Design.Space.l + Design.Space.xxs
+        return max(Self.titleMinimum, outline.bounds.width - indent - rowChrome)
     }
 
     // MARK: Construction
 
     private func makeSidebar() -> NSView {
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("title"))
-        column.width = 220
+        column.width = Self.sidebarWidth
         column.resizingMask = .autoresizingMask
         outline.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         outline.addTableColumn(column)
@@ -269,7 +285,7 @@ final class EPUBReaderView: ThemedBackgroundView {
         // grow to two lines; anything longer still has the full title as a
         // tooltip.
         outline.usesAutomaticRowHeights = true
-        outline.indentationPerLevel = 14
+        outline.indentationPerLevel = Design.Space.m
         outline.backgroundColor = .clear
         outline.dataSource = self
         outline.delegate = self
@@ -290,60 +306,18 @@ final class EPUBReaderView: ThemedBackgroundView {
         sidebar.blendingMode = .withinWindow
         sidebar.translatesAutoresizingMaskIntoConstraints = false
         sidebar.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        sidebar.addSubview(scroll)
+        scroll.pinEdges(to: sidebar)
         NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: sidebar.topAnchor),
-            scroll.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor),
-            sidebar.widthAnchor.constraint(greaterThanOrEqualToConstant: 160),
-            sidebar.widthAnchor.constraint(lessThanOrEqualToConstant: 360)
+            sidebar.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.sidebarWidths.lowerBound),
+            sidebar.widthAnchor.constraint(lessThanOrEqualToConstant: Self.sidebarWidths.upperBound)
         ])
         return sidebar
     }
 
     private func makeTextPane() -> NSView {
-        textView.isEditable = false
-        textView.isSelectable = true
-        textView.drawsBackground = true
-        textView.backgroundColor = theme.background.nsColor
-        textView.textContainerInset = NSSize(width: 28, height: 24)
-        textView.textContainer?.lineFragmentPadding = 0
-        textView.isAutomaticLinkDetectionEnabled = false
-        textView.isAutomaticTextReplacementEnabled = false
-        // Links that point inside the book move the reader; links to the web
-        // are left inert (the builder gives them no target), because a preview
-        // that navigates away from what the user pressed space on is worse
-        // than one that simply does not.
+        // Links inside the book move the reader; web links have no target.
         textView.delegate = self
-        textView.linkTextAttributes = [
-            .foregroundColor: theme.accent.nsColor,
-            .underlineStyle: NSUnderlineStyle.single.rawValue,
-            .cursor: NSCursor.pointingHand
-        ]
-
-        // Scrolling geometry. Without all four of these the text view stays the
-        // size of its clip view, the layout manager never lays out past the
-        // bottom edge, and the pane simply refuses to scroll.
-        textView.minSize = NSSize(width: 0, height: 0)
-        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        textView.isVerticallyResizable = true
-        textView.isHorizontallyResizable = false
-        textView.autoresizingMask = [.width]
-        textView.textContainer?.widthTracksTextView = true
-        textView.textContainer?.containerSize = NSSize(
-            width: 0,
-            height: CGFloat.greatestFiniteMagnitude
-        )
-
-        textScroll.documentView = textView
-        textScroll.hasVerticalScroller = true
-        textScroll.hasHorizontalScroller = false
-        textScroll.autohidesScrollers = true
-        textScroll.drawsBackground = true
-        textScroll.backgroundColor = theme.background.nsColor
-        textScroll.translatesAutoresizingMaskIntoConstraints = false
-        textScroll.widthAnchor.constraint(greaterThanOrEqualToConstant: 240).isActive = true
+        textScroll.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.textPaneMinimum).isActive = true
         return textScroll
     }
 
@@ -386,9 +360,7 @@ final class EPUBReaderView: ThemedBackgroundView {
             if index == 0 || isProse { built[path] = rendered }
             return isProse
         }?.element ?? document.spine.first
-        let cover = document.coverImage.flatMap {
-            EPUBImages.coverAttachment(for: $0, border: theme.secondary.withAlpha(0.35).nsColor)
-        }
+        let cover = document.coverImage.flatMap(EPUBImages.coverAttachment(for:))
         return Opening(path: first, rendered: first.flatMap { built[$0] }, cover: cover)
     }
 
@@ -414,7 +386,7 @@ final class EPUBReaderView: ThemedBackgroundView {
         guard !opensWithPicture else { return nil }
         let style = NSMutableParagraphStyle()
         style.alignment = .center
-        style.paragraphSpacing = 28
+        style.paragraphSpacing = Design.Space.l
         let run = NSMutableAttributedString(attachment: attachment)
         run.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: run.length))
         run.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: style]))
@@ -439,7 +411,7 @@ final class EPUBReaderView: ThemedBackgroundView {
             // is the very top (with the cover, if there is one).
             let segment = segments[index]
             reveal(Self.target(in: segment, fragment: fragment, localOffset: localOffset)
-                   ?? (index > 0 ? segment.start : nil), flashes: localOffset == nil)
+                   ?? (index > 0 ? segment.start : nil))
             completion?()
             return
         }
@@ -459,7 +431,6 @@ final class EPUBReaderView: ThemedBackgroundView {
     /// Replaces the text with one chapter and moves to the place asked for.
     private func display(path: String, rendered: XHTMLAttributedBuilder.Rendered?,
                          fragment: String?, localOffset: Int?, spineIndex: Int?) {
-        flashToken += 1
         var text: NSAttributedString = rendered?.text ?? NSAttributedString()
         var start = 0
         if rendered != nil, path == coverPath, let prefix = coverPrefix(for: text) {
@@ -472,12 +443,12 @@ final class EPUBReaderView: ThemedBackgroundView {
             text = NSAttributedString(
                 string: "This section has no text.",
                 attributes: [
-                    .font: Human.font(.body),
-                    .foregroundColor: theme.secondary.nsColor
+                    .font: NSFont.systemFont(ofSize: Design.TypeSize.reading * textScale),
+                    .foregroundColor: NSColor.secondaryLabelColor
                 ]
             )
         }
-        textView.textStorage?.setAttributedString(text)
+        textView.setText(text)
         let segment = Segment(path: path, start: start, anchors: rendered?.anchors ?? [:])
         segments = [segment]
         loadedThrough = spineIndex ?? document.spine.firstIndex(of: path)
@@ -487,8 +458,7 @@ final class EPUBReaderView: ThemedBackgroundView {
         // Even when the chapter was already on screen the fragment may
         // differ: many books put every section of a part into one XHTML
         // file and point the table of contents at anchors inside it.
-        reveal(Self.target(in: segment, fragment: fragment, localOffset: localOffset),
-               flashes: localOffset == nil)
+        reveal(Self.target(in: segment, fragment: fragment, localOffset: localOffset))
     }
 
     private static func target(in segment: Segment, fragment: String?, localOffset: Int?) -> Int? {
@@ -509,10 +479,9 @@ final class EPUBReaderView: ThemedBackgroundView {
         }
     }
 
-    private func reveal(_ target: Int?, flashes: Bool) {
+    private func reveal(_ target: Int?) {
         beginNavigation()
         scroll(to: target)
-        if flashes, let target, target > 0 { flash(at: target) }
         scheduleAppendCheck()
     }
 
@@ -553,28 +522,9 @@ final class EPUBReaderView: ThemedBackgroundView {
         let rect = layoutManager.boundingRect(forGlyphRange: glyphs, in: container)
         // Park the anchor at the top of the pane, not merely somewhere visible:
         // "jump to chapter" should put the heading under the user's eyes.
-        let y = max(0, rect.minY + textView.textContainerInset.height - 8)
+        let y = max(0, rect.minY + textView.textContainerInset.height - Design.Space.xs)
         textScroll.contentView.scroll(to: NSPoint(x: 0, y: y - barHeight))
         textScroll.reflectScrolledClipView(textScroll.contentView)
-    }
-
-    /// Tints the paragraph a jump landed on for a moment, so the eye finds it.
-    private func flash(at offset: Int) {
-        guard let layoutManager = textView.layoutManager,
-              let length = textView.textStorage?.length, offset < length else { return }
-        var range = (textView.string as NSString).paragraphRange(for: NSRange(location: offset, length: 0))
-        range.length = min(range.length, 400, length - range.location)
-        guard range.length > 0 else { return }
-        layoutManager.addTemporaryAttribute(
-            .backgroundColor, value: theme.accent.withAlpha(0.22).nsColor, forCharacterRange: range)
-        let token = flashToken
-        later(ms: 1400) { view in
-            // A different chapter in the meantime has already dropped the tint.
-            guard token == view.flashToken,
-                  let length = view.textView.textStorage?.length,
-                  range.upperBound <= length else { return }
-            view.textView.layoutManager?.removeTemporaryAttribute(.backgroundColor, forCharacterRange: range)
-        }
     }
 
     // MARK: Outline following
@@ -640,24 +590,6 @@ final class EPUBReaderView: ThemedBackgroundView {
 
     // MARK: Notes
 
-    private func installNoteCard() {
-        noteCard.isHidden = true
-        noteCard.onClose = { [weak self] in self?.dismissNote() }
-        noteCard.onOpen = { [weak self] in
-            guard let self, let note = self.shownNote else { return }
-            self.navigate(to: (note.path, note.fragment))
-        }
-        addSubview(noteCard)
-        let preferredWidth = noteCard.widthAnchor.constraint(equalToConstant: 560)
-        preferredWidth.priority = .defaultHigh
-        NSLayoutConstraint.activate([
-            noteCard.centerXAnchor.constraint(equalTo: textScroll.centerXAnchor),
-            noteCard.bottomAnchor.constraint(equalTo: textScroll.bottomAnchor, constant: -16),
-            noteCard.leadingAnchor.constraint(greaterThanOrEqualTo: textScroll.leadingAnchor, constant: 20),
-            preferredWidth
-        ])
-    }
-
     /// What the link at `index` says about itself, if it is a reference to a
     /// note: its own text, and whether the book marks it as one. An unmarked
     /// link counts when its text is a note's number.
@@ -674,12 +606,17 @@ final class EPUBReaderView: ThemedBackgroundView {
         return (label, role == .noteReference)
     }
 
-    /// Shows the note a reference points at on the card. Where the target
+    /// Shows the note a reference points at in a popover. Where the target
     /// turns out not to be a note, the link is followed as any other.
-    private func showNote(path: String, fragment: String, reference: (label: String, declared: Bool)) {
-        // A second click on the same reference puts the card away.
+    private func showNote(path: String, fragment: String, reference: (label: String, declared: Bool), at index: Int) {
+        // A second click on the same reference puts the note away.
         if let shown = shownNote, shown.path == path, shown.fragment == fragment {
             dismissNote()
+            return
+        }
+        if let closed = lastClosedNote, closed.path == path, closed.fragment == fragment,
+           Date().timeIntervalSince(closed.at) < 0.5 {
+            lastClosedNote = nil
             return
         }
         noteToken += 1
@@ -693,17 +630,10 @@ final class EPUBReaderView: ThemedBackgroundView {
                 self.navigate(to: (path, fragment))
                 return
             }
-            self.noteCard.show(title: EPUBNote.title(for: reference.label), text: text)
+            self.notePopover.show(title: EPUBNote.title(for: reference.label), text: text,
+                                  relativeTo: self.rect(ofCharacterAt: index), of: self.textView)
             self.shownNote = (path, fragment)
             self.noteScrollOrigin = self.textScroll.contentView.bounds.minY
-            if self.noteCard.isHidden {
-                self.noteCard.alphaValue = 0
-                self.noteCard.isHidden = false
-                NSAnimationContext.runAnimationGroup { context in
-                    context.duration = 0.15
-                    self.noteCard.animator().alphaValue = 1
-                }
-            }
         }
         if let source = noteSource, source.path == path, source.scale == scale {
             present(source.rendered)
@@ -719,7 +649,19 @@ final class EPUBReaderView: ThemedBackgroundView {
     private func dismissNote() {
         noteToken += 1
         shownNote = nil
-        noteCard.isHidden = true
+        notePopover.close()
+    }
+
+    /// The reference's glyph, in the text view, for the popover to point at.
+    private func rect(ofCharacterAt index: Int) -> NSRect {
+        guard let layoutManager = textView.layoutManager, let container = textView.textContainer else {
+            return .zero
+        }
+        let glyphs = layoutManager.glyphRange(forCharacterRange: NSRange(location: index, length: 1),
+                                              actualCharacterRange: nil)
+        let origin = textView.textContainerOrigin
+        return layoutManager.boundingRect(forGlyphRange: glyphs, in: container)
+            .offsetBy(dx: origin.x, dy: origin.y)
     }
 
     // MARK: Reading on
@@ -792,39 +734,21 @@ final class EPUBReaderView: ThemedBackgroundView {
     private func chapterSeparator() -> NSAttributedString {
         let style = NSMutableParagraphStyle()
         style.alignment = .center
-        style.paragraphSpacingBefore = 36
-        style.paragraphSpacing = 36
+        style.paragraphSpacingBefore = Design.Space.xxl
+        style.paragraphSpacing = Design.Space.xxl
         return NSAttributedString(string: "\u{2022}   \u{2022}   \u{2022}\n", attributes: [
-            .font: Human.font(.body),
-            .foregroundColor: theme.secondary.nsColor,
+            .font: NSFont.systemFont(ofSize: Design.TypeSize.reading * textScale),
+            .foregroundColor: NSColor.tertiaryLabelColor,
             .paragraphStyle: style
         ])
     }
 
     // MARK: Text size
 
-    private func makeSizeControl() -> NSSegmentedControl {
-        let control = NSSegmentedControl(labels: ["A\u{2212}", "A+"], trackingMode: .momentary,
-                                         target: self, action: #selector(sizeControlClicked(_:)))
-        control.controlSize = .small
-        control.setWidth(34, forSegment: 0)
-        control.setWidth(34, forSegment: 1)
-        control.toolTip = "Text size (\u{2318}\u{2212}  \u{2318}+  \u{2318}0)"
-        return control
-    }
-
-    @objc private func sizeControlClicked(_ sender: NSSegmentedControl) {
-        stepTextSize(sender.selectedSegment == 0 ? -1 : 1)
-    }
-
     /// `-1` smaller, `1` larger, `0` back to the book's size.
     private func stepTextSize(_ step: Int) {
-        let steps = Self.scaleSteps
-        let current = steps.firstIndex(of: textScale) ?? steps.firstIndex(of: 1) ?? 0
-        let next = step == 0 ? steps.firstIndex(of: 1)! : min(max(current + step, 0), steps.count - 1)
-        guard steps[next] != textScale else { return }
-        textScale = steps[next]
-        UserDefaults.standard.set(Double(textScale), forKey: Self.scaleKey)
+        guard let next = BookTextScale.next(after: textScale, step: step) else { return }
+        textScale = next
 
         // Rebuild what is on screen and put the reader back at the same word.
         let index = characterIndex(atFraction: 0.02)
@@ -856,60 +780,6 @@ final class EPUBReaderView: ThemedBackgroundView {
     }
 }
 
-// MARK: - Reading column
-
-/// Caps the text column at ~700 pt and centres it by growing the horizontal
-/// inset with the window. A line of prose that runs the full width of a large
-/// Quick Look panel is unreadable; every book layout narrows the measure.
-@MainActor
-final class CenteredColumnTextView: NSTextView {
-    private let maxColumnWidth: CGFloat = 700
-    private let minimumHorizontalInset: CGFloat = 32
-
-    /// ⌘+ / ⌘− / ⌘0, when the owner wants them: `1`, `-1`, `0`.
-    var onTextSize: ((Int) -> Void)?
-
-    /// TextKit 1 on purpose: `NSTextView()` opts into TextKit 2, which has no
-    /// temporary attributes (the jump highlight) and falls back to TextKit 1
-    /// on first use of `layoutManager` anyway, in the middle of a layout.
-    convenience init(textKit1 _: Void) {
-        let container = NSTextContainer()
-        let layoutManager = NSLayoutManager()
-        // Lay out what is read, not the whole chapter: a book delivered as
-        // one long document otherwise keeps the main thread laying out the
-        // rest behind the first page, seconds at a time.
-        layoutManager.allowsNonContiguousLayout = true
-        layoutManager.addTextContainer(container)
-        let storage = NSTextStorage()
-        storage.addLayoutManager(layoutManager)
-        self.init(frame: .zero, textContainer: container)
-    }
-
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard let onTextSize,
-              event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
-              let key = event.charactersIgnoringModifiers else {
-            return super.performKeyEquivalent(with: event)
-        }
-        switch key {
-        case "+", "=": onTextSize(1)
-        case "-": onTextSize(-1)
-        case "0": onTextSize(0)
-        default: return super.performKeyEquivalent(with: event)
-        }
-        return true
-    }
-
-    override func setFrameSize(_ newSize: NSSize) {
-        super.setFrameSize(newSize)
-        let surplus = (newSize.width - maxColumnWidth) / 2
-        let inset = max(minimumHorizontalInset, surplus)
-        if abs(textContainerInset.width - inset) > 0.5 {
-            textContainerInset = NSSize(width: inset, height: textContainerInset.height)
-        }
-    }
-}
-
 // MARK: - Outline data
 
 extension EPUBReaderView: NSOutlineViewDataSource {
@@ -933,7 +803,7 @@ extension EPUBReaderView: NSOutlineViewDelegate {
         let cell = outlineView.makeView(withIdentifier: identifier, owner: self) as? NSTableCellView
             ?? Self.makeCell(identifier: identifier)
         cell.textField?.stringValue = node.chapter.title
-        cell.textField?.textColor = theme.foreground.nsColor
+        cell.textField?.textColor = .labelColor
         // A wrapping label only wraps in its intrinsic size once it knows how
         // wide it may be; the column width minus this row's indentation.
         cell.textField?.preferredMaxLayoutWidth = wrapWidth(for: item)
@@ -962,10 +832,10 @@ extension EPUBReaderView: NSOutlineViewDelegate {
         cell.addSubview(field)
         cell.textField = field
         NSLayoutConstraint.activate([
-            field.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
-            field.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
-            field.topAnchor.constraint(equalTo: cell.topAnchor, constant: 4),
-            field.bottomAnchor.constraint(equalTo: cell.bottomAnchor, constant: -4)
+            field.leadingAnchor.constraint(equalTo: cell.leadingAnchor),
+            field.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -Design.Space.xxs),
+            field.topAnchor.constraint(equalTo: cell.topAnchor, constant: Design.Space.xxs),
+            field.bottomAnchor.constraint(equalTo: cell.bottomAnchor, constant: -Design.Space.xxs)
         ])
         return cell
     }
@@ -985,7 +855,7 @@ extension EPUBReaderView: NSTextViewDelegate {
         guard let url, let target = EPUBLink.target(of: url) else { return false }
         if let fragment = target.fragment, document.documents[target.path] != nil,
            let reference = noteReference(at: charIndex) {
-            showNote(path: target.path, fragment: fragment, reference: reference)
+            showNote(path: target.path, fragment: fragment, reference: reference, at: charIndex)
         } else {
             navigate(to: target)
         }

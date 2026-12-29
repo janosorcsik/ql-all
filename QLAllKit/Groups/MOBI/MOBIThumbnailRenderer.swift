@@ -39,18 +39,6 @@ public struct MOBIThumbnailRenderer: ThumbnailRenderer {
             aspectRatio: CGFloat(cover.width) / CGFloat(cover.height),
             in: maximumSize
         )
-        let box = SendableImage(cover)
-        return ThumbnailPlan(contextSize: size) { context in
-            context.setFillColor(gray: 1, alpha: 1)
-            context.fill(CGRect(origin: .zero, size: size))
-            context.interpolationQuality = .high
-            context.draw(box.image, in: CGRect(origin: .zero, size: size))
-            return true
-        }
-    }
-
-    private struct SendableImage: @unchecked Sendable {
-        let image: CGImage
-        init(_ image: CGImage) { self.image = image }
+        return .picture(cover, size: size, gray: 1)
     }
 }

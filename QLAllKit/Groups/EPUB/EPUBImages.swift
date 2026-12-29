@@ -13,8 +13,7 @@ import ImageIO
 /// Nothing here touches a view or a graphics context, so all of it may run
 /// off the main thread: a `CGImage` is made, wrapped, and handed over.
 enum EPUBImages {
-    /// The reading column minus its padding.
-    static let maxWidth: CGFloat = 640
+    static let maxWidth = Design.readingWidth
     static let maxHeight: CGFloat = 800
     /// Refuse to decode anything claiming more pixels than this: a few
     /// kilobytes of PNG can declare a bitmap of several gigabytes.
@@ -31,21 +30,23 @@ enum EPUBImages {
         return attachment
     }
 
-    /// The cover, drawn with rounded corners and a hairline border, for the
-    /// top of the first page.
-    static func coverAttachment(for data: Data, border: NSColor) -> NSTextAttachment? {
+    /// The cover, with rounded corners and an inner hairline, for the top of
+    /// the first page.
+    static func coverAttachment(for data: Data) -> NSTextAttachment? {
         let box = CGSize(width: 260, height: 380)
         guard let decoded = decode(data, isVector: false, fitting: box) else { return nil }
         let (image, size) = (decoded.image, decoded.size)
         let rounded = NSImage(size: size, flipped: false) { rect in
-            let shape = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
+            let radius = Design.Radius.block
+            let shape = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
             NSGraphicsContext.current?.saveGraphicsState()
             shape.addClip()
             image.draw(in: rect)
-            NSGraphicsContext.current?.restoreGraphicsState()
-            border.setStroke()
-            shape.lineWidth = 1
+            // Stroked inside the clip, so only the inner half shows.
+            Design.separator.setStroke()
+            shape.lineWidth = 2 * Design.hairline
             shape.stroke()
+            NSGraphicsContext.current?.restoreGraphicsState()
             return true
         }
         let attachment = NSTextAttachment()

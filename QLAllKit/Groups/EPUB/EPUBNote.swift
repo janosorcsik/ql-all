@@ -4,7 +4,7 @@ import AppKit
 /// it. Following the link instead takes the reader to another document, away
 /// from the sentence being read.
 enum EPUBNote {
-    /// Longest note shown in the card, in UTF-16 units; the rest is one click
+    /// Longest note shown in the popover, in UTF-16 units; the rest is one click
     /// away in the book itself.
     static let maxLength = 2400
     /// At most this many characters is a note's number, not its text.
@@ -26,13 +26,13 @@ enum EPUBNote {
         return text.count == 1 && text.first!.isLetter && text.first!.isLowercase
     }
 
-    /// The card's title for a reference shown as `label`.
+    /// The popover's title for a reference shown as `label`.
     static func title(for label: String) -> String {
         let number = label.filter(\.isNumber)
         return number.isEmpty || number.count > 4 ? "Note" : "Note \(number)"
     }
 
-    /// The note `fragment` names in `rendered`, laid out for the card, or
+    /// The note `fragment` names in `rendered`, laid out for the popover, or
     /// `nil` when there is nothing there that reads as a note. `declared` is
     /// for a link the book itself marks as a note reference; the others are
     /// held to a note's usual shape.
@@ -41,7 +41,7 @@ enum EPUBNote {
         guard let found = range(of: fragment, in: rendered, declared: declared) else { return nil }
         let note = NSMutableAttributedString(attributedString: rendered.text.attributedSubstring(from: found.note))
 
-        // The way back to the citing sentence is the card's close button.
+        // The way back to the citing sentence is closing the popover.
         note.enumerateAttribute(XHTMLAttributedBuilder.linkRoleKey,
                                 in: NSRange(location: 0, length: note.length), options: .reverse) { value, range, _ in
             if value as? String == XHTMLAttributedBuilder.LinkRole.backlink.rawValue {
@@ -50,7 +50,7 @@ enum EPUBNote {
         }
         trim(note)
         // A note opens with its own number, linked back to the text. The
-        // card's title already says which note this is.
+        // popover's title already says which note this is.
         if note.length > 0, note.attribute(.link, at: 0, effectiveRange: nil) != nil {
             var marker = NSRange()
             _ = note.attribute(.link, at: 0, longestEffectiveRange: &marker,
@@ -67,15 +67,15 @@ enum EPUBNote {
         }
 
         let whole = NSRange(location: 0, length: note.length)
-        // Nothing in the card navigates.
+        // Nothing in the popover navigates.
         note.removeAttribute(.link, range: whole)
         // A note is a list item or a definition as often as a paragraph; in
-        // the card it is the only thing there, and starts at the margin.
+        // the popover it is the only thing there, and starts at the margin.
         note.enumerateAttribute(.paragraphStyle, in: whole) { value, range, _ in
             guard let style = (value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle else { return }
             style.firstLineHeadIndent = 0
             style.headIndent = 0
-            style.lineHeightMultiple = 1.25
+            style.lineHeightMultiple = Design.compactLeading
             note.addAttribute(.paragraphStyle, value: style, range: range)
         }
         return note
@@ -91,7 +91,7 @@ enum EPUBNote {
         let paragraph = string.paragraphRange(for: NSRange(location: start, length: 0))
         // A note opens its paragraph; the place that cites one sits in the
         // middle of a sentence. This is what keeps an unmarked link from a
-        // note back to the text from opening a card.
+        // note back to the text from opening a popover.
         if !declared, start - paragraph.location > bulletLength { return nil }
 
         var end = min(max(rendered.anchorEnds[fragment] ?? start, start), string.length)

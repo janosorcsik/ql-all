@@ -114,7 +114,7 @@ public enum XHTMLAttributedBuilder {
             text: NSAttributedString(
                 string: text,
                 attributes: [
-                    .font: NSFont.systemFont(ofSize: 16 * (context?.textScale ?? 1)),
+                    .font: NSFont.systemFont(ofSize: Design.TypeSize.reading * (context?.textScale ?? 1)),
                     .foregroundColor: theme.foreground.nsColor
                 ]
             ),
@@ -157,6 +157,7 @@ public enum XHTMLAttributedBuilder {
             "p", "div", "section", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre",
             "article", "aside", "header", "footer", "figure", "figcaption", "dl", "address",
         ]
+        private static let headingTags: Set<String> = ["h1", "h2", "h3", "h4", "h5", "h6"]
 
         private let theme: Theme
         private let context: Context?
@@ -213,7 +214,7 @@ public enum XHTMLAttributedBuilder {
             }
             if isFull {
                 append("\n\nThe rest is too long to show here.", attributes: [
-                    .font: NSFont.systemFont(ofSize: 16 * scale),
+                    .font: NSFont.systemFont(ofSize: Design.TypeSize.reading * scale),
                     .foregroundColor: theme.secondary.nsColor
                 ])
             }
@@ -295,9 +296,13 @@ public enum XHTMLAttributedBuilder {
                 append("\n", attributes: inlineAttributes())
             case "hr":
                 breakParagraph()
-                append("\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\n", attributes: [
-                    .font: monoFont(theme, 13 * scale),
-                    .foregroundColor: theme.secondary.nsColor
+                let rule = NSMutableParagraphStyle()
+                rule.paragraphSpacingBefore = Design.Space.l * scale
+                rule.paragraphSpacing = Design.Space.l * scale
+                append(" \n", attributes: [
+                    .font: NSFont.systemFont(ofSize: Design.TypeSize.ui * scale),
+                    .paragraphStyle: rule,
+                    .qlRule: true,
                 ])
             case "ul":
                 listCounters.append(0)
@@ -308,8 +313,8 @@ public enum XHTMLAttributedBuilder {
             case "li":
                 breakLine()
                 append(bullet(), attributes: [
-                    .font: monoFont(theme, 16 * scale),
-                    .foregroundColor: theme.secondary.nsColor
+                    .font: NSFont.systemFont(ofSize: Design.TypeSize.reading * scale),
+                    .foregroundColor: NSColor.tertiaryLabelColor
                 ])
             case "a":
                 linkStack.append((resolveLink(attributes["href"]), Self.linkRole(attributes)))
@@ -434,32 +439,33 @@ public enum XHTMLAttributedBuilder {
         }
 
         private func inlineAttributes() -> [NSAttributedString.Key: Any] {
-            // 16 pt base: book prose at 14 pt reads like UI chrome, not a page.
-            var size: CGFloat = 16 * scale
+            var size = Design.TypeSize.reading * scale
             var weight: NSFont.Weight = .regular
             var italic = false
             var color = theme.foreground.nsColor
             var monospaced = false
             var underline = false
+            var baseline: CGFloat = 0
 
             for tag in stack {
                 switch tag {
-                case "h1": size = 28 * scale; weight = .bold
-                case "h2": size = 23 * scale; weight = .bold
-                case "h3": size = 19 * scale; weight = .semibold
-                case "h4", "h5", "h6": size = 17 * scale; weight = .semibold
+                case "h1": size = Design.TypeSize.h1 * scale; weight = .semibold
+                case "h2": size = Design.TypeSize.h2 * scale; weight = .semibold
+                case "h3", "h4", "h5", "h6": size = Design.TypeSize.h3 * scale; weight = .semibold
                 case "strong", "b", "th": weight = .semibold
                 case "em", "i", "cite", "dfn": italic = true
                 case "code", "kbd", "samp", "pre": monospaced = true
-                case "blockquote": color = theme.secondary.nsColor; italic = true
-                case "a": color = theme.accent.nsColor; underline = true
-                case "small", "sub", "sup": size = 12 * scale
+                case "blockquote": color = .secondaryLabelColor; italic = true
+                case "a": color = .linkColor; underline = true
+                case "small": size = Design.TypeSize.ui * scale
+                case "sub": size = Design.TypeSize.ui * scale; baseline = -size * 0.15
+                case "sup": size = Design.TypeSize.ui * scale; baseline = size * 0.35
                 default: break
                 }
             }
 
             var font: NSFont = monospaced
-                ? monoFont(theme, size - 1)
+                ? Design.mono(size * Design.TypeSize.code / Design.TypeSize.reading)
                 : .systemFont(ofSize: size, weight: weight)
             if italic {
                 font = font.adding(.italic)
@@ -472,6 +478,9 @@ public enum XHTMLAttributedBuilder {
             ]
             if underline {
                 attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
+            }
+            if baseline != 0 {
+                attributes[.baselineOffset] = baseline
             }
             if let link = linkStack.last {
                 if let url = link.url { attributes[.link] = url }
@@ -500,26 +509,36 @@ public enum XHTMLAttributedBuilder {
 
         private func paragraphStyle(size: CGFloat) -> NSMutableParagraphStyle {
             let style = NSMutableParagraphStyle()
-            style.lineHeightMultiple = 1.4
-            style.paragraphSpacing = size * 0.5
+            if stack.contains(where: Self.headingTags.contains) {
+                style.lineHeightMultiple = Design.compactLeading
+                style.paragraphSpacingBefore = Design.Space.l * scale
+                style.paragraphSpacing = Design.Space.xs * scale
+            } else {
+                style.lineHeightMultiple = Design.readingLeading
+                style.paragraphSpacing = Design.Space.m * scale
+            }
             // Indent list items so nesting reads at a glance.
             let depth = min(stack.filter { $0 == "ul" || $0 == "ol" }.count, Self.maxListIndent)
             if depth > 0 {
-                style.firstLineHeadIndent = CGFloat(depth) * 18
-                style.headIndent = CGFloat(depth) * 18 + 14
+                style.firstLineHeadIndent = CGFloat(depth - 1) * Design.indent
+                style.headIndent = CGFloat(depth) * Design.indent
             }
             if stack.contains("blockquote") {
-                style.firstLineHeadIndent += 20
-                style.headIndent += 20
+                style.firstLineHeadIndent += Design.indent
+                style.headIndent += Design.indent
+            }
+            if depth > 0 {
+                // The marker ends in a tab, so the item's text starts where its
+                // wrapped lines do.
+                style.tabStops = [NSTextTab(textAlignment: .left, location: style.headIndent)]
             }
             return style
         }
 
         private func bullet() -> String {
-            guard let counter = listCounters.last else { return "• " }
-            if counter == 0 { return "• " }
+            guard let counter = listCounters.last, counter != 0 else { return "•\t" }
             listCounters[listCounters.count - 1] = counter + 1
-            return "\(counter). "
+            return "\(counter).\t"
         }
 
         // MARK: Links
@@ -553,10 +572,10 @@ public enum XHTMLAttributedBuilder {
                 } else {
                     breakLine()
                     var attributes = inlineAttributes()
-                    let style = paragraphStyle(size: 16 * scale)
+                    let style = paragraphStyle(size: Design.TypeSize.reading * scale)
                     style.alignment = .center
                     style.lineHeightMultiple = 1
-                    style.paragraphSpacing = 12 * scale
+                    style.paragraphSpacing = Design.Space.l * scale
                     attributes[.paragraphStyle] = style
                     attributes.removeValue(forKey: .link)
                     run.addAttributes(attributes, range: whole)
@@ -570,8 +589,8 @@ public enum XHTMLAttributedBuilder {
             let label = alt.flatMap { $0.isEmpty ? nil : $0 } ?? "image"
             breakLine()
             append("[\(label)]\n", attributes: [
-                .font: monoFont(theme, 12 * scale),
-                .foregroundColor: theme.secondary.nsColor
+                .font: Design.mono(Design.TypeSize.ui * scale),
+                .foregroundColor: NSColor.secondaryLabelColor
             ])
         }
 
@@ -632,10 +651,10 @@ public enum XHTMLAttributedBuilder {
 
             if asPicture, let attachment = tableAttachment(rows: rows, columns: columns) {
                 imageTableCount += 1
-                let style = paragraphStyle(size: 16 * scale)
+                let style = paragraphStyle(size: Design.TypeSize.reading * scale)
                 style.lineHeightMultiple = 1
-                style.paragraphSpacingBefore = 4 * scale
-                style.paragraphSpacing = 12 * scale
+                style.paragraphSpacingBefore = Design.Space.xs * scale
+                style.paragraphSpacing = Design.Space.l * scale
                 let run = NSMutableAttributedString(attachment: attachment)
                 run.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: run.length))
                 output.append(run)
@@ -653,8 +672,8 @@ public enum XHTMLAttributedBuilder {
                     for cell in row where cell.length > 0 {
                         if line.length > 0 {
                             line.append(NSAttributedString(string: "  │  ", attributes: [
-                                .font: NSFont.systemFont(ofSize: 16 * scale),
-                                .foregroundColor: theme.secondary.nsColor
+                                .font: NSFont.systemFont(ofSize: Design.TypeSize.reading * scale),
+                                .foregroundColor: NSColor.tertiaryLabelColor
                             ]))
                         }
                         line.append(cell)
@@ -678,7 +697,7 @@ public enum XHTMLAttributedBuilder {
 
         private func tableAttachment(rows: [[NSAttributedString]], columns: Int) -> NSTextAttachment? {
             let compact = NSMutableParagraphStyle()
-            compact.lineHeightMultiple = 1.15
+            compact.lineHeightMultiple = Design.compactLeading
             let padded = rows.map { row -> [NSAttributedString] in
                 var cells = row.map { cell -> NSAttributedString in
                     let text = NSMutableAttributedString(attributedString: cell)
@@ -692,16 +711,11 @@ public enum XHTMLAttributedBuilder {
                 return cells
             }
 
-            let font = NSFont.systemFont(ofSize: 15 * scale)
-            let style = MarkdownTableImage.Style(
-                border: theme.secondary.withAlpha(0.35).nsColor,
-                headerBorder: theme.secondary.withAlpha(0.35).nsColor,
-                lineHeight: ceil(font.ascender - font.descender + font.leading)
-            )
+            let font = NSFont.systemFont(ofSize: Design.TypeSize.code * scale)
             let alignments = [Markdown.Table.ColumnAlignment?](repeating: nil, count: columns)
             guard let image = MarkdownTableImage.render(
                 rows: padded, alignments: alignments,
-                availableWidth: EPUBImages.maxWidth, style: style
+                availableWidth: EPUBImages.maxWidth, lineHeight: Design.lineHeight(of: font)
             ) else { return nil }
 
             let attachment = NSTextAttachment()
@@ -825,18 +839,8 @@ enum TextFallback {
     }
 }
 
-/// Monospaced face for `code`/`pre` runs.
-///
-/// A free function rather than `Theme.nsFont(size:)` because the XML parser
-/// delegate above is not main-actor isolated, and font lookup does not need
-/// to be: `NSFont(name:size:)` is a plain table lookup.
-private func monoFont(_ theme: Theme, _ size: CGFloat) -> NSFont {
-    NSFont(name: theme.monospaceName, size: size)
-        ?? .monospacedSystemFont(ofSize: size, weight: .regular)
-}
-
 extension NSFont {
-    /// This font in italic or bold. Through the descriptor rather than
+    /// This font with extra traits (italic). Through the descriptor rather than
     /// `NSFontManager.convert`, which gives the same font but goes through a
     /// shared object that makes no promise about threads.
     func adding(_ traits: NSFontDescriptor.SymbolicTraits) -> NSFont {

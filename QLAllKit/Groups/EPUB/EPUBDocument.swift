@@ -30,9 +30,7 @@ public struct EPUBDocument: Sendable {
     public let title: String
     public let authors: [String]
     public let publisher: String?
-    public let language: String?
     public let published: String?
-    public let identifier: String?
 
     /// Table of contents, flattened but carrying `depth` so the outline view
     /// can rebuild the nesting.
@@ -182,9 +180,7 @@ public struct EPUBDocument: Sendable {
         self.title = package.title ?? ""
         self.authors = package.authors
         self.publisher = package.publisher
-        self.language = package.language
         self.published = package.published
-        self.identifier = package.identifier
         self.chapters = chapters
         self.spine = spinePaths
         self.coverImage = coverPath.flatMap { payload[$0] }
@@ -299,9 +295,7 @@ private struct Package {
     var title: String?
     var authors: [String] = []
     var publisher: String?
-    var language: String?
     var published: String?
-    var identifier: String?
     var manifest: [String: Item] = [:]
     var spine: [String] = []
     var navigationHref: String?
@@ -398,9 +392,7 @@ private enum PackageParser {
             case "title" where package.title == nil: package.title = value
             case "creator": package.authors.append(value)
             case "publisher" where package.publisher == nil: package.publisher = value
-            case "language" where package.language == nil: package.language = value
             case "date" where package.published == nil: package.published = value
-            case "identifier" where package.identifier == nil: package.identifier = value
             default: break
             }
         }
