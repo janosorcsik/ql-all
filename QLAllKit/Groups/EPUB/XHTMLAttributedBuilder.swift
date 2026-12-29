@@ -3,42 +3,21 @@ import Foundation
 internal import libxml2
 import Markdown
 
-/// Turns an EPUB chapter's XHTML into an `NSAttributedString`.
-///
-/// This is deliberately a small, hand-written subset rather than
-/// `NSAttributedString(html:)`. The AppKit HTML importer spins up a WebKit
-/// parser, must run on the main thread, is slow enough to be visible on a
-/// chapter of any length, and — the part that actually rules it out — it will
-/// happily fetch remote resources referenced by the document. A Quick Look
-/// extension has no business making network requests.
-///
-/// EPUB content documents are required to be well-formed XHTML, so `XMLParser`
-/// is tried first: strict, streaming, no network, no main-thread rule.
-/// Markup it rejects — Mobipocket's HTML always, and EPUBs that use `&nbsp;`
-/// or leave a tag open — goes through libxml2's forgiving HTML parser, with
-/// networking disabled. Plain text is the last resort (see `build`).
-///
-/// Not main-actor isolated, so a chapter is built off the main thread and
-/// handed over whole (`buildOffMain`). Everything made here is a model
-/// object — strings, fonts, colours, paragraph styles, attachments holding an
-/// already decoded image; nothing touches a view, a layout manager or a
-/// graphics context.
+/// Not `NSAttributedString(html:)`: it uses WebKit, needs the main thread, and fetches remote resources.
+/// `XMLParser` first; rejected markup (Mobipocket, `&nbsp;`, unclosed tags) goes through libxml2's
+/// HTML parser with networking off; plain text is the last resort.
+/// Touches no view or graphics context, so it runs off the main thread.
 public enum XHTMLAttributedBuilder {
-    /// Elements whose entire subtree is thrown away. (`svg` is thrown away too,
-    /// except for the `image` elements inside it: that is how most covers are
-    /// wrapped.)
+    /// `svg` is dropped too, except its `image` elements: most covers are wrapped that way.
     private static let ignored: Set<String> = [
         "script", "style", "head", "title", "meta", "link", "svg"
     ]
 
-    /// What the builder needs to know about the book around a chapter. Without
-    /// one (Mobipocket) images stay as `[alt]` labels and links stay inert.
+    /// Without one (Mobipocket) images stay as `[alt]` labels and links stay inert.
     public struct Context: Sendable {
-        /// Archive path of the chapter being built; relative `src` and `href`
-        /// values resolve against its directory.
+        /// Relative `src` and `href` resolve against its directory.
         public var chapterPath: String
         public var images: [String: Data]
-        /// Multiplier on every font size.
         public var textScale: CGFloat
 
         public init(chapterPath: String, images: [String: Data] = [:], textScale: CGFloat = 1) {
@@ -48,20 +27,13 @@ public enum XHTMLAttributedBuilder {
         }
     }
 
-    /// A rendered chapter plus the character offset of every `id` in it.
-    ///
-    /// The anchors are what makes a table of contents actually navigate: EPUB
-    /// entries routinely point at `chapter3.xhtml#section-2`, and without a map
-    /// from fragment to character index the only honest thing a reader can do
-    /// is dump the reader at the top of the file every time.
+    /// `anchors` map each `id` to its character offset, for TOC entries like `chapter3.xhtml#section-2`.
     public struct Rendered {
         public let text: NSAttributedString
         public let anchors: [String: Int]
-        /// Where the element carrying each `id` ends. With `anchors` this is
-        /// the stretch of text a footnote's `id` covers.
+        /// With `anchors`, the stretch of text a footnote's `id` covers.
         public let anchorEnds: [String: Int]
-        /// The `id`s that mark where a page of the print edition begins. An
-        /// index points at these, with link text that reads like a note's.
+        /// Print-edition page starts; an index links these with text that looks like note numbers.
         public let pageBreaks: Set<String>
 
         init(text: NSAttributedString, anchors: [String: Int], anchorEnds: [String: Int] = [:],
@@ -73,16 +45,12 @@ public enum XHTMLAttributedBuilder {
         }
     }
 
-    /// What a link is for, where the book says so (`epub:type`, `role`).
+    /// From `epub:type` or `role`.
     enum LinkRole: String {
-        /// Points at a footnote or an endnote.
         case noteReference
-        /// Points from a note back at the place that cites it.
         case backlink
     }
 
-    /// Set on a link's text when the book declares its `LinkRole`; the value
-    /// is the role's raw value.
     static let linkRoleKey = NSAttributedString.Key("dev.local.qlall.xhtml.linkRole")
 
     public static func build(_ data: Data, theme: Theme, context: Context? = nil) -> Rendered {
@@ -93,8 +61,7 @@ public enum XHTMLAttributedBuilder {
         parser.shouldResolveExternalEntities = false
         let ok = parser.parse()
 
-        // A well-formed document with nothing to show is an empty page, not
-        // a failure: the fallbacks below would print its `<title>` and CSS.
+        // Empty but well-formed is an empty page: the fallbacks would print its `<title>` and CSS.
         func rendered(_ delegate: Delegate, _ text: NSAttributedString) -> Rendered {
             Rendered(text: text, anchors: delegate.anchors, anchorEnds: delegate.anchorEnds,
                      pageBreaks: delegate.pageBreaks)
@@ -107,8 +74,6 @@ public enum XHTMLAttributedBuilder {
             if text.length > 0 { return rendered(html, text) }
         }
 
-        // Nothing parsed at all: strip the tags and show the words. A reader
-        // would rather see unstyled prose than an error.
         let text = TextFallback.strip(data)
         return Rendered(
             text: NSAttributedString(
@@ -125,32 +90,19 @@ public enum XHTMLAttributedBuilder {
     // MARK: Parsing
 
     final class Delegate: NSObject, XMLParserDelegate {
-        /// Most images decoded for one chapter. A comic packed as an EPUB has
-        /// hundreds per file; past this they fall back to their alt text.
+        /// Comics can have hundreds per file; the rest fall back to alt text.
         private static let maxImages = 80
-        /// Tables bigger than this read better as running text than as a picture.
         private static let maxImageTableCharacters = 600
         private static let maxImageTableColumns = 12
         private static let maxImageTableRows = 400
-        /// Most tables drawn as pictures in one chapter; each is measured
-        /// cell by cell. The rest read as running text.
+        /// Each is measured cell by cell; the rest read as running text.
         private static let maxImageTables = 100
-        /// Most cells kept apart in one row. A picture has twelve columns at
-        /// most; past this a row is running text, and `colspan` could
-        /// otherwise pad every row out to thousands of empty cells.
+        /// Otherwise `colspan` could pad every row out to thousands of empty cells.
         private static let maxRowCells = 64
-        /// Longest text built for one document, in UTF-16 units. A chapter
-        /// within the archive's 32 MB entry limit stays below it; what it
-        /// stops is markup that expands, and a book delivered as one file
-        /// (Mobipocket) far larger than any real one.
+        /// UTF-16 units; stops markup that expands, and oversized single-file (Mobipocket) books.
         private static let maxOutputLength = 32 * 1024 * 1024
-        /// Deepest element nesting that is styled. Every run of text walks
-        /// the open elements for its style, so depth multiplies the cost of
-        /// the whole chapter, and `XMLParser` puts no limit on it. No book
-        /// comes near this; deeper elements only pass their text through.
+        /// Each text run walks the open elements, so depth multiplies cost; `XMLParser` has no limit.
         private static let maxElementDepth = 128
-        /// Deepest list indentation, in levels: more would push the text
-        /// out of the reading column.
         private static let maxListIndent = 16
 
         private static let blockTags: Set<String> = [
@@ -163,41 +115,29 @@ public enum XHTMLAttributedBuilder {
         private let context: Context?
         private let scale: CGFloat
         private var output = NSMutableAttributedString()
-        /// The outer buffers while a table cell is being collected; non-empty
-        /// exactly when the current `output` is a cell.
+        /// Non-empty exactly when the current `output` is a table cell.
         private var outputStack: [NSMutableAttributedString] = []
         private var stack: [String] = []
-        /// The `id` of every open element, alongside `stack`.
         private var idStack: [String?] = []
         private var ignoreDepth = 0
-        /// Open elements beyond `maxElementDepth`.
         private var overDepth = 0
         private var insideSVG = false
-        /// Ordered-list counters, one per nesting level.
         private var listCounters: [Int] = []
         private var pendingText = ""
-        /// One entry per open `<a>`: where it goes, or `nil` for a link the
-        /// reader does not follow.
         private var linkStack: [(url: URL?, role: LinkRole?)] = []
         private var imageCount = 0
         private var imageTableCount = 0
-        /// Set once `maxOutputLength` is reached; nothing more is taken in.
         private var isFull = false
-        /// Fragment identifier -> character offset in `output`.
         private(set) var anchors: [String: Int] = [:]
-        /// Fragment identifier -> where its element ends in `output`.
         private(set) var anchorEnds: [String: Int] = [:]
-        /// Identifiers of the print edition's page boundaries.
         private(set) var pageBreaks: Set<String> = []
 
         private struct TableState {
             var rows: [[NSAttributedString]] = []
             var row: [NSAttributedString]?
-            /// Ids inside the table, pointed at the table once it is placed.
             var anchorIDs: [String] = []
         }
         private var tables: [TableState] = []
-        /// `colspan` of every open cell.
         private var cellSpans: [Int] = []
 
         init(theme: Theme, context: Context? = nil) {
@@ -208,7 +148,6 @@ public enum XHTMLAttributedBuilder {
 
         func finish() -> NSAttributedString {
             flushText()
-            // Collapse the run of blank lines that block elements leave behind.
             while endsWithNewlines(2) {
                 output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1))
             }
@@ -237,11 +176,8 @@ public enum XHTMLAttributedBuilder {
             characters(string)
         }
 
-        /// Asked for every entity the document does not declare, which with
-        /// an XHTML 1.1 DOCTYPE is all of HTML's: `&nbsp;`, `&mdash;`,
-        /// `&eacute;`. `XMLParser` would drop each one silently and report
-        /// success; stop instead, so `build` goes on to the HTML parser,
-        /// which knows them.
+        /// `XMLParser` silently drops undeclared entities (`&nbsp;` under XHTML 1.1);
+        /// abort so `build` falls back to the HTML parser.
         func parser(_ parser: XMLParser, resolveExternalEntityName name: String, systemID: String?) -> Data? {
             parser.abortParsing()
             return nil
@@ -337,15 +273,13 @@ public enum XHTMLAttributedBuilder {
                 break
             }
 
-            // Recorded after the switch so the offset lands on the element's own
-            // text rather than on the newline the block break just emitted.
-            // `name` is the XHTML 1.1 spelling that older books still use.
+            // After the switch, so the offset skips the block break's newline.
+            // `name` is the XHTML 1.1 spelling older books still use.
             if let id {
                 if outputStack.isEmpty {
                     anchors[id] = output.length
                 } else if !tables.isEmpty {
-                    // Inside a cell the offset means nothing: the cell is
-                    // drawn into the table's picture.
+                    // A cell is drawn into the table's picture, so its offset means nothing.
                     tables[tables.count - 1].anchorIDs.append(id)
                 }
             }
@@ -370,8 +304,7 @@ public enum XHTMLAttributedBuilder {
             flushText()
             if stack.last == tag {
                 stack.removeLast()
-                // Before the block break below, so the end is the element's
-                // own last character.
+                // Before the block break, so the end is the element's own last character.
                 if let id = idStack.popLast() ?? nil, outputStack.isEmpty, let start = anchors[id] {
                     anchorEnds[id] = max(start, output.length)
                 }
@@ -405,9 +338,7 @@ public enum XHTMLAttributedBuilder {
 
         // MARK: Text
 
-        /// Emit whatever characters have accumulated, with the style implied by
-        /// the tag stack. Whitespace is collapsed the way HTML collapses it,
-        /// except inside `pre`.
+        /// Collapses whitespace like HTML, except inside `pre`.
         private func flushText() {
             guard !pendingText.isEmpty else { return }
             let raw = pendingText
@@ -416,8 +347,6 @@ public enum XHTMLAttributedBuilder {
             let preformatted = stack.contains("pre")
             let text = preformatted ? raw : collapse(raw)
             guard !text.isEmpty else { return }
-            // A collapsed run that is nothing but a space is only meaningful
-            // between two words, never at the start of a block.
             if text == " ", output.length == 0 || endsWithNewlines(1) { return }
 
             append(text, attributes: inlineAttributes())
@@ -489,8 +418,7 @@ public enum XHTMLAttributedBuilder {
             return attributes
         }
 
-        /// EPUB 3 names the two ends of a note in `epub:type`, and again in
-        /// the ARIA `role`; books carry one, the other or both.
+        /// Books carry `epub:type`, the ARIA `role`, or both.
         private static func linkRole(_ attributes: [String: String]) -> LinkRole? {
             let words = roleWords(attributes)
             if words.contains("noteref") || words.contains("doc-noteref") { return .noteReference }
@@ -517,7 +445,6 @@ public enum XHTMLAttributedBuilder {
                 style.lineHeightMultiple = Design.readingLeading
                 style.paragraphSpacing = Design.Space.m * scale
             }
-            // Indent list items so nesting reads at a glance.
             let depth = min(stack.filter { $0 == "ul" || $0 == "ol" }.count, Self.maxListIndent)
             if depth > 0 {
                 style.firstLineHeadIndent = CGFloat(depth - 1) * Design.indent
@@ -528,8 +455,7 @@ public enum XHTMLAttributedBuilder {
                 style.headIndent += Design.indent
             }
             if depth > 0 {
-                // The marker ends in a tab, so the item's text starts where its
-                // wrapped lines do.
+                // The marker ends in a tab so the text aligns with its wrapped lines.
                 style.tabStops = [NSTextTab(textAlignment: .left, location: style.headIndent)]
             }
             return style
@@ -543,8 +469,7 @@ public enum XHTMLAttributedBuilder {
 
         // MARK: Links
 
-        /// The reader's own URL for a link inside the book; `nil` for web
-        /// links and anything else a preview should not navigate to.
+        /// `nil` for web links and anything else a preview should not follow.
         private func resolveLink(_ href: String?) -> URL? {
             guard let context, let href, !href.isEmpty else { return nil }
             let parts = href.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
@@ -566,7 +491,6 @@ public enum XHTMLAttributedBuilder {
                 let run = NSMutableAttributedString(attachment: attachment)
                 let whole = NSRange(location: 0, length: run.length)
                 if attachment.bounds.height <= 28 {
-                    // An icon or a symbol in a line of text stays in the line.
                     run.addAttributes(inlineAttributes(), range: whole)
                     output.append(run)
                 } else {
@@ -585,7 +509,6 @@ public enum XHTMLAttributedBuilder {
                 return
             }
 
-            // Not in the book, over budget, or not decodable: say what it was.
             let label = alt.flatMap { $0.isEmpty ? nil : $0 } ?? "image"
             breakLine()
             append("[\(label)]\n", attributes: [
@@ -620,11 +543,9 @@ public enum XHTMLAttributedBuilder {
             var row = tables[tables.count - 1].row ?? []
             if row.count < Self.maxRowCells {
                 row.append(cell)
-                // The columns a `colspan` covers, so the ones below line up.
                 let padding = min(span - 1, Self.maxRowCells - row.count)
                 row += [NSAttributedString](repeating: NSAttributedString(), count: padding)
             } else if cell.length > 0 {
-                // Past the cap the words are kept, at the end of the row.
                 let last = row[row.count - 1] as? NSMutableAttributedString
                     ?? NSMutableAttributedString(attributedString: row[row.count - 1])
                 if last.length > 0 { last.append(NSAttributedString(string: " ")) }
@@ -663,10 +584,8 @@ public enum XHTMLAttributedBuilder {
             }
 
             if columns > 1 && longest <= Self.maxImageTableCharacters {
-                // Too wide for a picture: one line per row, cells side by side.
-                // Empty cells are left out, separator and all: the columns
-                // do not line up in running text anyway, and a row padded
-                // out by `colspan` would be nothing but separators.
+                // Too wide for a picture: one line per row; empty cells are skipped
+                // or a `colspan`-padded row would be all separators.
                 for row in rows {
                     let line = NSMutableAttributedString()
                     for cell in row where cell.length > 0 {
@@ -686,8 +605,7 @@ public enum XHTMLAttributedBuilder {
                 return
             }
 
-            // A layout table (one column) or one that holds prose: its cells
-            // are just paragraphs.
+            // A layout table or one holding prose: cells are just paragraphs.
             for cell in rows.joined() where cell.length > 0 {
                 breakLine()
                 output.append(cell)
@@ -703,7 +621,6 @@ public enum XHTMLAttributedBuilder {
                     let text = NSMutableAttributedString(attributedString: cell)
                     let whole = NSRange(location: 0, length: text.length)
                     text.addAttribute(.paragraphStyle, value: compact, range: whole)
-                    // Nothing inside a picture is clickable.
                     text.removeAttribute(.link, range: whole)
                     return text
                 }
@@ -730,9 +647,7 @@ public enum XHTMLAttributedBuilder {
             output.append(NSAttributedString(string: string, attributes: attributes))
         }
 
-        /// Whether the output ends in `count` newlines. Reads UTF-16 units off
-        /// the end: `output.string` bridges the whole buffer to a Swift
-        /// String, and doing that per element made a long chapter quadratic.
+        /// Reads UTF-16 units: bridging `output.string` per element is quadratic.
         private func endsWithNewlines(_ count: Int) -> Bool {
             let length = output.length
             guard length >= count else { return false }
@@ -757,19 +672,14 @@ public enum XHTMLAttributedBuilder {
 }
 
 
-/// Replays an HTML document parsed by libxml2 into the same delegate the
-/// XHTML path uses, so both produce identical styling.
-///
-/// libxml2's HTML parser recovers the way browsers do: unclosed `<p>`, bare
-/// `<br>`, HTML named entities and unbound prefixes like `mbp:` are all
-/// accepted. `HTML_PARSE_NONET` keeps it off the network.
+/// Replays a libxml2 HTML parse into the XHTML delegate, so styling is identical.
+/// libxml2 recovers like a browser (unclosed `<p>`, entities, `mbp:` prefixes).
 private enum HTMLTreeWalker {
     static func walk(_ data: Data, into delegate: XHTMLAttributedBuilder.Delegate) -> Bool {
         guard !data.isEmpty, data.count < Int(Int32.max) else { return false }
         let options = Int32(HTML_PARSE_RECOVER.rawValue | HTML_PARSE_NONET.rawValue
             | HTML_PARSE_NOERROR.rawValue | HTML_PARSE_NOWARNING.rawValue)
-        // Mobipocket text is normalised to UTF-8 before it gets here, and
-        // EPUB is UTF-8 by rule; only fall back to sniffing when it is not.
+        // Mobipocket is normalised to UTF-8 and EPUB is UTF-8 by rule; sniff only otherwise.
         let encoding: String? = String(data: data, encoding: .utf8) != nil ? "utf-8" : nil
         let document = data.withUnsafeBytes { raw -> htmlDocPtr? in
             guard let base = raw.baseAddress?.assumingMemoryBound(to: CChar.self) else { return nil }
@@ -817,7 +727,6 @@ private enum HTMLTreeWalker {
     }
 }
 
-/// Last resort for books whose XHTML does not parse.
 enum TextFallback {
     static func strip(_ data: Data) -> String {
         let source = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
@@ -840,9 +749,7 @@ enum TextFallback {
 }
 
 extension NSFont {
-    /// This font with extra traits (italic). Through the descriptor rather than
-    /// `NSFontManager.convert`, which gives the same font but goes through a
-    /// shared object that makes no promise about threads.
+    /// Via the descriptor: `NSFontManager.convert` is a shared object with no thread-safety promise.
     func adding(_ traits: NSFontDescriptor.SymbolicTraits) -> NSFont {
         let descriptor = fontDescriptor
         return NSFont(descriptor: descriptor.withSymbolicTraits(descriptor.symbolicTraits.union(traits)),

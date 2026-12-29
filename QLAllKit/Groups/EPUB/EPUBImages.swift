@@ -1,26 +1,14 @@
 import AppKit
 import ImageIO
 
-/// Book images for the reader: decoded once, downsampled to the size they are
-/// shown at, and wrapped as text attachments. The Markdown preview decodes
-/// its local images through here too.
-///
-/// Decoding with ImageIO rather than `NSImage(data:)` keeps a 6000 px page scan
-/// from sitting in memory at full size to be drawn 640 pt wide, and applies
-/// the EXIF orientation. Vector images (SVG) have no pixel size, so they fall
-/// back to `NSImage`.
-///
-/// Nothing here touches a view or a graphics context, so all of it may run
-/// off the main thread: a `CGImage` is made, wrapped, and handed over.
+/// ImageIO downsamples to display size (unlike `NSImage(data:)`) and applies EXIF
+/// orientation; SVG falls back to `NSImage`. Touches no view, so safe off the main thread.
 enum EPUBImages {
     static let maxWidth = Design.readingWidth
     static let maxHeight: CGFloat = 800
-    /// Refuse to decode anything claiming more pixels than this: a few
-    /// kilobytes of PNG can declare a bitmap of several gigabytes.
+    /// A few kilobytes of PNG can declare a bitmap of several gigabytes.
     private static let maxPixels = 100_000_000
 
-    /// An attachment sized to fit `box`, or `nil` when the bytes are not an
-    /// image this system can decode.
     static func attachment(for data: Data, isVector: Bool = false,
                            fitting box: CGSize = CGSize(width: maxWidth, height: maxHeight)) -> NSTextAttachment? {
         guard let decoded = decode(data, isVector: isVector, fitting: box) else { return nil }
@@ -30,8 +18,6 @@ enum EPUBImages {
         return attachment
     }
 
-    /// The cover, with rounded corners and an inner hairline, for the top of
-    /// the first page.
     static func coverAttachment(for data: Data) -> NSTextAttachment? {
         let box = CGSize(width: 260, height: 380)
         guard let decoded = decode(data, isVector: false, fitting: box) else { return nil }
@@ -55,25 +41,18 @@ enum EPUBImages {
         return attachment
     }
 
-    /// A decoded picture: the image, its size in points, and how many pixels
-    /// the decode holds in memory (none for a vector image).
     struct Decoded {
         let image: NSImage
         let size: CGSize
         let pixels: Int
     }
 
-    /// `usesDPI` sizes a bitmap the way `NSImage` does, by its resolution, so
-    /// a Retina screenshot is half its pixel size in points. `pixelBudget` is
-    /// the most pixels the decode may hold; a bitmap that needs more is
-    /// refused before it is decoded.
+    /// `usesDPI` sizes by resolution like `NSImage`, so a Retina screenshot is half its pixel size.
     static func decode(_ data: Data, isVector: Bool, fitting box: CGSize,
                        usesDPI: Bool = false, pixelBudget: Int = .max) -> Decoded? {
         if !isVector, let source = CGImageSourceCreateWithData(data as CFData, nil),
            CGImageSourceGetCount(source) > 0 {
-            // A bitmap is decoded here or not at all. Falling through to
-            // `NSImage` with one that is over the limit would decode it at
-            // full size the first time it is drawn.
+            // Never fall through to `NSImage`: it would decode an oversized bitmap at full size.
             guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
                   var width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
                   var height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
@@ -109,8 +88,7 @@ enum EPUBImages {
                            pixels: cgImage.width * cgImage.height)
         }
 
-        // Vector images only: ImageIO does not open SVG, and a bitmap it
-        // would not open has no business being decoded some other way.
+        // ImageIO does not open SVG.
         guard isVector || looksLikeSVG(data),
               let image = NSImage(data: data), image.size.width > 0, image.size.height > 0 else {
             return nil
@@ -128,8 +106,6 @@ enum EPUBImages {
     }
 }
 
-/// How the reader refers to a place inside the book: links in a chapter carry
-/// this URL, and a click on one is mapped back to an archive path.
 enum EPUBLink {
     static let scheme = "qlall-epub"
 

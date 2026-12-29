@@ -1,28 +1,13 @@
 import Foundation
 
-/// A parsed EPUB, far enough to show a table of contents and read the text.
-///
-/// An EPUB is a zip with a fixed skeleton:
-///
-///   * `META-INF/container.xml` names the package document (the OPF).
-///   * The OPF carries the metadata, a *manifest* of every file in the book,
-///     and a *spine* giving the reading order.
-///   * The table of contents is either an EPUB 3 navigation document (a
-///     manifest item with `properties="nav"`) or an EPUB 2 NCX file.
-///
-/// Everything is pulled with `LibArchive`, which reads the system libarchive.
-/// The reader is sequential, so this takes three passes: find the OPF path,
-/// read the OPF, then read the nav/NCX, cover and spine documents in one go.
-/// Three walks over a few megabytes is cheaper than any zip library we could
-/// have added as a dependency.
+/// `META-INF/container.xml` names the OPF; the OPF has the metadata, manifest and
+/// spine; the TOC is an EPUB 3 nav document or an EPUB 2 NCX.
+/// libarchive reads sequentially, hence several passes over the zip.
 public struct EPUBDocument: Sendable {
-    /// One entry in the table of contents.
     public struct Chapter: Sendable {
         public let title: String
-        /// Archive-relative path of the XHTML document, already resolved
-        /// against the OPF's directory.
+        /// Archive-relative, already resolved against the OPF's directory.
         public let path: String
-        /// Fragment after `#`, when the entry points inside a document.
         public let fragment: String?
         public let depth: Int
     }
@@ -32,37 +17,24 @@ public struct EPUBDocument: Sendable {
     public let publisher: String?
     public let published: String?
 
-    /// Table of contents, flattened but carrying `depth` so the outline view
-    /// can rebuild the nesting.
+    /// Flattened; `depth` rebuilds the nesting.
     public let chapters: [Chapter]
-    /// Reading order, as archive-relative paths.
     public let spine: [String]
-    /// Raw bytes of the cover image, when the book declares one.
     public let coverImage: Data?
-    /// XHTML source of every spine document, keyed by archive path.
     public let documents: [String: Data]
-    /// The book's raster and vector images, keyed by archive path. Bounded:
-    /// what does not fit the budget is simply absent, and the reader shows
-    /// the image's alt text instead.
+    /// Images over budget are absent; the reader shows their alt text.
     public let images: [String: Data]
 
-    /// EPUBs are zips of text and images; anything past this is not a book we
-    /// need to preview in a hurry.
     public static let sizeLimit = 256 * 1024 * 1024
-    /// One image, and all images together. Text is read first and kept out of
-    /// this budget, so a picture book cannot crowd the words out.
+    /// Text is read first and kept out of this budget, so pictures cannot crowd it out.
     static let imageEntryLimit = 16 * 1024 * 1024
     static let imageTotalLimit = 96 * 1024 * 1024
-    /// Time allowed for reading the archive, all four passes together. A
-    /// real book takes a fraction of a second; four separate budgets would
-    /// let an archive built to be slow hold the preview four times as long.
+    /// Shared by all four passes, so a deliberately slow archive can't take four budgets.
     static let openBudget: Duration = .seconds(10)
 
     static let rightsPaths = ["META-INF/rights.xml", "META-INF/sinf.xml", "META-INF/license.lcpl"]
 
-    /// Which rights management locked the book, as far as the files beside
-    /// `encryption.xml` give it away. Each scheme leaves its own: Readium LCP
-    /// a licence document, Apple a `sinf.xml`, Adobe its ADEPT `rights.xml`.
+    /// Readium LCP leaves a licence document, Apple a `sinf.xml`, Adobe ADEPT a `rights.xml`.
     static func protectionScheme(files: [String: Data]) -> String? {
         func mentions(_ path: String, _ words: [String]) -> Bool {
             guard let data = files[path] else { return false }
@@ -84,8 +56,7 @@ public struct EPUBDocument: Sendable {
             throw QLAllError.fileTooLarge(actual: size, limit: Self.sizeLimit)
         }
 
-        // One deadline for every pass below. A pass that runs into it
-        // returns what it has; whatever it did not reach counts as missing.
+        // A pass that hits the deadline returns what it has; the rest counts as missing.
         let deadline = ContinuousClock.now + Self.openBudget
         func missing(_ what: String) -> QLAllError {
             ContinuousClock.now >= deadline
@@ -93,9 +64,7 @@ public struct EPUBDocument: Sendable {
                 : .malformed("EPUB: \(what) is missing")
         }
 
-        // Pass 1 — the container tells us where the package document lives,
-        // and `encryption.xml`, when there is one, which files are ciphertext.
-        // The other three only say whose lock it is.
+        // Pass 1: container.xml and encryption.xml; the other files only identify the DRM scheme.
         let meta = try LibArchive.extract(
             at: url,
             paths: Set(["META-INF/container.xml", "META-INF/encryption.xml"] + Self.rightsPaths),
@@ -110,7 +79,7 @@ public struct EPUBDocument: Sendable {
             throw QLAllError.malformed("EPUB: the container names no package document")
         }
 
-        // Pass 2 — the package document.
+        // Pass 2: the OPF.
         guard let opfData = try LibArchive.extract(at: url, paths: [opfPath],
                                                    maxEntryBytes: 16 * 1024 * 1024,
                                                    deadline: deadline)[opfPath] else {
@@ -126,15 +95,14 @@ public struct EPUBDocument: Sendable {
         func resolve(_ href: String) -> String { Self.archivePath(href, relativeTo: base) }
 
         let spinePaths = package.spine.compactMap { package.manifest[$0]?.href }.map(resolve)
-        // Font obfuscation lists fonts only. When the text itself is listed
-        // the book is DRM-protected, and its chapters would show as noise.
+        // Font obfuscation lists fonts only; encrypted text means DRM.
         if !spinePaths.isEmpty, spinePaths.allSatisfy(encrypted.contains) {
             throw QLAllError.protected(Self.protectionScheme(files: meta))
         }
         let navPath = package.navigationHref.map(resolve)
         let coverPath = package.coverHref.map(resolve)
 
-        // Pass 3 — the navigation document, the cover and the text, together.
+        // Pass 3: nav/NCX, cover and text.
         var wanted = Set(spinePaths)
         if let navPath { wanted.insert(navPath) }
         if let coverPath { wanted.insert(coverPath) }
@@ -151,9 +119,7 @@ public struct EPUBDocument: Sendable {
                 ? NavigationParser.parseNCX(navData, base: navBase)
                 : NavigationParser.parseNav(navData, base: navBase)
         }
-        // Some books ship a broken or absent TOC. Falling back to the spine is
-        // better than showing an empty sidebar, and the document titles are
-        // usually good enough to navigate by.
+        // Broken or absent TOC: fall back to the spine's document titles.
         if chapters.isEmpty {
             chapters = spinePaths.enumerated().map { index, path in
                 Chapter(
@@ -165,7 +131,7 @@ public struct EPUBDocument: Sendable {
             }
         }
 
-        // Pass 4 — the pictures, with a budget of their own.
+        // Pass 4: images.
         try Task.checkCancellation()
         let imagePaths = Set(package.manifest.values
             .filter { $0.mediaType.hasPrefix("image/") }
@@ -189,15 +155,8 @@ public struct EPUBDocument: Sendable {
         self.images = imagePayload
     }
 
-    /// Joins `href` onto `base` and resolves `.` and `..`, the way a browser
-    /// resolves a relative URL.
-    ///
-    /// Not `NSString.standardizingPath`: it only resolves `..` in absolute
-    /// paths, so `OEBPS/nav/../Text/ch1.xhtml` came back unchanged, matched
-    /// no spine entry, and every table-of-contents link written with `../`
-    /// opened an empty chapter. It also expands a leading `~`. A `..` that
-    /// would climb above the archive root is dropped.
-    /// `href` is percent-decoded first.
+    /// Resolves `.` and `..` like a browser; a `..` above the root is dropped.
+    /// Not `NSString.standardizingPath`: it only resolves `..` in absolute paths and expands `~`.
     static func archivePath(_ href: String, relativeTo base: String) -> String {
         let href = href.removingPercentEncoding ?? href
         var components: [Substring] = []
@@ -212,7 +171,6 @@ public struct EPUBDocument: Sendable {
         return components.joined(separator: "/")
     }
 
-    /// One-line description for the preview header.
     public var summary: String {
         var parts: [String] = []
         if !authors.isEmpty { parts.append(authors.joined(separator: ", ")) }
@@ -270,9 +228,7 @@ private enum ContainerParser {
 // MARK: - encryption.xml
 
 private enum EncryptionParser {
-    /// Archive paths of everything the book declares encrypted:
-    /// `<EncryptedData><CipherData><CipherReference URI="OEBPS/ch1.xhtml"/>`.
-    /// The URIs are relative to the archive root.
+    /// `<EncryptedData><CipherData><CipherReference URI="OEBPS/ch1.xhtml"/>`, relative to the archive root.
     static func encryptedPaths(in data: Data) -> Set<String> {
         var paths = Set<String>()
         ElementScanner.scan(data) { name, attributes, _ in
@@ -340,8 +296,7 @@ private enum PackageParser {
                 $0.mediaType.hasPrefix("image/")
                     && $0.href.lowercased().contains("cover")
             }) {
-                // Plenty of books declare no cover at all but ship one under an
-                // obvious name; guessing beats a blank icon.
+                // Many books declare no cover but ship one under an obvious name.
                 package.coverHref = guess.href
             }
             return package
@@ -414,8 +369,6 @@ enum NavigationParser {
         return delegate.chapters
     }
 
-    /// Turn an href from a navigation document into an archive path plus the
-    /// optional fragment.
     static func resolve(_ href: String, base: String) -> (path: String, fragment: String?) {
         let parts = href.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
         let fragment = parts.count > 1 ? String(parts[1]) : nil
@@ -430,8 +383,7 @@ enum NavigationParser {
         private var depth = -1
         private var pendingHref: String?
         private var text = ""
-        /// Books often ship several navs (toc, landmarks, page-list). Only the
-        /// first one, or the one typed `toc`, is the table of contents.
+        /// Books ship several navs (toc, landmarks, page-list); only the first or `toc` one counts.
         private var insideTOC = false
         private var sawTOC = false
 
@@ -518,8 +470,7 @@ enum NavigationParser {
                 collecting = true
                 text = ""
             case "content":
-                // Only inside a `navPoint`: the `pageList` and `navList`
-                // that follow the map have `content` elements of their own.
+                // `pageList` and `navList` have `content` elements too.
                 guard depth >= 0, let src = attributes["src"], let title = label else { return }
                 let target = NavigationParser.resolve(src, base: base)
                 chapters.append(EPUBDocument.Chapter(
@@ -561,7 +512,6 @@ enum NavigationParser {
 // MARK: - Fallback titles
 
 private enum TitleExtractor {
-    /// Fish the `<title>` out of an XHTML document, for books with no TOC.
     static func title(of data: Data?) -> String? {
         guard let data else { return nil }
         let delegate = Delegate()

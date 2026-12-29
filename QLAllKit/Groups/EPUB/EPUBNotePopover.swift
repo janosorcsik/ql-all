@@ -1,11 +1,8 @@
 import AppKit
 
-/// A footnote in a popover, pointing at the reference that cites it, so the
-/// sentence stays where it is.
 @MainActor
 final class EPUBNotePopover: NSObject, NSPopoverDelegate {
     var onClose: (() -> Void)?
-    /// "Go to Note": the reader wants the note in the book itself.
     var onOpen: (() -> Void)?
 
     private let popover = NSPopover()
@@ -15,7 +12,6 @@ final class EPUBNotePopover: NSObject, NSPopoverDelegate {
     private var textHeight: NSLayoutConstraint!
 
     private static let width: CGFloat = 420
-    /// A longer note scrolls inside the popover.
     private static let maxTextHeight: CGFloat = 240
 
     var isShown: Bool { popover.isShown }
@@ -61,8 +57,7 @@ final class EPUBNotePopover: NSObject, NSPopoverDelegate {
         text.scroll(.zero)
         textHeight.constant = fittingHeight()
         popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        // Above the reference (the view is flipped): the lines after it are
-        // the ones about to be read.
+        // Above the reference (the view is flipped), keeping the following lines visible.
         popover.show(relativeTo: rect, of: view, preferredEdge: .minY)
     }
 
@@ -70,7 +65,6 @@ final class EPUBNotePopover: NSObject, NSPopoverDelegate {
         if popover.isShown { popover.performClose(nil) }
     }
 
-    /// As tall as the note, up to `maxTextHeight`.
     private func fittingHeight() -> CGFloat {
         guard let layoutManager = text.layoutManager, let container = text.textContainer else {
             return Self.maxTextHeight

@@ -1,26 +1,19 @@
 import AppKit
 import Foundation
 
-/// The Mobipocket/AZW3 reader: the book's title, author and cover in the
-/// header bar over one reading column. This parser builds no table of
-/// contents, so there is no sidebar.
+/// No table of contents is parsed, so there is no sidebar.
 @MainActor
 final class MOBIReaderView: ThemedBackgroundView, NSTextViewDelegate {
 
-    /// What `content(of:theme:textScale:)` prepares off the main thread: the
-    /// whole book's text, when it is readable, and the decoded cover.
     struct Content {
         let text: NSAttributedString?
         let anchors: [String: Int]
         let cover: NSImage?
     }
 
-    /// The cover's height in the header bar.
     private nonisolated static let coverHeight = Design.Space.xxl
 
-    /// Builds the text and decodes the cover. Synchronous, and not
-    /// main-actor isolated: a Mobipocket book is one HTML document, so this
-    /// is the whole book, and the caller goes through `buildOffMain`.
+    /// The whole book is one HTML document, so callers go through `buildOffMain`.
     nonisolated static func content(of document: MOBIDocument, theme: Theme, textScale: CGFloat) -> Content {
         // Twice the size shown, for Retina.
         let box = CGSize(width: coverHeight * 2, height: coverHeight * 2)
@@ -69,8 +62,7 @@ final class MOBIReaderView: ThemedBackgroundView, NSTextViewDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// Copy protection or HUFF/CDIC packing: the metadata and cover are
-    /// still good, only the text is out of reach. Say so.
+    /// Copy protection or HUFF/CDIC packing: metadata and cover still work, only the text doesn't.
     private var unreadable: NSAttributedString {
         NSAttributedString(string: document.unreadableReason, attributes: [
             .font: NSFont.systemFont(ofSize: Design.TypeSize.reading * textScale),
@@ -93,10 +85,7 @@ final class MOBIReaderView: ThemedBackgroundView, NSTextViewDelegate {
         return view
     }
 
-    // MARK: Text size
-
-    /// Rebuilds the book at the new size and keeps the same share of it
-    /// above the fold. The whole book is one document, so this runs off main.
+    /// Keeps the same share of the book above the fold.
     private func stepTextSize(_ step: Int) {
         guard document.isReadable, let next = BookTextScale.next(after: textScale, step: step) else { return }
         textScale = next
@@ -113,7 +102,7 @@ final class MOBIReaderView: ThemedBackgroundView, NSTextViewDelegate {
         }
     }
 
-    /// How far into the text the top of the reading area is, 0...1.
+    /// 0...1
     private var readFraction: CGFloat {
         let length = textView.textStorage?.length ?? 0
         guard length > 0 else { return 0 }
@@ -132,8 +121,6 @@ final class MOBIReaderView: ThemedBackgroundView, NSTextViewDelegate {
         textView.scrollView.contentView.scroll(to: NSPoint(x: 0, y: max(-barHeight, y)))
         textView.scrollView.reflectScrolledClipView(textView.scrollView.contentView)
     }
-
-    // MARK: NSTextViewDelegate
 
     /// Only links to a place inside this book go anywhere; the rest stay put.
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {

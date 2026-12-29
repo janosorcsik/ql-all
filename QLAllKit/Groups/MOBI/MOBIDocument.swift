@@ -1,29 +1,11 @@
 import Foundation
 
-/// A parsed Mobipocket / KF8 (`.mobi`, `.azw`, `.azw3`, `.prc`) book.
-///
-/// This is a from-scratch reader for the Palm Database container that every
-/// Kindle-era book format is built on (the user explicitly chose a small
-/// dependency-free parser over linking libmobi). It covers exactly the pieces
-/// needed for a Quick Look preview and thumbnail:
-///
-/// 1. The Palm Database (PDB) record table.
-/// 2. Record 0's PalmDOC + MOBI headers, for text/cover layout and metadata
-///    offsets.
-/// 3. EXTH metadata (author, publisher, description, cover record index).
-/// 4. PalmDOC LZ77 decompression of the text records into raw (X)HTML, which
-///    is then handed to the *existing* `XHTMLAttributedBuilder` — there is no
-///    new HTML-to-attributed-string logic here, only bytes-in/bytes-out.
-///
-/// What it deliberately does **not** do: parse a table of contents/NCX-style
-/// index, follow KF8's separate flow/resource records beyond the first
-/// PalmDOC text stream, or decode HUFF/CDIC or DRM-protected books. Those
-/// cases degrade to metadata + cover with `isReadable == false` rather than
-/// crashing or producing garbage — see the doc comment on `htmlText`.
+/// A Mobipocket / KF8 (`.mobi`, `.azw`, `.azw3`, `.prc`) book: PDB record table,
+/// PalmDOC + MOBI headers, EXTH metadata and PalmDOC LZ77 text.
+/// No TOC, KF8 flow records, HUFF/CDIC or DRM: those degrade to metadata + cover.
 public struct MOBIDocument: Sendable {
 
-    /// Empty when the book carries no title of its own — the Quick Look
-    /// panel already shows the file name, so we never fall back to it.
+    /// No file-name fallback: the Quick Look panel already shows it.
     public let title: String
     public let authors: [String]
     public let publisher: String?
@@ -31,47 +13,29 @@ public struct MOBIDocument: Sendable {
     public let isbn: String?
     public let publishedDate: String?
 
-    /// Raw cover image bytes (JPEG/PNG), if a cover record could be located.
     public let coverImage: Data?
 
-    /// Decompressed (X)HTML for the whole book, normalised to UTF-8. Empty
-    /// when the book uses HUFF/CDIC compression or is DRM-protected — in
-    /// that case `isReadable` is `false` and the caller should show a
-    /// "content not readable" message instead of an empty reading pane.
+    /// UTF-8; empty for HUFF/CDIC-compressed or DRM-protected books.
     public let htmlText: Data
 
-    /// `false` for HUFF/CDIC-compressed or DRM-protected books: metadata and
-    /// cover are still valid, but there is no text to show.
     public var isReadable: Bool { !htmlText.isEmpty }
 
-    /// The header declares encryption (Kindle or Mobipocket DRM), which is
-    /// why there is no text; otherwise an unreadable book is a compression
-    /// this decoder lacks.
+    /// Otherwise an unreadable book uses a compression this decoder lacks.
     public let isProtected: Bool
 
-    /// Mobipocket books are almost always tiny (a few MB of text plus one
-    /// cover image); this just keeps a single hostile file from ballooning
-    /// memory the way a 64 MB+ limit would for the Code group's plain text.
+    /// Real books are a few MB; this keeps a hostile file from ballooning memory.
     public static let sizeLimit = 128 * 1024 * 1024
 
-    /// Most decompressed text kept. The header's `textLength` is only a
-    /// claim, and PalmDOC expands fivefold; a complete-works omnibus is
-    /// around 10 MB of markup.
+    /// `textLength` is only a claim and PalmDOC expands fivefold; an omnibus is ~10 MB.
     static let textLimit = 32 * 1024 * 1024
-    /// EXTH records walked, authors kept, and the longest title or metadata
-    /// value decoded. A real book has a few dozen records of a few hundred
-    /// bytes; a crafted header can declare millions of either.
+    /// A crafted header can declare millions of records or huge values.
     static let exthRecordLimit = 1024
     static let authorLimit = 64
     static let metadataLimit = 64 * 1024
-    /// Largest cover record copied out. Covers are a few megabytes at most.
     static let coverLimit = 32 * 1024 * 1024
-    /// A UTF-8 book is repaired rather than re-read as Windows-1252 while
-    /// fewer than one byte sequence in this many is invalid.
+    /// UTF-8 is repaired, not re-read as Windows-1252, while under 1 in this many sequences is bad.
     static let repairableDamage = 256
 
-    /// `includeText: false` skips decompressing the book, for callers that
-    /// only want the metadata and cover (the thumbnail).
     public init(url: URL, includeText: Bool = true) throws {
         let data = try TextFileReader.data(at: url, limit: Self.sizeLimit)
         guard let numRecords = data.be16(at: 76), numRecords > 0 else {
@@ -145,8 +109,7 @@ public struct MOBIDocument: Sendable {
                 }
             }
 
-            // Bit 0x40 of exthFlags: an EXTH header immediately follows the
-            // MOBI header (at mobiStart + headerLength).
+            // Bit 0x40: an EXTH header follows at mobiStart + headerLength.
             if exthFlags & 0x40 != 0 {
                 let exthStart = mobiStart + Int(headerLength)
                 if exthStart + 12 <= data.count,
@@ -162,8 +125,7 @@ public struct MOBIDocument: Sendable {
                         let payloadStart = cursor + 8
                         let payloadEnd = cursor + Int(length)
                         guard payloadEnd <= data.count, payloadStart <= payloadEnd else { break }
-                        // An oversized value is skipped rather than cut: half
-                        // a UTF-8 sequence would decode as mojibake.
+                        // Skipped, not cut: half a UTF-8 sequence decodes as mojibake.
                         guard payloadEnd - payloadStart <= Self.metadataLimit else {
                             cursor = payloadEnd
                             continue
@@ -201,10 +163,8 @@ public struct MOBIDocument: Sendable {
 
         // MARK: Cover image
 
-        // Prefer EXTH 201 (an offset added to firstImageIndex); when absent,
-        // firstImageIndex itself is the cover in practice — verified against
-        // a real calibre-generated .azw3 that carries no EXTH 201 record at
-        // all but whose firstImageIndex record is a valid PNG cover.
+        // EXTH 201 is an offset from firstImageIndex; without it (calibre .azw3),
+        // firstImageIndex itself is the cover in practice.
         var coverImage: Data?
         let resolvedCoverIndex = firstImageIndex >= 0 ? firstImageIndex + (coverIndexFromEXTH ?? 0) : nil
         if let index = resolvedCoverIndex, let range = recordRange(index),
@@ -215,15 +175,12 @@ public struct MOBIDocument: Sendable {
         // MARK: Text decompression
 
         var htmlText = Data()
-        // 1 is uncompressed and 2 is PalmDOC; 17480 is HUFF/CDIC, and any
-        // other value is a format this decoder does not know — showing its
-        // bytes as text would be garbage.
+        // 1 = uncompressed, 2 = PalmDOC, 17480 = HUFF/CDIC (unsupported).
         let isKnownCompression = compression == 1 || compression == 2
         let isEncrypted = encryptionType != 0
 
         if includeText, isKnownCompression, !isEncrypted, recordCount > 0 {
-            // textLength is a 32-bit claim from the file; the records it can
-            // actually come from bound it far more tightly.
+            // textLength is an untrusted 32-bit claim; the record count bounds it tighter.
             var remaining = min(Int(textLength), Int(recordCount) * Int(recordSize),
                                 data.count * 8, Self.textLimit)
             var buffer = Data()
@@ -231,19 +188,13 @@ public struct MOBIDocument: Sendable {
 
             for i in 1...Int(recordCount) {
                 guard remaining > 0, let range = recordRange(i) else { break }
-                // The most this record may contribute, decided before any of
-                // it is copied or expanded. PalmDOC's worst case is a
-                // one-byte literal run, two input bytes per output byte, so
+                // PalmDOC's worst case is two input bytes per output byte, so
                 // nothing past twice the limit can be text.
                 let limit = min(Int(recordSize), remaining)
                 let raw = [UInt8](data[range].prefix(compression == 2 ? limit * 2 + 16 : limit))
                 let decompressed: [UInt8] = compression == 2 ? Self.depalmdoc(raw, limit: limit) : raw
-                // Every record's naive decode can carry a few bytes of
-                // trailing garbage from "extra flags" data this simple
-                // decoder does not parse (multibyte-char continuation
-                // markers, index entries). Clamping to the header's
-                // recordSize and the still-remaining textLength discards
-                // exactly that garbage without needing to understand it.
+                // Clamping drops the trailing "extra flags" bytes (multibyte markers,
+                // index entries) this decoder does not parse.
                 let take = min(decompressed.count, limit)
                 guard take > 0 else { break }
                 buffer.append(contentsOf: decompressed.prefix(take))
@@ -266,7 +217,6 @@ public struct MOBIDocument: Sendable {
         self.isProtected = isEncrypted
     }
 
-    /// What to say in place of the text when there is none to show.
     public var unreadableReason: String {
         isProtected
             ? "This book is copy-protected, so its text can't be shown."
@@ -283,11 +233,7 @@ public struct MOBIDocument: Sendable {
 
     // MARK: PalmDOC LZ77
 
-    /// Decompresses one PalmDOC-compressed (type 2) text record, stopping
-    /// once `limit` bytes are out (the last token may run a few bytes over).
-    ///
-    /// Validated byte-for-byte against a real calibre-generated `.azw3` test
-    /// file: reconstructs the exact original (X)HTML including embedded CSS.
+    /// Stops once `limit` bytes are out; the last token may run a few bytes over.
     static func depalmdoc(_ buf: [UInt8], limit: Int) -> [UInt8] {
         var out: [UInt8] = []
         out.reserveCapacity(limit + 16)
@@ -330,8 +276,6 @@ public struct MOBIDocument: Sendable {
         return out
     }
 
-    // MARK: Small binary helpers
-
     /// Decodes a UTF-8 or Windows-1252 byte string, trimming trailing NULs.
     private static func string(_ data: Data) -> String {
         let trimmed = data.reversed().drop { $0 == 0 }.reversed()
@@ -341,18 +285,14 @@ public struct MOBIDocument: Sendable {
             ?? ""
     }
 
-    /// Re-encodes the decompressed text stream to UTF-8 so the downstream
-    /// XML parser (which assumes UTF-8 absent a BOM/declaration) sees
-    /// consistent bytes regardless of the book's declared `textEncoding`.
+    /// The XML parser assumes UTF-8 absent a BOM or declaration.
     private static func normalizeToUTF8(_ raw: Data, textEncoding: UInt32?) -> Data {
         if textEncoding == 1252, let string = String(data: raw, encoding: .windowsCP1252) {
             return Data(string.utf8)
         }
-        // Valid UTF-8 already is the result; no second copy.
         if String(data: raw, encoding: .utf8) != nil { return raw }
-        // The header says UTF-8 and the bytes nearly are: one bad sequence
-        // must not turn every accented letter in the book into mojibake.
-        // Plenty of bad ones means the header is wrong, as before.
+        // Nearly-valid UTF-8 is repaired so one bad sequence doesn't mojibake the whole book;
+        // many bad ones mean the header is wrong.
         if textEncoding == 65001 {
             let repaired = String(decoding: raw, as: UTF8.self)
             let damage = repaired.unicodeScalars.lazy.filter { $0 == "\u{FFFD}" }.count
@@ -364,14 +304,12 @@ public struct MOBIDocument: Sendable {
 }
 
 private extension Data {
-    /// Big-endian UInt16 at an absolute byte offset from the start of `self`.
     func be16(at offset: Int) -> UInt16? {
         guard offset >= 0, offset + 2 <= count else { return nil }
         let base = startIndex + offset
         return (UInt16(self[base]) << 8) | UInt16(self[base + 1])
     }
 
-    /// Big-endian UInt32 at an absolute byte offset from the start of `self`.
     func be32(at offset: Int) -> UInt32? {
         guard offset >= 0, offset + 4 <= count else { return nil }
         let base = startIndex + offset

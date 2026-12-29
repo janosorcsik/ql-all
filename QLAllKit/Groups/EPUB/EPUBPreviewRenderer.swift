@@ -1,11 +1,6 @@
 import AppKit
 import Foundation
 
-/// EPUB preview: a table of contents on the left, the chapter text on the right.
-///
-/// Both halves are native AppKit. The text is built by `XHTMLAttributedBuilder`
-/// rather than a web view, which is what lets the same parsing serve the
-/// thumbnail extension too and keeps the whole thing off WebKit.
 @MainActor
 public final class EPUBPreviewRenderer: PreviewRenderer {
     private let theme = Theme.editor
@@ -13,8 +8,6 @@ public final class EPUBPreviewRenderer: PreviewRenderer {
     public init() {}
 
     public func prepare(url: URL) async throws -> PreviewContent {
-        // Mobipocket books share this extension and the XHTML builder, but
-        // not the container format, so they get their own document and view.
         let textScale = BookTextScale.stored
         if ["mobi", "azw", "azw3", "prc"].contains(url.pathExtension.lowercased()) {
             let document = try await parseOffMain { try MOBIDocument(url: url) }
@@ -26,8 +19,7 @@ public final class EPUBPreviewRenderer: PreviewRenderer {
         }
 
         let document = try await parseOffMain { try EPUBDocument(url: url) }
-        // The first page is built before there is a view to show it in, so
-        // the panel never waits on the main thread for a chapter.
+        // Built before the view exists so the panel never waits on the main thread.
         let opening = try await buildOffMain { [theme] in
             EPUBReaderView.opening(of: document, theme: theme, textScale: textScale)
         }
@@ -40,9 +32,7 @@ public final class EPUBPreviewRenderer: PreviewRenderer {
 
 @MainActor
 final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
-    /// A chapter plus its children, rebuilt from the flat depth-tagged list the
-    /// parser produces. `NSOutlineView` wants a tree and identity, so this is a
-    /// class rather than a struct.
+    /// A class: `NSOutlineView` needs item identity.
     final class Node {
         let chapter: EPUBDocument.Chapter
         var children: [Node] = []
@@ -57,82 +47,56 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
     private var textScroll: NSScrollView { textView.scrollView }
     private let sidebarScroll = NSScrollView()
     private let split = NSSplitView()
-    /// Height of the material bar the panes scroll under; every programmatic
-    /// scroll has to land this far above the point it means.
+    /// Programmatic scrolls must land this far above their target.
     private var barHeight: CGFloat = 0
     private var didPlaceDivider = false
     private var isRestoringDivider = false
-    /// One chapter's stretch of the text storage. The reader appends the next
-    /// chapter as the end of the text comes into view, so several can be loaded
-    /// at once, in spine order.
+    /// One chapter's stretch of the text storage; several may be loaded, in spine order.
     private struct Segment {
         let path: String
-        /// Where the chapter's own text starts: after the cover on the first
-        /// page, after the separator on the ones appended.
+        /// After the cover or separator.
         let start: Int
-        /// Fragment identifier -> character offset *within the chapter*.
+        /// Offsets are within the chapter.
         var anchors: [String: Int]
     }
     private var segments: [Segment] = []
     private var isAppending = false
-    /// Spine index of the last document read into the view. Reading on
-    /// continues after it; an index rather than a path, because a spine may
-    /// name the same document twice.
+    /// An index, not a path: a spine may name the same document twice.
     private var loadedThrough: Int?
-    /// Counts the requests to show a chapter. A chapter is built off the
-    /// main thread, and one that arrives after a newer request is dropped.
+    /// Drops off-main builds that arrive after a newer request.
     private var showToken = 0
-    /// True from a chapter being asked for until it is on screen. The text
-    /// still showing is the old one, and its reading position must not pull
-    /// the outline's selection back to where it was.
+    /// While set, the old text's position must not pull the outline selection back.
     private var isLoadingChapter = false
-    /// The cover, decoded once, for the top of the first page.
     private let cover: NSTextAttachment?
-    /// Past this many chapters loaded, the next one replaces them instead of
-    /// being added: a book's images are decoded, and memory is not unlimited.
+    /// Past this, the next chapter replaces the loaded ones: decoded images cost memory.
     private static let maxSegments = 10
-    /// Appending starts when fewer than this many characters lie below the
-    /// bottom edge of the view.
+    /// Characters below the visible bottom edge.
     private static let appendLookahead = 1500
-    /// Longest stretch laid out in one go to place a jump exactly: a quarter
-    /// of a second, and more than a chapter of any ordinary book.
+    /// About a quarter of a second of layout.
     private static let exactLayoutLength = 500_000
-    /// Every table-of-contents entry, grouped by the document it points into,
-    /// for following the reading position through the outline.
     private let nodesByPath: [String: [Node]]
-    /// The document the cover goes above (the first thing shown), if any.
     private var coverPath: String?
     private var textScale: CGFloat
-    /// Set while the reader moves the view or the selection itself, so the
-    /// scroll tracker and the selection handler do not answer their own echo.
+    /// Keeps the scroll tracker and selection handler from answering their own echo.
     private var isNavigating = false
     private var isSyncingSelection = false
 
     private let notePopover = EPUBNotePopover()
-    /// The note on show, as the link that opened it names it.
     private var shownNote: (path: String, fragment: String)?
-    /// The click that lands on a reference closes its open popover first, so
-    /// "the same note again" means "it closed a moment ago".
+    /// A click on the reference closes its popover first, so "same note again" means "just closed".
     private var lastClosedNote: (path: String, fragment: String, at: Date)?
-    /// Counts the notes asked for; one built off the main thread that
-    /// arrives after a newer request, or after the popover closed, is dropped.
     private var noteToken = 0
-    /// Where the pane was scrolled to when the note came up. The note goes
-    /// with its sentence: scroll on, and it is gone.
+    /// Scrolling away from here dismisses the note.
     private var noteScrollOrigin: CGFloat = 0
-    /// The last document a note was read from. A book keeps its notes in one
-    /// place, so the next reference very likely wants the same one.
+    /// Books keep notes in one place, so the next reference likely wants the same document.
     private var noteSource: (path: String, scale: CGFloat, rendered: XHTMLAttributedBuilder.Rendered)?
     private static let noteScrollTolerance: CGFloat = 40
 
     private static let sidebarWidths: ClosedRange<CGFloat> = 160...360
     private static let sidebarWidth: CGFloat = 240
     private static let textPaneMinimum: CGFloat = 240
-    /// The narrowest a chapter title wraps to, however deep it is nested.
     private static let titleMinimum: CGFloat = 60
 
-    /// What `opening(of:theme:textScale:)` prepares off the main thread: the
-    /// document the book opens on, already built, and the decoded cover.
     struct Opening {
         let path: String?
         let rendered: XHTMLAttributedBuilder.Rendered?
@@ -164,11 +128,8 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
         split.translatesAutoresizingMaskIntoConstraints = false
         split.addArrangedSubview(makeSidebar())
         split.addArrangedSubview(makeTextPane())
-        // The split view is born at zero size and only later stretched to the
-        // panel. With equal holding priorities AppKit hands that growth to the
-        // *first* arranged subview, so the sidebar swallowed the whole width
-        // and the text pane sat at 0 pt: a preview that showed only the table
-        // of contents. Pin the sidebar, let the text pane absorb the growth.
+        // The split starts at zero size; with equal holding priorities AppKit gives the
+        // growth to the first subview, so the sidebar would take the whole width.
         split.setHoldingPriority(NSLayoutConstraint.Priority(rawValue: 260), forSubviewAt: 0)
         split.setHoldingPriority(NSLayoutConstraint.Priority(rawValue: 240), forSubviewAt: 1)
 
@@ -177,8 +138,7 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
         bar.addSummary(document.summary)
         bar.install(over: [sidebarScroll, textScroll], content: split, in: self)
         barHeight = bar.barHeight
-        // Closed by a click elsewhere: forget it, but leave a note being built
-        // for that very click alone.
+        // Leave a note being built for the closing click alone.
         notePopover.onClose = { [weak self] in
             guard let self else { return }
             self.lastClosedNote = self.shownNote.map { ($0.path, $0.fragment, Date()) }
@@ -195,9 +155,7 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
             name: NSView.boundsDidChangeNotification, object: textScroll.contentView)
         textView.onTextSize = { [weak self] step in self?.stepTextSize(step) }
 
-        // reloadData first: expandItem is a no-op while the outline still
-        // thinks it has zero rows, which is the state it is in until the data
-        // source has been asked once.
+        // expandItem is a no-op until the data source has been asked once.
         outline.reloadData()
         expandAll()
         showFirstChapter(opening)
@@ -206,7 +164,6 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// The note must not outlive the book.
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil { dismissNote() }
@@ -216,12 +173,10 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
 
     override func layout() {
         super.layout()
-        // Place the divider once, the first time there is real width to divide.
         if !didPlaceDivider, split.bounds.width > Self.sidebarWidths.lowerBound + Self.textPaneMinimum {
             didPlaceDivider = true
-            // Not inside this layout pass: the split lays itself out again
-            // right after and put the sidebar back at its minimum width, and
-            // the resize callback then saved that minimum as the user's choice.
+            // Not inside this layout pass: the split would reset the sidebar to its minimum
+            // and the resize callback would save that as the user's choice.
             isRestoringDivider = true
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
@@ -233,14 +188,9 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
         }
     }
 
-    /// After the sidebar changes width: refit the column, tell the rows already
-    /// on screen how wide they may wrap, and re-measure their heights. Rows
-    /// keep the wrap width they were created with, so without this a row built
-    /// for a narrower pane stays tall after the pane grows, and vice versa.
+    /// Rows keep the wrap width they were created with, so they must be re-measured on resize.
     private func refreshSidebarLayout() {
-        // The outline's one column is as wide as the sidebar shows, no wider.
-        // `sizeLastColumnToFit` knows the table's own padding and the source
-        // list's insets; computing them by hand is how this went wrong before.
+        // `sizeLastColumnToFit` accounts for the table padding and source-list insets.
         outline.sizeLastColumnToFit()
         if let column = outline.tableColumns.first, column.width < Self.titleMinimum { column.width = Self.titleMinimum }
         outline.enumerateAvailableRowViews { rowView, row in
@@ -251,9 +201,7 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
         outline.noteHeightOfRows(withIndexesChanged: IndexSet(0..<outline.numberOfRows))
     }
 
-    /// How wide a title may run in its row. The cell's own frame is the truth
-    /// (the disclosure triangle, the indentation and the source list's insets
-    /// all come out of it); the arithmetic is only for a row not laid out yet.
+    /// The cell's frame is the truth; the arithmetic is only for rows not laid out yet.
     fileprivate func wrapWidth(for item: Any) -> CGFloat {
         let row = outline.row(forItem: item)
         if row >= 0 {
@@ -277,13 +225,8 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
         outline.outlineTableColumn = column
         outline.headerView = nil
         outline.rowSizeStyle = .default
-        // The sidebar idiom proper — rounded selection, inset rows — rather
-        // than a data table's plain rows.
         outline.style = .sourceList
-        // Chapter titles are sentences, not labels: "Chapter Twelve: In Which
-        // the Author Digresses" was cut to "Chapter Twelve: In Whi…". Rows
-        // grow to two lines; anything longer still has the full title as a
-        // tooltip.
+        // Long chapter titles wrap to two lines; the full title is in the tooltip.
         outline.usesAutomaticRowHeights = true
         outline.indentationPerLevel = Design.Space.m
         outline.backgroundColor = .clear
@@ -297,10 +240,6 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
         scroll.drawsBackground = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
 
-        // The table of contents is a structural region, and on this platform
-        // those are set apart by a heavier material — Books and Finder both
-        // do it — not by a different flat colour. Solid automatically when
-        // the user has asked for reduced transparency.
         let sidebar = NSVisualEffectView()
         sidebar.material = .sidebar
         sidebar.blendingMode = .withinWindow
@@ -315,7 +254,6 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
     }
 
     private func makeTextPane() -> NSView {
-        // Links inside the book move the reader; web links have no target.
         textView.delegate = self
         textScroll.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.textPaneMinimum).isActive = true
         return textScroll
@@ -333,8 +271,7 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
         walk(roots)
     }
 
-    /// Builds one chapter. Synchronous, and not main-actor isolated: callers
-    /// go through `buildOffMain`.
+    /// Callers go through `buildOffMain`.
     private nonisolated static func render(_ path: String, of document: EPUBDocument, theme: Theme,
                                            textScale: CGFloat) -> XHTMLAttributedBuilder.Rendered? {
         guard let data = document.documents[path] else { return nil }
@@ -343,20 +280,15 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
             context: .init(chapterPath: path, images: document.images, textScale: textScale))
     }
 
-    /// Chooses the document the book opens on, and builds it.
     nonisolated static func opening(of document: EPUBDocument, theme: Theme, textScale: CGFloat) -> Opening {
-        // The first spine document is the reliable "beginning of the book" —
-        // but it is very often the cover: an XHTML wrapper around one image
-        // and no text at all, which used to render as an empty pane and looked
-        // like the preview failed. Walk forward to the first document with real
-        // prose (title/copyright pages are short, so ask for a few hundred
-        // characters), falling back to the first spine item if nothing has.
+        // The first spine document is often an image-only cover wrapper; open on the first
+        // with real prose instead, falling back to the first.
         var built: [String: XHTMLAttributedBuilder.Rendered] = [:]
         let first = document.spine.prefix(8).enumerated().first { index, path in
             guard !Task.isCancelled,
                   let rendered = render(path, of: document, theme: theme, textScale: textScale) else { return false }
             let isProse = rendered.text.string.trimmingCharacters(in: .whitespacesAndNewlines).count >= 400
-            // The first is kept too, so a book with no prose at all does not build it twice.
+            // Kept so a book with no prose does not build it twice.
             if index == 0 || isProse { built[path] = rendered }
             return isProse
         }?.element ?? document.spine.first
@@ -369,14 +301,12 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
         coverPath = first
         display(path: first, rendered: opening.rendered, fragment: nil, localOffset: nil, spineIndex: nil)
 
-        // Highlight the TOC entry pointing at that document, if there is one.
         if let node = nodesByPath[first]?.first ?? roots.first {
             select(node)
         }
     }
 
-    /// The cover as a block above the first page, unless that page already
-    /// opens with a picture (a cover wrapper document, say).
+    /// `nil` when the page already opens with a picture.
     private func coverPrefix(for text: NSAttributedString) -> NSAttributedString? {
         guard let attachment = cover else { return nil }
         var opensWithPicture = false
@@ -393,13 +323,8 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
         return run
     }
 
-    /// Shows a chapter: scrolls to it if it is already loaded (the first, or
-    /// one appended on the way down), otherwise builds it off the main thread
-    /// and replaces the text with it when it is ready.
-    /// `localOffset` is a character offset inside the chapter, for putting the
-    /// reader back at the same word after a rebuild. `spineIndex` says which
-    /// occurrence of `path` this is, when the caller knows. `completion` runs
-    /// once the chapter is on screen.
+    /// Scrolls to a loaded chapter or builds it off main. `localOffset` restores the word
+    /// after a rebuild; `spineIndex` disambiguates repeated spine paths.
     private func show(path: String, fragment: String?,
                       localOffset: Int? = nil, spineIndex: Int? = nil,
                       then completion: (() -> Void)? = nil) {
@@ -407,8 +332,7 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
         dismissNote()
         if let index = segments.firstIndex(where: { $0.path == path }) {
             isLoadingChapter = false
-            // The place to scroll to as an offset into the whole text; `nil`
-            // is the very top (with the cover, if there is one).
+            // `nil` is the very top, cover included.
             let segment = segments[index]
             reveal(Self.target(in: segment, fragment: fragment, localOffset: localOffset)
                    ?? (index > 0 ? segment.start : nil))
@@ -428,7 +352,6 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
         }
     }
 
-    /// Replaces the text with one chapter and moves to the place asked for.
     private func display(path: String, rendered: XHTMLAttributedBuilder.Rendered?,
                          fragment: String?, localOffset: Int?, spineIndex: Int?) {
         var text: NSAttributedString = rendered?.text ?? NSAttributedString()
@@ -452,12 +375,9 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
         let segment = Segment(path: path, start: start, anchors: rendered?.anchors ?? [:])
         segments = [segment]
         loadedThrough = spineIndex ?? document.spine.firstIndex(of: path)
-        // Only now: replacing the text moves the view, and until `segments`
-        // describes the new text the reading position means nothing.
+        // Only now: until `segments` describes the new text, the reading position means nothing.
         isLoadingChapter = false
-        // Even when the chapter was already on screen the fragment may
-        // differ: many books put every section of a part into one XHTML
-        // file and point the table of contents at anchors inside it.
+        // Many books put several TOC sections into one XHTML file, reached by fragment.
         reveal(Self.target(in: segment, fragment: fragment, localOffset: localOffset))
     }
 
@@ -485,8 +405,6 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
         scheduleAppendCheck()
     }
 
-    /// The scroll tracker ignores the moves the reader makes itself, which
-    /// would otherwise re-select the outline row they started from.
     private func beginNavigation() {
         isNavigating = true
         later(ms: 300) { $0.isNavigating = false }
@@ -503,15 +421,8 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
             return
         }
 
-        // The glyph range has to be laid out before it has a position — but only
-        // up to the anchor. Laying out the whole container stalled on long
-        // chapters, and TextKit lays the rest out lazily as the user scrolls.
-        //
-        // Far into a very long document even that is seconds of layout on
-        // the main thread (about half a second per million characters), so
-        // past `exactLayoutLength` only the anchor's own stretch is laid out.
-        // Its position is then the layout manager's estimate of what lies
-        // above; the text shown there is the right text.
+        // Lay out only up to the anchor (~0.5 s per million characters); past
+        // `exactLayoutLength` only the anchor's stretch, positioned by TextKit's estimate.
         let clamped = min(offset, max(0, (textView.textStorage?.length ?? 0) - 1))
         let start = clamped <= Self.exactLayoutLength ? 0 : clamped
         layoutManager.ensureLayout(forCharacterRange: NSRange(location: start, length: clamped - start + 1))
@@ -520,8 +431,6 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
             actualCharacterRange: nil
         )
         let rect = layoutManager.boundingRect(forGlyphRange: glyphs, in: container)
-        // Park the anchor at the top of the pane, not merely somewhere visible:
-        // "jump to chapter" should put the heading under the user's eyes.
         let y = max(0, rect.minY + textView.textContainerInset.height - Design.Space.xs)
         textScroll.contentView.scroll(to: NSPoint(x: 0, y: y - barHeight))
         textScroll.reflectScrolledClipView(textScroll.contentView)
@@ -538,8 +447,6 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
         isSyncingSelection = false
     }
 
-    /// The outline entry of `path` that the character `local` characters into
-    /// that chapter falls under: the last one starting at or before it.
     private func syncOutline(path: String, local: Int) {
         guard let nodes = nodesByPath[path],
               let anchors = segments.first(where: { $0.path == path })?.anchors else { return }
@@ -552,15 +459,13 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
         if let best { select(best) }
     }
 
-    /// The character a little below the top edge of the visible text.
     private func characterIndex(atFraction fraction: CGFloat) -> Int {
         let visible = textScroll.documentVisibleRect
         let y = visible.minY + barHeight + (visible.height - barHeight) * fraction
         return textView.characterIndexForInsertion(at: NSPoint(x: textView.bounds.midX, y: y))
     }
 
-    /// Which chapter a character belongs to, and how far into it. The cover
-    /// and the separators count with the chapter after them.
+    /// The cover and separators count with the chapter after them.
     private func position(at index: Int) -> (segment: Int, local: Int)? {
         guard !segments.isEmpty else { return nil }
         let found = segments.lastIndex(where: { $0.start <= index }) ?? 0
@@ -578,7 +483,6 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
         syncOutline(path: segments[here.segment].path, local: here.local)
     }
 
-    /// Follows a link inside the book.
     fileprivate func navigate(to target: (path: String, fragment: String?)) {
         guard document.documents[target.path] != nil else { return }
         show(path: target.path, fragment: target.fragment) { [weak self] in
@@ -590,9 +494,7 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
 
     // MARK: Notes
 
-    /// What the link at `index` says about itself, if it is a reference to a
-    /// note: its own text, and whether the book marks it as one. An unmarked
-    /// link counts when its text is a note's number.
+    /// An unmarked link counts when its text is a note's number.
     private func noteReference(at index: Int) -> (label: String, declared: Bool)? {
         guard let storage = textView.textStorage, index < storage.length else { return nil }
         let role = (storage.attribute(XHTMLAttributedBuilder.linkRoleKey, at: index, effectiveRange: nil) as? String)
@@ -606,10 +508,8 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
         return (label, role == .noteReference)
     }
 
-    /// Shows the note a reference points at in a popover. Where the target
-    /// turns out not to be a note, the link is followed as any other.
+    /// Follows the link normally when the target is not a note.
     private func showNote(path: String, fragment: String, reference: (label: String, declared: Bool), at index: Int) {
-        // A second click on the same reference puts the note away.
         if let shown = shownNote, shown.path == path, shown.fragment == fragment {
             dismissNote()
             return
@@ -621,7 +521,6 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
         }
         noteToken += 1
         let token = noteToken
-        // A little under the reading size: a note is an aside.
         let scale = min(textScale, 1.25) * 0.9
         let present = { [weak self] (rendered: XHTMLAttributedBuilder.Rendered?) in
             guard let self, token == self.noteToken else { return }
@@ -652,7 +551,6 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
         notePopover.close()
     }
 
-    /// The reference's glyph, in the text view, for the popover to point at.
     private func rect(ofCharacterAt index: Int) -> NSRect {
         guard let layoutManager = textView.layoutManager, let container = textView.textContainer else {
             return .zero
@@ -666,29 +564,18 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
 
     // MARK: Reading on
 
-    /// Spine index of the next document in reading order after the last one
-    /// loaded.
     private func nextSpineIndex() -> Int? {
         guard let last = loadedThrough, last + 1 < document.spine.count else { return nil }
         return document.spine[(last + 1)...].firstIndex { document.documents[$0] != nil }
     }
 
-    /// A chapter that fits the view leaves nothing to scroll, so no scroll
-    /// event would ever ask for the next one; ask once the text is in place.
+    /// A chapter that fits the view never scrolls, so no scroll event would append.
     private func scheduleAppendCheck() {
         later(ms: 120) { $0.appendWhileNearEnd() }
     }
 
-    /// Reading to the end of a chapter carries on into the next one: its text
-    /// is added below, behind a small separator, as the end comes into view.
-    /// One chapter at a time, built off the main thread; when it is in, the
-    /// question is asked again, so short chapters keep coming until the view
-    /// is full.
-    ///
-    /// `mayStartOver` is for the reader's own scrolling. Filling the view
-    /// stops at `maxSegments`; only someone reading on past them replaces
-    /// what is loaded, or a run of very short chapters would be swapped out
-    /// from under the one that was just asked for.
+    /// `mayStartOver` is only for user scrolling; otherwise a run of short chapters
+    /// could be swapped out from under the one just asked for.
     private func appendWhileNearEnd(mayStartOver: Bool = false) {
         guard !isAppending, !segments.isEmpty, let storage = textView.textStorage,
               let next = nextSpineIndex(),
@@ -696,7 +583,6 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
         let path = document.spine[next]
         if segments.count >= Self.maxSegments {
             guard mayStartOver else { return }
-            // Start over from the next chapter rather than grow without bound.
             segments = []
             show(path: path, fragment: nil, spineIndex: next) { [weak self] in
                 if let node = self?.nodesByPath[path]?.first { self?.select(node) }
@@ -711,11 +597,8 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
             let rendered = await self?.renderAsync(path, scale: scale)
             guard let self else { return }
             self.isAppending = false
-            // Another chapter was asked for in the meantime.
             guard token == self.showToken, let storage = self.textView.textStorage else { return }
             self.loadedThrough = next
-            // A document with nothing in it adds nothing, not even a
-            // separator; reading simply goes on past it.
             if let rendered, rendered.text.length > 0 {
                 storage.beginEditing()
                 storage.append(self.chapterSeparator())
@@ -723,7 +606,6 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
                 storage.append(rendered.text)
                 storage.endEditing()
                 self.segments.append(Segment(path: path, start: start, anchors: rendered.anchors))
-                // The next look at the bottom edge needs the new text laid out.
                 self.textView.layoutManager?.ensureLayout(
                     forCharacterRange: NSRange(location: start, length: min(rendered.text.length, 4000)))
             }
@@ -745,28 +627,23 @@ final class EPUBReaderView: ThemedBackgroundView, PreviewReplaceable {
 
     // MARK: Text size
 
-    /// `-1` smaller, `1` larger, `0` back to the book's size.
     private func stepTextSize(_ step: Int) {
         guard let next = BookTextScale.next(after: textScale, step: step) else { return }
         textScale = next
 
-        // Rebuild what is on screen and put the reader back at the same word.
         let index = characterIndex(atFraction: 0.02)
         guard let here = position(at: index) else { return }
         let chapter = segments[here.segment]
         segments = []
-        // On the cover (before the chapter's own text) stay at the very top.
         show(path: chapter.path, fragment: nil, localOffset: index >= chapter.start ? here.local : nil)
     }
 
-    /// Rebuild the nesting from the flat, depth-tagged chapter list.
     private static func tree(from chapters: [EPUBDocument.Chapter]) -> [Node] {
         var roots: [Node] = []
         var path: [Node] = []
         for chapter in chapters {
             let node = Node(chapter)
-            // Depths can jump by more than one in sloppy books, so clamp
-            // instead of trusting the value.
+            // Sloppy books jump depth by more than one.
             let depth = min(chapter.depth, path.count)
             path.removeSubrange(depth..<path.count)
             if let parent = path.last {
@@ -804,8 +681,7 @@ extension EPUBReaderView: NSOutlineViewDelegate {
             ?? Self.makeCell(identifier: identifier)
         cell.textField?.stringValue = node.chapter.title
         cell.textField?.textColor = .labelColor
-        // A wrapping label only wraps in its intrinsic size once it knows how
-        // wide it may be; the column width minus this row's indentation.
+        // A wrapping label needs this to wrap in its intrinsic size.
         cell.textField?.preferredMaxLayoutWidth = wrapWidth(for: item)
         cell.toolTip = node.chapter.title
         return cell
@@ -823,8 +699,7 @@ extension EPUBReaderView: NSOutlineViewDelegate {
         let field = NSTextField(wrappingLabelWithString: "")
         field.font = Human.font(.body)
         field.maximumNumberOfLines = 2
-        // Any truncating line-break mode silently turns the field single-line;
-        // wrap, and let the *cell* truncate the second line instead.
+        // A truncating line-break mode silently makes the field single-line.
         field.lineBreakMode = .byWordWrapping
         field.cell?.truncatesLastVisibleLine = true
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)

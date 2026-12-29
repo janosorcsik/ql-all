@@ -1,19 +1,14 @@
 import AppKit
 
-/// Finds the text of a footnote, for showing it beside the place that cites
-/// it. Following the link instead takes the reader to another document, away
-/// from the sentence being read.
 enum EPUBNote {
-    /// Longest note shown in the popover, in UTF-16 units; the rest is one click
-    /// away in the book itself.
+    /// UTF-16 units.
     static let maxLength = 2400
     /// At most this many characters is a note's number, not its text.
     private static let markerLength = 12
     /// A list item's bullet stands before the place its `id` points at.
     private static let bulletLength = 6
 
-    /// Whether a link's own text reads as a note marker: `1`, `[12]`, `*`,
-    /// `(a)`. For books that do not say which links are note references.
+    /// `1`, `[12]`, `*`, `(a)`: for books that do not mark note references.
     static func looksLikeMarker(_ label: String) -> Bool {
         var text = Substring(label.trimmingCharacters(in: .whitespacesAndNewlines))
         if let first = text.first, let last = text.last, text.count >= 3,
@@ -26,22 +21,17 @@ enum EPUBNote {
         return text.count == 1 && text.first!.isLetter && text.first!.isLowercase
     }
 
-    /// The popover's title for a reference shown as `label`.
     static func title(for label: String) -> String {
         let number = label.filter(\.isNumber)
         return number.isEmpty || number.count > 4 ? "Note" : "Note \(number)"
     }
 
-    /// The note `fragment` names in `rendered`, laid out for the popover, or
-    /// `nil` when there is nothing there that reads as a note. `declared` is
-    /// for a link the book itself marks as a note reference; the others are
-    /// held to a note's usual shape.
+    /// Undeclared references are held to a note's usual shape.
     static func text(for fragment: String, in rendered: XHTMLAttributedBuilder.Rendered,
                      declared: Bool) -> NSAttributedString? {
         guard let found = range(of: fragment, in: rendered, declared: declared) else { return nil }
         let note = NSMutableAttributedString(attributedString: rendered.text.attributedSubstring(from: found.note))
 
-        // The way back to the citing sentence is closing the popover.
         note.enumerateAttribute(XHTMLAttributedBuilder.linkRoleKey,
                                 in: NSRange(location: 0, length: note.length), options: .reverse) { value, range, _ in
             if value as? String == XHTMLAttributedBuilder.LinkRole.backlink.rawValue {
@@ -49,8 +39,7 @@ enum EPUBNote {
             }
         }
         trim(note)
-        // A note opens with its own number, linked back to the text. The
-        // popover's title already says which note this is.
+        // Drop the leading back-link number; the popover title already has it.
         if note.length > 0, note.attribute(.link, at: 0, effectiveRange: nil) != nil {
             var marker = NSRange()
             _ = note.attribute(.link, at: 0, longestEffectiveRange: &marker,
@@ -67,10 +56,8 @@ enum EPUBNote {
         }
 
         let whole = NSRange(location: 0, length: note.length)
-        // Nothing in the popover navigates.
         note.removeAttribute(.link, range: whole)
-        // A note is a list item or a definition as often as a paragraph; in
-        // the popover it is the only thing there, and starts at the margin.
+        // Notes are often list items or definitions; reset their indents.
         note.enumerateAttribute(.paragraphStyle, in: whole) { value, range, _ in
             guard let style = (value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle else { return }
             style.firstLineHeadIndent = 0
@@ -89,16 +76,12 @@ enum EPUBNote {
         let string = rendered.text.string as NSString
         guard let start = rendered.anchors[fragment], start < string.length else { return nil }
         let paragraph = string.paragraphRange(for: NSRange(location: start, length: 0))
-        // A note opens its paragraph; the place that cites one sits in the
-        // middle of a sentence. This is what keeps an unmarked link from a
-        // note back to the text from opening a popover.
+        // A note opens its paragraph; a citing link sits mid-sentence. Stops back-links opening popovers.
         if !declared, start - paragraph.location > bulletLength { return nil }
 
         var end = min(max(rendered.anchorEnds[fragment] ?? start, start), string.length)
         if isMarker(string, from: start, to: end) {
-            // The id is on the note's number, not around the note: it runs
-            // to the next id of the same pattern (`fn-4` to `fn-5`), or to
-            // the end of the paragraph where there is none.
+            // The id is on the number: the note runs to the next id of the same pattern (`fn-4` to `fn-5`).
             let pattern = skeleton(fragment)
             let next = rendered.anchors
                 .filter { $0.value > start && $0.key != fragment && skeleton($0.key) == pattern }
@@ -119,14 +102,12 @@ enum EPUBNote {
         guard !isMarker(string, from: start, to: end) || declared, end > start else { return nil }
         let isCut = end - start > maxLength
         if isCut {
-            // Not through the middle of a character.
             end = string.rangeOfComposedCharacterSequence(at: start + maxLength).location
         }
         return (NSRange(location: start, length: end - start), isCut)
     }
 
-    /// `page_145`, `pg12`, `PageBreak-7`: a page of the print edition, in a
-    /// book that does not mark it as one.
+    /// `page_145`, `pg12`, `PageBreak-7`: an unmarked print page.
     static func looksLikePageID(_ id: String) -> Bool {
         let lowered = id.lowercased()
         guard let prefix = ["pagebreak", "page", "pg"].first(where: lowered.hasPrefix) else { return false }
@@ -141,8 +122,7 @@ enum EPUBNote {
         return text.trimmingCharacters(in: .whitespacesAndNewlines).count <= markerLength
     }
 
-    /// An id with its numbers taken out: `FOOTNOTE-12` and `FOOTNOTE-13` are
-    /// the same kind of thing, `FOOTNOTE-12` and `page_40` are not.
+    /// `FOOTNOTE-12` and `FOOTNOTE-13` match; `page_40` does not.
     private static func skeleton(_ id: String) -> String {
         var result = ""
         var inNumber = false

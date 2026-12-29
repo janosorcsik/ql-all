@@ -2,14 +2,8 @@ import CoreGraphics
 import Foundation
 import ImageIO
 
-/// Mobipocket/AZW3 thumbnails: the book's embedded cover, decoded with ImageIO.
-///
-/// This is a clean win: Apple's own `com.apple.iBooksX.BooksThumbnail`
-/// only claims EPUB/iBooks types, never mobipocket, so nobody competes for
-/// `dev.local.qlall.book.mobipocket` here. Books that lack a cover (or that
-/// use HUFF/CDIC compression the text decoder skips — that only affects
-/// `htmlText`, not `coverImage`) simply throw so Quick Look falls back to the
-/// generic file icon rather than drawing a blank tile.
+/// Apple's iBooks thumbnailer doesn't claim mobipocket, so this one draws Finder's icons.
+/// Coverless books throw so Quick Look falls back to the generic icon, not a blank tile.
 public struct MOBIThumbnailRenderer: ThumbnailRenderer {
 
     public init() {}
